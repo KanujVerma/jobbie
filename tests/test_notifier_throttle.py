@@ -311,3 +311,86 @@ class TestEmbedTitleLength:
         from src.notifier import build_job_embed
         embed = build_job_embed(make_job(location="Redmond, WA"))
         assert "Redmond, WA" in embed["description"]
+
+
+def test_discord_429_blocks_all_messages_across_runs_until_deadline(monkeypatch):
+    import copy
+    import src.notifier as module
+    now = [1_000_000.0]
+    monkeypatch.setattr(module.time, 'time', lambda: now[0])
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    limited = MagicMock(status_code=429, ok=False, headers={'retry-after': '3600'})
+    post = MagicMock(return_value=limited)
+    monkeypatch.setattr(module.requests, 'post', post)
+    state = {}
+    snapshots = []
+    first = Notifier('https://example.com/hook')
+    first.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
+    assert not first.send_summary('one', 'one')
+    assert snapshots
+    assert not first.send_summary('two', 'two')
+    later = Notifier('https://example.com/hook')
+    later.configure_rate_limit(copy.deepcopy(snapshots[-1]), lambda: None)
+    now[0] += 3599
+    assert not later.send_summary('three', 'three')
+    assert post.call_count == 1
+    now[0] += 1
+    post.return_value = MagicMock(status_code=200, ok=True)
+    assert later.send_summary('four', 'four')
+    assert post.call_count == 2
+
+
+def test_second_429_persists_new_deadline(monkeypatch):
+    import copy
+    import src.notifier as module
+    now = [1_000_000.0]
+    monkeypatch.setattr(module.time, 'time', lambda: now[0])
+    monkeypatch.setattr(module.time, 'sleep', lambda delay: now.__setitem__(0, now[0] + delay))
+    first = MagicMock(status_code=429, ok=False, headers={'retry-after': '1'})
+    second = MagicMock(status_code=429, ok=False, headers={'retry-after': '3600'})
+    post = MagicMock(side_effect=[first, second])
+    monkeypatch.setattr(module.requests, 'post', post)
+    saved = []
+    state = {}
+    notifier = Notifier('https://example.com/hook')
+    notifier.configure_rate_limit(state, lambda: saved.append(copy.deepcopy(state)))
+    assert not notifier.send_summary('test', 'test')
+    assert post.call_count == 2
+    assert saved[-1]['discord_rate_limit_until'] == now[0] + 3600
+    assert not notifier.send_summary('again', 'again')
+    assert post.call_count == 2
+
+
+def test_discord_429_without_valid_delay_fails_closed(monkeypatch):
+    import src.notifier as module
+    response = MagicMock(status_code=429, ok=False, headers={})
+    response.json.return_value = {'retry_after': 'invalid'}
+    post = MagicMock(return_value=response)
+    monkeypatch.setattr(module.requests, 'post', post)
+    state = {}
+    notifier = Notifier('https://example.com/hook')
+    notifier.configure_rate_limit(state, lambda: None)
+    assert not notifier.send_summary('test', 'test')
+    assert state['discord_rate_limit_until'] == 'unknown'
+    assert not notifier.send_summary('again', 'again')
+    post.assert_called_once()
+
+
+def test_discord_429_body_deadline_and_persistence_failure_stop_send(monkeypatch):
+    import pytest
+    import src.notifier as module
+    monkeypatch.setattr(module.time, 'time', lambda: 1000.0)
+    response = MagicMock(status_code=429, ok=False, headers={})
+    response.json.return_value = {'retry_after': 45.5}
+    post = MagicMock(return_value=response)
+    monkeypatch.setattr(module.requests, 'post', post)
+    state = {}
+    def fail_save():
+        raise OSError('save failed')
+    notifier = Notifier('https://example.com/hook')
+    notifier.configure_rate_limit(state, fail_save)
+    with pytest.raises(OSError):
+        notifier.send_summary('test', 'test')
+    assert state['discord_rate_limit_until'] == 1045.5
+    assert not notifier.send_summary('again', 'again')
+    post.assert_called_once()

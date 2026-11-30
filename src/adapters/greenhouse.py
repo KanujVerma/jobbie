@@ -105,6 +105,8 @@ class GreenhouseAdapter(BaseAdapter):
                     data = dict(row, **detail)
                     desc, complete = description(data.get("content"), is_html=True)
                 except PublicBoardError:
+                    self.record_fetch_error("GREENHOUSE_DETAIL_UNAVAILABLE")
+                    detail_requests = cfg.detail_limit
                     logger.warning("Greenhouse detail unavailable for post %s; preserve incomplete evidence", post_id)
             locations = []
             loc = data.get("location")

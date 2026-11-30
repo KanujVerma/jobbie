@@ -114,7 +114,7 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
         if entry is None:
             # A source's first observation is always silent. An incomplete
             # initial scan also cannot later be reinterpreted as a new posting.
-            absent = prior_at if prior_at and url not in previous_urls else None
+            absent = prior_at if successful and prior_at and url not in previous_urls else None
             legacy = state.get('companies', {}).get(job.company, {}).get('seen_jobs', {}).get(job.id)
             if legacy is not None:
                 absent = None
@@ -122,7 +122,7 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
                 'first_observed_at': first_observed.isoformat(),
                 'absence_at': absent.isoformat() if absent else None,
                 'absence_policy': EVIDENCE_POLICY if absent else None,
-                'publication_policy': EVIDENCE_POLICY if publication_ready and legacy is None and published else None,
+                'publication_policy': EVIDENCE_POLICY if successful and publication_ready and legacy is None and published else None,
                 'published_at': published.isoformat() if published else None,
                 'last_published_at': last_published.isoformat() if last_published else None,
                 'date_expiry': date_expiry.isoformat() if date_expiry else None,

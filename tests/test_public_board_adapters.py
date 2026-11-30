@@ -527,3 +527,22 @@ def test_greenhouse_detail_without_timestamp_does_not_inherit_list_value():
     job = list(adapter('greenhouse', detail_limit=1).fetch())[0]
     assert job.posted_at is None
     assert job.posted_at_kind == 'unknown'
+
+
+@responses.activate
+def test_greenhouse_detail_429_marks_scan_failed_and_stops_extra_details():
+    data = payload('greenhouse')
+    first = data['jobs'][0]
+    first['content'] = ''
+    second = copy.deepcopy(first)
+    second['id'] = 103
+    second['absolute_url'] = 'https://job-boards.greenhouse.io/example/jobs/103'
+    data['jobs'] = [first, second]
+    data['meta']['total'] = 2
+    responses.add(responses.GET, GH_URL, json=data)
+    responses.add(responses.GET, GH_URL + '/101', status=429, headers={'Retry-After': '3600'})
+    instance = adapter('greenhouse', detail_limit=2)
+    jobs = list(instance.fetch())
+    assert len(jobs) == 2
+    assert instance.fetch_errors
+    assert len(responses.calls) == 2

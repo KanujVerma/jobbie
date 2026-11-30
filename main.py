@@ -159,6 +159,8 @@ def _do_run(args, resources) -> int:
     # Set up notifier
     webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "")
     notifier = Notifier(webhook_url) if webhook_url else None
+    if notifier is not None:
+        notifier.configure_rate_limit(state, lambda: save_state(state, state_path))
 
     http = HTTPClient(
         user_agent=config.user_agent,
@@ -398,7 +400,7 @@ def _do_run(args, resources) -> int:
             for job in alert_candidates:
                 delivery_outcome = "skipped"
                 evidence = assess_freshness(state, job, datetime.now(timezone.utc))
-                if notify and not getattr(args, "dry_run", False) and evidence.fresh:
+                if notify and adapter_succeeded and not getattr(args, "dry_run", False) and evidence.fresh:
                     url_key = canonical_job_url(job.url)
                     if url_key and (url_key in alerted_urls or is_url_alerted(job.url, state)):
                         actually_alerted.append(job)
@@ -420,7 +422,7 @@ def _do_run(args, resources) -> int:
                                 logger.error("Cannot persist delivery intent (%s); refusing to send", type(exc).__name__)
                                 return 1
                             try:
-                                guard = lambda: assess_freshness(state, job, datetime.now(timezone.utc)).fresh
+                                guard = lambda: adapter_succeeded and assess_freshness(state, job, datetime.now(timezone.utc)).fresh
                                 sent = notifier.send_job_alert(job, guard=guard, freshness=evidence)
                             except Exception as exc:
                                 uncertain = True

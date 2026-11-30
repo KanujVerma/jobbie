@@ -268,6 +268,52 @@ class Notifier:
     def __init__(self, webhook_url: str):
         self._url = webhook_url
         self._bucket = TokenBucket()
+        self._rate_state = {}
+        self._persist_rate_state = lambda: None
+
+    def configure_rate_limit(self, state: dict, persist) -> None:
+        """Share and durably persist a conservative webhook cooldown across runs."""
+        self._rate_state = state
+        self._persist_rate_state = persist
+
+    def _rate_limited(self) -> bool:
+        until = self._rate_state.get("discord_rate_limit_until")
+        if until is None:
+            return False
+        if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):
+            return True
+        return time.time() < until
+
+    def _record_rate_limit(self, response) -> float | None:
+        candidates = []
+        values = [response.headers.get("retry-after")]
+        try:
+            body = response.json()
+            if isinstance(body, dict):
+                values.append(body.get("retry_after"))
+        except (ValueError, TypeError):
+            pass
+        for value in values:
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                continue
+            try:
+                delay = float(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(delay) and delay >= 0:
+                candidates.append(delay)
+        delay = max(candidates) if candidates else None
+        until = time.time() + delay if delay is not None else None
+        old = self._rate_state.get("discord_rate_limit_until")
+        if until is None or not math.isfinite(until) or old == "unknown":
+            self._rate_state["discord_rate_limit_until"] = "unknown"
+        else:
+            if isinstance(old, (int, float)) and not isinstance(old, bool) and math.isfinite(old):
+                until = max(until, old)
+            self._rate_state["discord_rate_limit_until"] = until
+        # Failure must stop the caller; otherwise a later run loses the deadline.
+        self._persist_rate_state()
+        return delay
 
     def send_job_alert(self, job: Job, *, guard=None, freshness=None) -> bool:
         """Send one Discord embed for a job. Returns True on success."""
@@ -280,36 +326,34 @@ class Notifier:
         return self._send_embed(embed)
 
     def _send_embed(self, embed: dict, *, guard=None, job_delivery=False) -> bool:
-        """POST the embed to Discord. Handle 429 with retry-after."""
+        """POST once, with one bounded retry and a persisted 429 cooldown."""
+        if self._rate_limited():
+            return False
         self._bucket.consume()
         payload = {"embeds": [embed]}
         try:
-            if guard is not None and not guard():
-                return False
-            resp = requests.post(self._url, json=payload, timeout=10)
-            if resp.status_code == 429:
-                try:
-                    retry_after = float(resp.headers.get("retry-after", 5))
-                except (TypeError, ValueError):
-                    return False
-                if not math.isfinite(retry_after) or not 0 <= retry_after <= 30:
-                    logger.warning("Discord retry delay exceeds the wait budget or is invalid; deferring")
-                    return False
-                logger.warning(f"Discord 429 rate limit; sleeping {retry_after}s")
-                time.sleep(retry_after)
-                # Retry once
+            for attempt in range(2):
                 if guard is not None and not guard():
                     return False
                 resp = requests.post(self._url, json=payload, timeout=10)
-            if resp.ok:
-                logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
-                return True
-            if job_delivery and (resp.status_code == 408 or resp.status_code >= 500):
-                raise DeliveryUncertain("Discord response does not establish delivery outcome")
-            logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
-            return False
+                if resp.status_code == 429:
+                    retry_after = self._record_rate_limit(resp)
+                    if retry_after is None or retry_after > 30 or attempt:
+                        logger.warning("Discord rate limited; deferring delivery")
+                        return False
+                    logger.warning("Discord rate limited; waiting before one retry")
+                    time.sleep(retry_after)
+                    continue
+                if resp.ok:
+                    logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
+                    return True
+                if job_delivery and (resp.status_code == 408 or resp.status_code >= 500):
+                    raise DeliveryUncertain("Discord response does not establish delivery outcome")
+                logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
+                return False
         except requests.RequestException as e:
             logger.warning("Discord webhook request failed (%s)", type(e).__name__)
             if job_delivery:
                 raise DeliveryUncertain("Discord delivery outcome unknown") from None
             return False
+        return False

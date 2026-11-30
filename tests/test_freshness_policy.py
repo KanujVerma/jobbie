@@ -42,11 +42,11 @@ def test_failed_scan_never_establishes_absence():
     assert not assess_freshness(state, job(), T + timedelta(minutes=20)).fresh
 
 
-def test_scan_incomplete_after_valid_absence_can_show_appearance_without_advancing_baseline():
+def test_failed_scan_after_valid_absence_does_not_authorize_appearance():
     state = {}
     scan(state, [], T)
     scan(state, [job()], T + timedelta(minutes=15), complete=False)
-    assert assess_freshness(state, job(), T + timedelta(minutes=20)).fresh
+    assert not assess_freshness(state, job(), T + timedelta(minutes=20)).fresh
     scan(state, [job('b')], T + timedelta(hours=25))
     assert not assess_freshness(state, job('b'), T + timedelta(hours=25, minutes=2)).fresh
 

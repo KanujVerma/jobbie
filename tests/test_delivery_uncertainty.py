@@ -103,3 +103,18 @@ def test_explicit_rejection_can_retry_when_still_fresh(tmp_path, monkeypatch):
     assert main.do_run(args) == 0
     assert sender.send_job_alert.call_count == 2
     assert json.loads(path.read_text())['companies']['Acme']['seen_jobs']['a']['alerted'] is True
+
+
+def test_long_discord_limit_survives_scanner_restart(tmp_path, monkeypatch):
+    import src.notifier as notifier_module
+    main, path, item, _sender, args = setup_run(tmp_path, monkeypatch)
+    monkeypatch.setattr(main, 'Notifier', notifier_module.Notifier)
+    response = MagicMock(status_code=429, ok=False, headers={'retry-after': '3600'})
+    post = MagicMock(return_value=response)
+    monkeypatch.setattr(notifier_module.requests, 'post', post)
+    assert main.do_run(args) == 0
+    saved = json.loads(path.read_text())
+    assert saved['discord_rate_limit_until'] > notifier_module.time.time() + 3500
+    assert not saved['companies']['Acme']['seen_jobs']['a']['alerted']
+    assert main.do_run(args) == 0
+    post.assert_called_once()

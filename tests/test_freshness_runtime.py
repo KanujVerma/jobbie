@@ -132,3 +132,78 @@ def test_workday_shifted_page_never_alerts_omitted_old_job(tmp_path, monkeypatch
     assert any('JR10021' in entry['url'] for entry in saved['review_queue'].values())
     assert saved['alerted_urls']['https://example.com/job/acknowledged'] == legacy_ack
     assert saved['last_heartbeat']['per_adapter_breakdown']['Acme']['freshness_scan_complete'] is False
+
+
+def test_partial_failed_scan_cannot_send_or_mint_absence(tmp_path, monkeypatch):
+    import main
+    from src.freshness import observe_scan, source_key, assess_freshness
+    now = datetime.now(timezone.utc)
+    item = Job(id='new', company='Acme', title='Engineer', location='US', department=None,
+               category=None, url='https://example.com/job/new', source_platform='unknown',
+               posted_at=None, detected_at=now, raw_text='', role_type='unknown',
+               priority='normal', matched_keywords=())
+    class Adapter:
+        complete_scan_evidence = True
+        def __init__(self, *args, **kwargs): self.fetch_errors = []
+        def fetch(self):
+            yield item
+            self.fetch_errors.append('invalid row')
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    state['first_run_completed_at'] = now.isoformat()
+    state['policy_version'] = POLICY_VERSION
+    state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
+                 companies=[{'name': 'Acme', 'adapter': 'stub', 'config': {}}])
+    observe_scan(state, source_key(cfg.companies[0]), [], now, now, complete=True)
+    path.write_text(json.dumps(state))
+    sender = MagicMock()
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
+    monkeypatch.setattr(main, 'HTTPClient', MagicMock())
+    monkeypatch.setattr(main, 'Notifier', lambda _: sender)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', lambda j, *args: (j, []))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/secret')
+    args = SimpleNamespace(config='unused', dry_run=False)
+    main.do_run(args)
+    sender.send_job_alert.assert_not_called()
+    saved = json.loads(path.read_text())
+    assert not assess_freshness(saved, item, datetime.now(timezone.utc)).fresh
+
+
+def test_failed_scan_cannot_send_previously_fresh_retry(tmp_path, monkeypatch):
+    import main
+    from src.freshness import observe_scan, source_key
+    now = datetime.now(timezone.utc)
+    item = Job(id='new', company='Acme', title='Engineer', location='US', department=None,
+               category=None, url='https://example.com/job/new', source_platform='unknown',
+               posted_at=None, detected_at=now, raw_text='', role_type='unknown',
+               priority='normal', matched_keywords=())
+    class Adapter:
+        complete_scan_evidence = True
+        def __init__(self, *args, **kwargs): self.fetch_errors = []
+        def fetch(self):
+            yield item
+            self.fetch_errors.append('invalid row')
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    state['first_run_completed_at'] = now.isoformat()
+    state['policy_version'] = POLICY_VERSION
+    state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
+                 companies=[{'name': 'Acme', 'adapter': 'stub', 'config': {}}])
+    from datetime import timedelta
+    source = source_key(cfg.companies[0])
+    before = now - timedelta(minutes=2)
+    observe_scan(state, source, [], before, before, complete=True)
+    observe_scan(state, source, [item], now - timedelta(minutes=1), now, complete=True)
+    path.write_text(json.dumps(state))
+    sender = MagicMock()
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
+    monkeypatch.setattr(main, 'HTTPClient', MagicMock())
+    monkeypatch.setattr(main, 'Notifier', lambda _: sender)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', lambda j, *args: (j, []))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/secret')
+    main.do_run(SimpleNamespace(config='unused', dry_run=False))
+    sender.send_job_alert.assert_not_called()

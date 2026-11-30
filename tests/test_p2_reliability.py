@@ -207,8 +207,8 @@ def test_corrupt_later_source_health_aborts_before_any_sender(tmp_path, monkeypa
     assert path.read_bytes() == before
 
 
-def test_failed_partial_run_keeps_ack_and_workflow_commits_it(tmp_path, monkeypatch):
-    """A failed scan must keep its failed outcome and its successful-send ledger."""
+def test_failed_partial_run_keeps_existing_ack_without_sending_and_workflow_commits_it(tmp_path, monkeypatch):
+    """A failed scan retains previous acknowledgements without sending new alerts."""
     import dataclasses
     import main
     import yaml
@@ -228,6 +228,11 @@ def test_failed_partial_run_keeps_ack_and_workflow_commits_it(tmp_path, monkeypa
     state['first_run_completed_at'] = datetime.now(timezone.utc).isoformat()
     state['policy_version'] = POLICY_VERSION
     state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    ack_at = datetime.now(timezone.utc).isoformat()
+    state['companies']['Acme'] = {'seen_jobs': {'earlier-id': {
+        'first_seen': ack_at, 'last_seen': ack_at, 'alerted': True}}}
+    ack = {'alerted_at': ack_at, 'company': 'Acme', 'job_id': 'earlier-id'}
+    state['alerted_urls']['https://example.com/job/earlier'] = ack
     path = tmp_path / 'state.json'
     path.write_text(json.dumps(state))
     config = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
@@ -246,11 +251,12 @@ def test_failed_partial_run_keeps_ack_and_workflow_commits_it(tmp_path, monkeypa
     monkeypatch.setattr(main, 'apply_filter_pipeline', lambda job, *args: (job, []))
     monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://discord.com/api/webhooks/synthetic')
     assert main.do_run(SimpleNamespace(config='unused', dry_run=False)) == 1
-    sender.send_job_alert.assert_called_once()
+    sender.send_job_alert.assert_not_called()
     saved = json.loads(path.read_text())
-    assert saved['companies']['Acme']['seen_jobs']['health-test-1']['alerted'] is True
+    assert saved['companies']['Acme']['seen_jobs']['earlier-id']['alerted'] is True
+    assert saved['alerted_urls']['https://example.com/job/earlier'] == ack
     assert saved['last_heartbeat']['adapters_failed'] == 1
-    assert saved['last_heartbeat']['alert_success_count'] == 1
+    assert saved['last_heartbeat']['alert_success_count'] == 0
 
     steps = yaml.safe_load(Path('.github/workflows/job-alerts.yml').read_text())['jobs']['check']['steps']
     scan = next(step for step in steps if step.get('name') == 'Run job alerts')
