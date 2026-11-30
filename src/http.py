@@ -1,5 +1,4 @@
 from __future__ import annotations
-from datetime import timezone
 from email.utils import parsedate_to_datetime
 import time
 import random
@@ -45,12 +44,12 @@ class HTTPClient:
                 not math.isfinite(until) or time.time() < until):
             raise requests.RequestException("Provider rate limit is still active")
 
-    def _record_provider_cooldown(self, host: str, delay: float) -> None:
+    def _record_provider_cooldown(self, host: str, delay: float | None) -> None:
         limits = self._rate_state.setdefault("provider_rate_limit_until", {})
         if not isinstance(limits, dict):
             raise requests.RequestException("Invalid provider cooldown state")
-        deadline = time.time() + delay
-        if not math.isfinite(deadline):
+        deadline = time.time() + delay if delay is not None else None
+        if deadline is None or not math.isfinite(deadline):
             limits[host] = "unknown"
         else:
             prior = limits.get(host)
@@ -86,21 +85,22 @@ class HTTPClient:
         return self._request("POST", url, **kwargs)
 
     @staticmethod
-    def _retry_after_delay(resp: requests.Response, fallback: float) -> float:
-        """Read the provider's delay-seconds or HTTP-date, falling back on invalid input."""
+    def _retry_after_delay(resp: requests.Response) -> float | None:
+        """Return a verified delay, or None when the provider's deadline is unknown."""
         raw = resp.headers.get("Retry-After")
-        if raw is None:
-            return fallback
+        if not isinstance(raw, str):
+            return None
         raw = raw.strip()
-        if raw.isascii() and raw.isdecimal():
-            return float(raw)
         try:
+            if raw.isascii() and raw.isdecimal():
+                delay = float(raw)
+                return delay if math.isfinite(delay) else None
             retry_at = parsedate_to_datetime(raw)
-        except (TypeError, ValueError, OverflowError):
-            return fallback
-        if retry_at.tzinfo is None:
-            retry_at = retry_at.replace(tzinfo=timezone.utc)
-        return max(0.0, retry_at.timestamp() - time.time())
+            if retry_at.tzinfo is None or retry_at.utcoffset() is None:
+                return None
+            return max(0.0, retry_at.timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
 
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
         host = urlsplit(url).hostname
@@ -108,6 +108,9 @@ class HTTPClient:
             raise requests.RequestException("Provider URL has no host")
         self._check_provider_cooldown(host.lower())
         kwargs.setdefault("timeout", self.timeout)
+        # Automatic redirects bypass the destination host's persisted blocker.
+        # Fail closed instead of issuing an unchecked follow-up request.
+        kwargs["allow_redirects"] = False
         last_exc: Exception | None = None
         last_resp: requests.Response | None = None
 
@@ -115,14 +118,17 @@ class HTTPClient:
             try:
                 self._begin_provider_request(host.lower())
                 resp = self.session.request(method, url, **kwargs)
+                if 300 <= resp.status_code < 400:
+                    self._finish_provider_request(host.lower())
+                    raise requests.HTTPError("Provider redirect requires explicit configuration", response=resp)
                 if resp.status_code >= 500 or resp.status_code == 429:
                     last_resp = resp
                     delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
                     if resp.status_code == 429:
-                        delay = self._retry_after_delay(resp, delay)
+                        delay = self._retry_after_delay(resp)
                         self._record_provider_cooldown(host.lower(), delay)
-                        if delay > _MAX_RETRY_AFTER_SECONDS:
-                            logger.warning("Provider returned 429 with Retry-After beyond the wait budget")
+                        if delay is None or delay > _MAX_RETRY_AFTER_SECONDS:
+                            logger.warning("Provider returned 429 without a usable bounded retry deadline")
                             resp.raise_for_status()
                     else:
                         self._finish_provider_request(host.lower())

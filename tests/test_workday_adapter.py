@@ -492,6 +492,7 @@ def test_persistent_workday_429_fails_after_bounded_retries(monkeypatch):
     result = requests.Response()
     result.status_code = 429
     result.url = _ENDPOINT
+    result.headers['Retry-After'] = '0'
     client = HTTPClient(user_agent='job-alert-bot/0.1', timeout=15, max_retries=1)
     client.session.request = Mock(return_value=result)
     adapter = WorkdayAdapter('Micron', {'base_url': _BASE_URL, 'tenant': 'micron',

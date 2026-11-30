@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+import responses
 
 from src.http import HTTPClient
 
@@ -36,7 +37,7 @@ def make_client(responses: list) -> tuple[HTTPClient, MagicMock]:
 class TestRateLimitRetry:
     def test_retries_429_then_returns_success(self):
         """A 429 is transient; the client must retry rather than give up on the company."""
-        client, session = make_client([make_resp(429), make_resp(200)])
+        client, session = make_client([make_resp(429, {'Retry-After': '0'}), make_resp(200)])
 
         with patch("src.http.time.sleep"):
             resp = client.get("https://example.com/jobs")
@@ -77,7 +78,7 @@ class TestRateLimitRetry:
 
     def test_429_on_every_attempt_finally_raises(self):
         """Exhausted retries must surface, not silently return a throttled response."""
-        client, session = make_client([make_resp(429) for _ in range(4)])
+        client, session = make_client([make_resp(429, {'Retry-After': '0'}) for _ in range(4)])
 
         with patch("src.http.time.sleep"):
             with pytest.raises(requests.HTTPError):
@@ -166,6 +167,38 @@ def test_crash_after_429_before_recording_deadline_remains_blocked(monkeypatch):
         client.get('https://example.test/jobs')
     restarted, later = make_client([make_resp(200)])
     restarted.configure_rate_limit(snapshots[-1], lambda: None)
+    with pytest.raises(requests.RequestException):
+        restarted.get('https://example.test/jobs')
+    later.request.assert_not_called()
+
+
+@responses.activate
+@pytest.mark.parametrize('explicit_redirects', [False, True])
+def test_redirect_never_reaches_blocked_destination(explicit_redirects):
+    responses.add(responses.GET, 'https://a.example/jobs', status=302,
+                  headers={'Location': 'https://b.example/jobs'})
+    responses.add(responses.GET, 'https://b.example/jobs', status=200)
+    client = HTTPClient('test')
+    client.configure_rate_limit({'provider_requests_pending': {'b.example': True}}, lambda: None)
+    kwargs = {'allow_redirects': True} if explicit_redirects else {}
+    with pytest.raises(requests.HTTPError):
+        client.get('https://a.example/jobs', **kwargs)
+    assert [call.request.url for call in responses.calls] == ['https://a.example/jobs']
+
+
+@pytest.mark.parametrize('headers', [{}, {'Retry-After': 'invalid'}, {'Retry-After': '-1'}])
+def test_unknown_429_deadline_blocks_restart_without_retry(headers):
+    import copy
+    state, saved = {}, []
+    client, session = make_client([make_resp(429, headers), make_resp(200)])
+    client.configure_rate_limit(state, lambda: saved.append(copy.deepcopy(state)))
+    with patch('src.http.time.sleep') as sleep, pytest.raises(requests.HTTPError):
+        client.get('https://example.test/jobs')
+    assert session.request.call_count == 1
+    sleep.assert_not_called()
+    assert saved[-1]['provider_rate_limit_until']['example.test'] == 'unknown'
+    restarted, later = make_client([make_resp(200)])
+    restarted.configure_rate_limit(saved[-1], lambda: None)
     with pytest.raises(requests.RequestException):
         restarted.get('https://example.test/jobs')
     later.request.assert_not_called()

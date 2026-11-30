@@ -1,6 +1,6 @@
 # Offline rate-limit recovery
 
-An interrupted provider request or Discord webhook may have received a 429 whose deadline was lost. Jobbie blocks the affected provider host, or all Discord sends, until an operator reconciles it. A timeout also leaves the marker in place. An uncertain job delivery remains separately recorded and is never automatically retried.
+An interrupted provider request or Discord webhook may have received a 429 whose deadline was lost. A provider 429 with no usable retry deadline is also blocked. Jobbie blocks the affected provider host, or all Discord sends, until an operator reconciles it. A timeout also leaves the marker in place. An uncertain job delivery remains separately recorded and is never automatically retried. Provider redirects fail closed; a source that needs a redirect must be configured and verified separately before it can be scanned.
 
 Stop all writers, including scheduled runs, and preserve a backup of the authoritative state before recovery. Local JSON has no distributed lock or hosted persistence guarantee; the operator must establish exclusive access and operate on the actual authoritative state. Check the provider's evidence for a safe retry time. If no safe time can be established, leave the blocker in place. Do not infer a safe deadline from an arbitrary waiting period.
 
