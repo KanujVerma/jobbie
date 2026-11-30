@@ -176,3 +176,55 @@ def test_discord_long_retry_after_is_deferred_without_early_retry(monkeypatch):
     assert not Notifier('https://example.com/webhook').send_job_alert(job(), guard=lambda: True)
     send.assert_called_once()
     sleep.assert_not_called()
+
+
+def test_legacy_unversioned_absence_and_snapshot_cannot_authorize_alert():
+    state = {}
+    item = job(source_platform='workday')
+    state['freshness_evidence'] = {'sources': {'s': {'started_at': T.isoformat(),
+        'completed_at': T.isoformat(), 'urls': []}}, 'jobs': {}}
+    scan(state, [item], T + timedelta(minutes=15), complete=False)
+    assert not assess_freshness(state, item, T + timedelta(minutes=16)).fresh
+    record = next(iter(state['freshness_evidence']['jobs'].values()))
+    record['absence_at'] = T.isoformat()
+    assert not assess_freshness(state, item, T + timedelta(minutes=16)).fresh
+
+
+def test_independent_first_publication_allows_new_job_after_successful_silent_baseline():
+    state = {}
+    # A non-snapshot source can initialize silently without proving absence.
+    observe_scan(state, 's', [], T, T + timedelta(minutes=1), complete=False, successful=True)
+    item = job(posted_at=T + timedelta(minutes=10), posted_at_kind='first_published')
+    observe_scan(state, 's', [item], T + timedelta(minutes=15), T + timedelta(minutes=16),
+                 complete=False, successful=True)
+    result = assess_freshness(state, item, T + timedelta(minutes=17))
+    assert result.fresh and result.basis == 'publication'
+    assert not assess_freshness(state, item, T + timedelta(minutes=10, hours=24)).fresh
+
+
+def test_failed_initial_scan_cannot_unlock_publication_or_reset_existing_job():
+    state = {}
+    item = job(posted_at=T, posted_at_kind='first_published')
+    observe_scan(state, 's', [item], T, T + timedelta(minutes=1), complete=False, successful=False)
+    observe_scan(state, 's', [], T + timedelta(minutes=2), T + timedelta(minutes=3), complete=False, successful=True)
+    observe_scan(state, 's', [item], T + timedelta(minutes=4), T + timedelta(minutes=5), complete=False, successful=True)
+    assert not assess_freshness(state, item, T + timedelta(minutes=6)).fresh
+
+
+def test_publication_expiry_during_delivery_retry_prevents_second_post(monkeypatch):
+    from unittest.mock import MagicMock
+    from src.notifier import Notifier
+    import src.notifier as notifier
+    state = {}
+    observe_scan(state, 's', [], T, T + timedelta(minutes=1), complete=False, successful=True)
+    published = T + timedelta(minutes=10)
+    item = job(posted_at=published, posted_at_kind='first_published')
+    observe_scan(state, 's', [item], T + timedelta(minutes=15), T + timedelta(minutes=16),
+                 complete=False, successful=True)
+    moments = iter([published + timedelta(hours=24, seconds=-1), published + timedelta(hours=24)])
+    post = MagicMock(return_value=MagicMock(status_code=429, ok=False, headers={'retry-after': '0'}))
+    monkeypatch.setattr(notifier.requests, 'post', post)
+    monkeypatch.setattr(notifier.time, 'sleep', lambda _: None)
+    assert not Notifier('https://example.com/webhook').send_job_alert(
+        item, guard=lambda: assess_freshness(state, item, next(moments)).fresh)
+    assert post.call_count == 1

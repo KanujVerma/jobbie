@@ -456,3 +456,46 @@ def test_adapter_posted_days_ago_sets_posted_at():
     assert jobs[0].posted_at is not None
     expected = before - timedelta(days=2)
     assert jobs[0].posted_at == expected
+
+
+def test_workday_429_retry_is_bounded_and_never_proves_absence(monkeypatch):
+    import requests
+    from unittest.mock import Mock
+    import src.http as http_module
+    sleeps = []
+    monkeypatch.setattr(http_module.time, 'sleep', sleeps.append)
+    def response(status, payload, headers=None):
+        result = requests.Response()
+        result.status_code = status
+        result.url = _ENDPOINT
+        result.headers.update(headers or {})
+        result._content = json.dumps(payload).encode()
+        return result
+    client = HTTPClient(user_agent='job-alert-bot/0.1', timeout=15, max_retries=1)
+    client.session.request = Mock(side_effect=[response(429, {}, {'Retry-After': '2'}),
+                                               response(200, _page([_make_posting(1)], 1))])
+    adapter = WorkdayAdapter('Micron', {'base_url': _BASE_URL, 'tenant': 'micron',
+                                        'site': 'External', 'fetch_details': False}, client)
+    assert len(list(adapter.fetch())) == 1
+    assert sleeps == [2.0]
+    assert not adapter.fetch_errors
+    assert adapter.complete_scan_evidence is False
+    assert client.session.request.call_count == 2
+
+
+def test_persistent_workday_429_fails_after_bounded_retries(monkeypatch):
+    import requests
+    from unittest.mock import Mock
+    import src.http as http_module
+    monkeypatch.setattr(http_module.time, 'sleep', lambda _: None)
+    result = requests.Response()
+    result.status_code = 429
+    result.url = _ENDPOINT
+    client = HTTPClient(user_agent='job-alert-bot/0.1', timeout=15, max_retries=1)
+    client.session.request = Mock(return_value=result)
+    adapter = WorkdayAdapter('Micron', {'base_url': _BASE_URL, 'tenant': 'micron',
+                                        'site': 'External', 'fetch_details': False}, client)
+    assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors == ['HTTP 429']
+    assert adapter.complete_scan_evidence is False
+    assert client.session.request.call_count == 2

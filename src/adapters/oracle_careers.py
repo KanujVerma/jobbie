@@ -38,11 +38,8 @@ _DEFAULT_LIMIT = 25
 class OracleAdapter(BaseAdapter):
     source_platform = "oracle_careers"
 
-    @property
-    def complete_scan_evidence(self) -> bool:
-        # Only the documented finder pages the inner requisition list. The
-        # older collection mode does not prove that all jobs were observed.
-        return self.config.get("site_number") is not None
+    # Offset pagination has no documented stable snapshot guarantee.
+    complete_scan_evidence = False
 
     @staticmethod
     def validate_source_config(config: dict) -> None:

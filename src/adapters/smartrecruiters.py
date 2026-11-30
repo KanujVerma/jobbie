@@ -26,7 +26,8 @@ def _build_location(loc: dict) -> str:
 
 class SmartRecruitersAdapter(BaseAdapter):
     source_platform = "smartrecruiters"
-    complete_scan_evidence = True
+    # Offset pages can shift even when totals and IDs appear consistent.
+    complete_scan_evidence = False
 
     def fetch(self) -> Iterator[Job]:
         slug = self.config["slug"]

@@ -121,7 +121,8 @@ def _fetch_workday_detail(
 
 class WorkdayAdapter(BaseAdapter):
     source_platform = "workday"
-    complete_scan_evidence = True
+    # Offset pages can shift even when totals and IDs appear consistent.
+    complete_scan_evidence = False
 
     def fetch(self) -> Iterator[Job]:
         base_url = self.config["base_url"].rstrip("/")

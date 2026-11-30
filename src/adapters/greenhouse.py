@@ -91,6 +91,7 @@ class GreenhouseAdapter(BaseAdapter):
                 continue
             seen.add(post_id)
             data = row
+            published = None
             desc, complete = description(data.get("content"), is_html=True)
             # Optional bounded detail fallback; never fetch arbitrary URLs from payloads.
             if not complete and detail_requests < cfg.detail_limit:
@@ -99,6 +100,8 @@ class GreenhouseAdapter(BaseAdapter):
                     detail = read_public_json(self.http, f"{endpoint}/{post_id}", {"pay_transparency": "true"})
                     if _numeric_id(detail.get("id")) != post_id or _numeric_id(detail.get("internal_job_id")) != internal_id:
                         raise PublicBoardError("detail identity mismatch")
+                    # The documented individual-post response carries first_published.
+                    published = timestamp(detail.get("first_published"))
                     data = dict(row, **detail)
                     desc, complete = description(data.get("content"), is_html=True)
                 except PublicBoardError:
@@ -126,7 +129,6 @@ class GreenhouseAdapter(BaseAdapter):
                                   f"pay_input_ranges[{i}]", item.get("title"), divisor=100)
                 if value:
                     ranges.append(value)
-            published = timestamp(data.get("first_published"))
             jobs.append(Job(
                 id=f"{self.company}::greenhouse::{cfg.slug}:{post_id}",
                 company=self.company, title=title, location=location,

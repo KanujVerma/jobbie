@@ -85,3 +85,50 @@ def test_unverified_adapter_success_does_not_establish_absence(tmp_path, monkeyp
     saved = json.loads(path.read_text())
     assert saved['last_heartbeat']['per_adapter_breakdown']['Acme']['freshness_scan_complete'] is False
     assert saved['last_heartbeat']['complete_source_scans'] == 0
+
+
+def test_workday_shifted_page_never_alerts_omitted_old_job(tmp_path, monkeypatch):
+    """Equal counts and unique IDs cannot make changing offset pages a snapshot."""
+    import main
+    from src.adapters.workday import WorkdayAdapter
+    now = datetime.now(timezone.utc)
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    state['first_run_completed_at'] = now.isoformat()
+    state['policy_version'] = POLICY_VERSION
+    state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    path.write_text(json.dumps(state))
+    legacy_ack = {'alerted_at': now.isoformat(), 'company': 'Acme', 'job_id': 'legacy-id'}
+    state['alerted_urls'] = {'https://example.com/job/acknowledged': legacy_ack}
+    path.write_text(json.dumps(state))
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
+                 companies=[{'name': 'Acme', 'adapter': 'workday', 'config': {
+                     'base_url': 'https://example.myworkdayjobs.com', 'tenant': 'example',
+                     'site': 'External', 'fetch_details': False}}])
+    def posting(number):
+        return {'title': f'Software Engineer {number}', 'externalPath': f'/job/US/Engineer_JR{10000 + number}',
+                'locationsText': 'United States', 'postedOn': 'Posted Today',
+                'bulletFields': [f'JR{10000 + number}']}
+    def page(ids):
+        response = MagicMock(status_code=200)
+        response.json.return_value = {'total': 40, 'jobPostings': [posting(i) for i in ids]}
+        return response
+    http = MagicMock()
+    http.post.side_effect = [page(range(1, 21)), page(list(range(22, 41)) + [41]),
+                             page(range(1, 21)), page(range(21, 41))]
+    sender = MagicMock()
+    sender.send_job_alert.return_value = True
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'workday': WorkdayAdapter})
+    monkeypatch.setattr(main, 'HTTPClient', lambda **_: http)
+    monkeypatch.setattr(main, 'Notifier', lambda _: sender)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', lambda j, *args: (j, []))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/secret')
+    args = SimpleNamespace(config='unused', dry_run=False)
+    assert main.do_run(args) == 0
+    assert main.do_run(args) == 0
+    sender.send_job_alert.assert_not_called()
+    saved = json.loads(path.read_text())
+    assert any('JR10021' in entry['url'] for entry in saved['review_queue'].values())
+    assert saved['alerted_urls']['https://example.com/job/acknowledged'] == legacy_ack
+    assert saved['last_heartbeat']['per_adapter_breakdown']['Acme']['freshness_scan_complete'] is False

@@ -502,3 +502,28 @@ def test_greenhouse_mismatched_post_url_id_is_rejected():
     responses.add(responses.GET, GH_URL, json=data)
     with pytest.raises(PublicBoardError):
         list(adapter('greenhouse').fetch())
+
+
+@responses.activate
+def test_greenhouse_list_timestamp_without_detail_is_not_publication_proof():
+    data = payload('greenhouse')
+    data['jobs'][0]['first_published'] = '2026-11-01T09:15:00-05:00'
+    responses.add(responses.GET, GH_URL, json=data)
+    job = list(adapter('greenhouse').fetch())[0]
+    assert job.posted_at is None
+    assert job.posted_at_kind == 'unknown'
+
+
+@responses.activate
+def test_greenhouse_detail_without_timestamp_does_not_inherit_list_value():
+    data = payload('greenhouse')
+    data['jobs'][0]['content'] = ''
+    data['jobs'][0]['first_published'] = '2026-11-01T09:15:00-05:00'
+    detail = copy.deepcopy(data['jobs'][0])
+    detail.pop('first_published')
+    detail['content'] = '<p>Full-time. 0-2 years professional experience.</p>'
+    responses.add(responses.GET, GH_URL, json=data)
+    responses.add(responses.GET, GH_URL + '/101', json=detail)
+    job = list(adapter('greenhouse', detail_limit=1).fetch())[0]
+    assert job.posted_at is None
+    assert job.posted_at_kind == 'unknown'

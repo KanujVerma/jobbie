@@ -42,7 +42,7 @@ def test_finder_uses_verified_site_and_pages_inner_job_rows():
     assert 'siteNumber=CX_45001' in first and 'locationId=300000000149325' in first
     assert 'offset=0' in first and 'offset=2' in second
     assert not a.fetch_errors
-    assert a.complete_scan_evidence is True
+    assert a.complete_scan_evidence is False
 
 
 def test_legacy_oracle_mode_does_not_claim_complete_scan_evidence():

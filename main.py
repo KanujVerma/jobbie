@@ -240,7 +240,7 @@ def _do_run(args, resources) -> int:
             freshness_scan_complete = adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True
             observe_scan(state, source_key(company_cfg), fetched, scan_started_at,
                          datetime.now(timezone.utc), complete=freshness_scan_complete,
-                         observation_times=observation_times)
+                         observation_times=observation_times, successful=adapter_succeeded)
             shadow.observe(company_cfg, fetched, adapter_succeeded)
             if feed_leads:
                 official_index = build_official_index(fetched, company_cfg)

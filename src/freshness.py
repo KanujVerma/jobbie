@@ -15,6 +15,9 @@ from datetime import date, datetime, time, timedelta, timezone
 from src.job_identity import canonical_job_url
 
 WINDOW = timedelta(hours=24)
+# Existing records may derive from unstable offset scans; retain them, but do
+# not reuse their unversioned absence claims for new deliveries.
+EVIDENCE_POLICY = 'snapshot-absence-v2'
 
 
 @dataclass(frozen=True)
@@ -69,17 +72,24 @@ def _date_expiry(value):
 
 
 def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
-                 observed_at: datetime, *, complete: bool, observation_times: dict | None = None) -> None:
+                 observed_at: datetime, *, complete: bool, observation_times: dict | None = None,
+                 successful: bool | None = None) -> None:
     start, observed = _aware(scan_started), _aware(observed_at)
     if start is None or observed is None or start > observed:
         raise ValueError('scan timestamps must be aware and ordered')
     root = state.setdefault('freshness_evidence', {'sources': {}, 'jobs': {}})
     sources, records = root['sources'], root['jobs']
+    initializations = root.setdefault('publication_sources', {})
+    prior_success = _parse(initializations.get(source))
+    publication_ready = prior_success is not None and prior_success <= start
+    if successful is None:
+        successful = complete
     previous = sources.get(source)
     prior_at = _parse(previous.get('started_at')) if isinstance(previous, dict) else None
     prior_completed = _parse(previous.get('completed_at')) if isinstance(previous, dict) else None
     prior_urls = previous.get('urls') if isinstance(previous, dict) else None
-    if (not isinstance(prior_urls, list) or prior_at is None or prior_completed is None
+    if (not isinstance(previous, dict) or previous.get('evidence_policy') != EVIDENCE_POLICY
+            or not isinstance(prior_urls, list) or prior_at is None or prior_completed is None
             or prior_at > prior_completed or prior_completed > start):
         prior_at, prior_urls = None, []
     previous_urls = set(prior_urls)
@@ -111,6 +121,8 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
             entry = records[url] = {
                 'first_observed_at': first_observed.isoformat(),
                 'absence_at': absent.isoformat() if absent else None,
+                'absence_policy': EVIDENCE_POLICY if absent else None,
+                'publication_policy': EVIDENCE_POLICY if publication_ready and legacy is None and published else None,
                 'published_at': published.isoformat() if published else None,
                 'last_published_at': last_published.isoformat() if last_published else None,
                 'date_expiry': date_expiry.isoformat() if date_expiry else None,
@@ -129,7 +141,9 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
                 entry['invalid_publication'] = True
     if complete:
         sources[source] = {'started_at': start.isoformat(), 'completed_at': observed.isoformat(),
-                           'urls': sorted(current_urls)}
+                           'urls': sorted(current_urls), 'evidence_policy': EVIDENCE_POLICY}
+    if successful and not publication_ready:
+        initializations[source] = observed.isoformat()
 
 
 def assess_freshness(state: dict, job, now: datetime) -> Freshness:
@@ -143,14 +157,20 @@ def assess_freshness(state: dict, job, now: datetime) -> Freshness:
         return Freshness(False)
     first, absent, published = (_parse(entry.get(k)) for k in
                                 ('first_observed_at', 'absence_at', 'published_at'))
-    if first is None or absent is None or absent > first or first > now:
+    if first is None or first > now:
         return Freshness(False)
-    if published is not None:
-        if published > first or published > now:
-            return Freshness(False)
+    trusted_absence = (absent is not None and absent <= first and
+                       entry.get('absence_policy') == EVIDENCE_POLICY)
+    trusted_publication = (published is not None and published <= first and published <= now and
+                           entry.get('publication_policy') == EVIDENCE_POLICY)
+    if published is not None and (published > first or published > now):
+        return Freshness(False)
+    if trusted_publication or (trusted_absence and published is not None):
         basis, bound = 'publication', published
-    else:
+    elif trusted_absence:
         basis, bound = 'observed', absent
+    else:
+        return Freshness(False)
     expires = bound + WINDOW
     last_published = _parse(entry.get('last_published_at'))
     if last_published is not None:

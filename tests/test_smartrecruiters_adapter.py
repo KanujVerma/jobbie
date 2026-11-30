@@ -214,7 +214,7 @@ def test_pagination_two_pages():
     jobs = list(adapter.fetch())
     assert len(jobs) == 150
     assert adapter.http.get.call_count == 2
-    assert adapter.complete_scan_evidence is True
+    assert adapter.complete_scan_evidence is False
     assert not adapter.fetch_errors
 
 
