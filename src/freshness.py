@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from src.job_identity import canonical_job_url
 
@@ -55,6 +55,19 @@ def _publication(job):
     return None
 
 
+def _date_expiry(value):
+    """Latest possible expiry for a calendar date with unknown timezone."""
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+        return None
+    try:
+        day = date.fromisoformat(value)
+        # The latest possible end of a civil day is midnight at UTC-12.
+        # This is a conservative bound, never an invented publication time.
+        return datetime.combine(day + timedelta(days=1), time.min, timezone.utc) + timedelta(hours=36)
+    except (ValueError, OverflowError):
+        return None
+
+
 def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
                  observed_at: datetime, *, complete: bool, observation_times: dict | None = None) -> None:
     start, observed = _aware(scan_started), _aware(observed_at)
@@ -81,8 +94,9 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
             raise ValueError('row observation must fall within the scan')
         entry = records.get(url)
         published = _publication(job)
-        last_published = (_aware(job.posted_at) if job.source_platform == 'ashby'
+        last_published = (_aware(job.posted_at) if job.source_platform in {'ashby', 'smartrecruiters'}
                           and job.posted_at_kind == 'last_published' else None)
+        date_expiry = _date_expiry(job.source_posted_date)
         relative = (re.fullmatch(r'Posted\s+(\d+)\+?\s+Days?\s+Ago',
                                  job.source_posted_text or '', re.IGNORECASE)
                     if job.source_platform == 'workday' else None)
@@ -99,13 +113,15 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
                 'absence_at': absent.isoformat() if absent else None,
                 'published_at': published.isoformat() if published else None,
                 'last_published_at': last_published.isoformat() if last_published else None,
+                'date_expiry': date_expiry.isoformat() if date_expiry else None,
                 'known_stale': known_stale,
                 'invalid_publication': bool((published and published > first_observed) or
                                             (last_published and last_published > first_observed)),
             }
         else:
             entry['known_stale'] = entry.get('known_stale', False) or known_stale
-            for name, candidate in (('published_at', published), ('last_published_at', last_published)):
+            for name, candidate in (('published_at', published), ('last_published_at', last_published),
+                                    ('date_expiry', date_expiry)):
                 old = _parse(entry.get(name))
                 if candidate and (old is None or candidate < old):
                     entry[name] = candidate.isoformat()
@@ -141,4 +157,7 @@ def assess_freshness(state: dict, job, now: datetime) -> Freshness:
         # Last publication cannot prove a listing is new, but an old one
         # proves it cannot be younger than the elapsed time since that date.
         expires = min(expires, last_published + WINDOW)
+    date_expiry = _parse(entry.get('date_expiry'))
+    if date_expiry is not None:
+        expires = min(expires, date_expiry)
     return Freshness(bound <= now < expires, basis, expires, first, bound)

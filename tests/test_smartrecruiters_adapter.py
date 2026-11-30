@@ -148,6 +148,20 @@ def test_released_date_parsed():
     jobs = list(adapter.fetch())
     expected = datetime(2025, 1, 15, 0, 0, 0, tzinfo=timezone.utc)
     assert jobs[0].posted_at == expected
+    assert jobs[0].posted_at_kind == 'last_published'
+
+
+@pytest.mark.parametrize('value', ['2026-11-20', '2026-11-20T00:00:00', 'invalid'])
+def test_date_without_explicit_timezone_is_not_an_instant(value):
+    adapter = _make_adapter()
+    page = _make_page(1, 0, 1)
+    page['content'][0]['releasedDate'] = value
+    adapter.http.get.return_value = _mock_response(page)
+    item = next(adapter.fetch())
+    assert item.posted_at is None
+    assert item.posted_at_kind == 'unknown'
+    if value == '2026-11-20':
+        assert item.source_posted_date == value
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +214,42 @@ def test_pagination_two_pages():
     jobs = list(adapter.fetch())
     assert len(jobs) == 150
     assert adapter.http.get.call_count == 2
+    assert adapter.complete_scan_evidence is True
+    assert not adapter.fetch_errors
+
+
+@pytest.mark.parametrize('bad', [{}, {'totalFound': 0}, {'totalFound': -1, 'content': []},
+                                  {'totalFound': True, 'content': []}, {'totalFound': 1, 'content': {}}])
+def test_malformed_response_is_not_a_complete_empty_scan(bad):
+    adapter = _make_adapter()
+    adapter.http.get.return_value = _mock_response(bad)
+    assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors
+
+
+def test_early_empty_page_does_not_establish_complete_scan():
+    adapter = _make_adapter()
+    adapter.http.get.side_effect = [_mock_response(_make_page(2, 0, 1)),
+                                    _mock_response(_make_page(2, 1, 0))]
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.fetch_errors
+
+
+def test_duplicate_and_changed_total_keep_valid_rows_but_mark_incomplete():
+    adapter = _make_adapter()
+    adapter.http.get.side_effect = [_mock_response(_make_page(2, 0, 1)),
+                                    _mock_response(_make_page(3, 1, 1))]
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.fetch_errors
+
+
+def test_invalid_row_does_not_hide_valid_rows_or_certify_scan():
+    adapter = _make_adapter()
+    page = _make_page(2, 0, 1)
+    page['content'].append({'name': 'No ID'})
+    adapter.http.get.return_value = _mock_response(page)
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.fetch_errors
 
 
 def test_pagination_page1_params():

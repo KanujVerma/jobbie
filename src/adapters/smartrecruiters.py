@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import requests
-from dateutil.parser import parse as parse_iso
 
 from src.adapters.base import BaseAdapter
 from src.filtering import make_job_id
 from src.models import Job
+from src.adapters.public_board import timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ def _build_location(loc: dict) -> str:
 
 class SmartRecruitersAdapter(BaseAdapter):
     source_platform = "smartrecruiters"
+    complete_scan_evidence = True
 
     def fetch(self) -> Iterator[Job]:
         slug = self.config["slug"]
@@ -33,6 +35,7 @@ class SmartRecruitersAdapter(BaseAdapter):
 
         offset = 0
         total_found: int | None = None
+        seen: set[str] = set()
 
         while True:
             try:
@@ -48,19 +51,41 @@ class SmartRecruitersAdapter(BaseAdapter):
                 self.record_fetch_error(exc)
                 return
 
+            if not isinstance(data, dict):
+                self.record_fetch_error("INVALID_RESPONSE")
+                return
+            page_total, content = data.get("totalFound"), data.get("content")
+            if type(page_total) is not int or page_total < 0 or not isinstance(content, list):
+                self.record_fetch_error("INVALID_PAGINATION")
+                return
             if total_found is None:
-                total_found = data.get("totalFound", 0)
-
-            content = data.get("content", [])
+                total_found = page_total
+            elif total_found != page_total:
+                self.record_fetch_error("TOTAL_CHANGED")
+            if (len(content) > _LIMIT or offset + len(content) > page_total or
+                    ("offset" in data and data["offset"] != offset)):
+                self.record_fetch_error("INCONSISTENT_PAGE")
+            if not content and offset < page_total:
+                self.record_fetch_error("INCOMPLETE_PAGE")
+                return
             for item in content:
                 try:
+                    if not isinstance(item, dict):
+                        raise ValueError("invalid posting")
+                    identity = item.get("id")
+                    title = item.get("name")
+                    if (not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", identity)
+                            or not isinstance(title, str) or not title.strip()):
+                        raise ValueError("posting missing identity or title")
+                    if identity in seen:
+                        self.record_fetch_error("DUPLICATE_POSTING")
+                        continue
+                    seen.add(identity)
                     yield self._parse(item, detected_at)
                 except Exception as exc:  # noqa: BLE001
+                    self.record_fetch_error("INVALID_POSTING")
                     logger.warning(
-                        "SmartRecruitersAdapter [%s] skipping posting %s: %s",
-                        slug,
-                        item.get("id"),
-                        exc,
+                        "SmartRecruitersAdapter [%s] skipped invalid posting (%s)", slug, type(exc).__name__,
                     )
 
             offset += len(content)
@@ -88,11 +113,13 @@ class SmartRecruitersAdapter(BaseAdapter):
         )
 
         released = item.get("releasedDate")
-        posted_at: datetime | None = None
-        if released:
-            posted_at = parse_iso(released)
-            if posted_at.tzinfo is None:
-                posted_at = posted_at.replace(tzinfo=timezone.utc)
+        posted_at = timestamp(released)
+        posted_date = None
+        if isinstance(released, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", released):
+            try:
+                posted_date = date.fromisoformat(released).isoformat()
+            except ValueError:
+                pass
 
         raw_text = " ".join(
             filter(None, [title, location, department, category])
@@ -121,4 +148,7 @@ class SmartRecruitersAdapter(BaseAdapter):
             role_type="unknown",
             priority="normal",
             matched_keywords=(),
+            posted_at_kind="last_published" if posted_at else "unknown",
+            source_posted_date=posted_date,
+            source_posted_text=released if isinstance(released, str) and not posted_at else None,
         )

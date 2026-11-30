@@ -42,6 +42,25 @@ def test_finder_uses_verified_site_and_pages_inner_job_rows():
     assert 'siteNumber=CX_45001' in first and 'locationId=300000000149325' in first
     assert 'offset=0' in first and 'offset=2' in second
     assert not a.fetch_errors
+    assert a.complete_scan_evidence is True
+
+
+def test_legacy_oracle_mode_does_not_claim_complete_scan_evidence():
+    assert OracleAdapter('Oracle', {}, MagicMock()).complete_scan_evidence is False
+
+
+def test_finder_more_rows_than_declared_total_marks_scan_incomplete():
+    a = adapter(payload([row('1'), row('2')], 1))
+    jobs = list(a.fetch())
+    assert len(jobs) == 2
+    assert 'INCONSISTENT_PAGE_SIZE' in a.fetch_errors
+
+
+def test_finder_more_rows_than_requested_marks_scan_incomplete():
+    a = adapter(payload([row('1'), row('2'), row('3')], 3))
+    jobs = list(a.fetch())
+    assert len(jobs) == 3
+    assert 'INCONSISTENT_PAGE_SIZE' in a.fetch_errors
 
 
 def test_date_only_preserves_calendar_value_without_fake_time():

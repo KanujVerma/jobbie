@@ -91,7 +91,7 @@ def normalized_snapshot(job, config):
     result['adapter_posted_at']=stamp(job.posted_at) if job.posted_at is not None else None
     # Older adapters sometimes turn a relative/calendar date into UTC midnight.
     # Retain that normalized value without promoting its precision into a fact.
-    exact=job.source_platform in {'greenhouse','ashby'} and job.posted_at_kind in {'first_published','last_published'}
+    exact=job.source_platform in {'greenhouse','ashby','smartrecruiters'} and job.posted_at_kind in {'first_published','last_published'}
     result['posted_at']=result['adapter_posted_at'] if exact else None
     result['posted_precision']='instant' if exact and job.posted_at else 'unknown'
     result['source_posted_date']=date.fromisoformat(job.source_posted_date).isoformat() if job.source_posted_date else None

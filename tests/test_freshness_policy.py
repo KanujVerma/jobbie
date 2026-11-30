@@ -81,12 +81,37 @@ def test_old_ashby_last_publication_vetoes_recent_observed_appearance():
     assert not assess_freshness(state, changed, T + timedelta(minutes=31)).fresh
 
 
+def test_old_smartrecruiters_release_vetoes_recent_observed_appearance():
+    state = {}
+    scan(state, [], T)
+    old = job(posted_at=T - timedelta(days=2), posted_at_kind='last_published', source_platform='smartrecruiters')
+    scan(state, [old], T + timedelta(minutes=15))
+    assert not assess_freshness(state, old, T + timedelta(minutes=16)).fresh
+
+
 def test_workday_explicit_old_relative_age_vetoes_observed_appearance():
     state = {}
     scan(state, [], T)
     old = job(source_platform='workday', source_posted_text='Posted 30+ Days Ago')
     scan(state, [old], T + timedelta(minutes=15))
     assert not assess_freshness(state, old, T + timedelta(minutes=16)).fresh
+
+
+def test_old_calendar_date_vetoes_new_appearance_without_assuming_a_timezone():
+    state = {}
+    scan(state, [], T)
+    old = job(source_platform='oracle_careers', source_posted_date='2026-11-20')
+    scan(state, [old], T + timedelta(minutes=15))
+    assert not assess_freshness(state, old, T + timedelta(minutes=16)).fresh
+
+
+def test_recent_calendar_date_is_not_promoted_to_exact_publication():
+    state = {}
+    scan(state, [], T)
+    recent = job(source_platform='oracle_careers', source_posted_date='2026-11-29')
+    scan(state, [recent], T + timedelta(minutes=15))
+    result = assess_freshness(state, recent, T + timedelta(minutes=16))
+    assert result.fresh and result.basis == 'observed'
 
 
 def test_existing_listing_cannot_be_made_new_through_another_source():
