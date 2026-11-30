@@ -139,3 +139,50 @@ def test_remote_connection_uses_explicit_engine_and_credentials(monkeypatch):
         connect_remote('unknown', 'url', 'token')
     with pytest.raises(ValueError):
         connect_remote('turso', '', '')
+
+
+@pytest.mark.parametrize('state', [
+    {'version': 2, 'freshness_evidence': {}},
+    {'version': 2, 'companies': {}, 'freshness_evidence': {}},
+    {'version': 2, 'companies': {}, 'freshness_evidence': {'sources': {}}},
+])
+def test_rejects_incomplete_runtime_containers(tmp_path, state):
+    source = tmp_path / 'ledger.json'
+    source.write_text(json.dumps(state))
+    db = sqlite3.connect(':memory:')
+    with pytest.raises(ValueError):
+        migrate(db, source)
+    assert read_migrated(db) is None
+
+
+def test_reconciliation_rejects_type_change_even_if_destination_hash_was_updated(tmp_path):
+    import hashlib
+    source = tmp_path / 'ledger.json'
+    state = ledger()
+    state['marker'] = 1
+    source.write_text(json.dumps(state))
+    db = sqlite3.connect(':memory:')
+    migrate(db, source)
+    altered = dict(state, marker=True)
+    canonical = json.dumps(altered, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+    db.execute('UPDATE jobbie_legacy_records SET value=? WHERE path=?', ('true', '["marker"]'))
+    db.execute('UPDATE jobbie_legacy_import SET content_hash=? WHERE id=1', (hashlib.sha256(canonical.encode()).hexdigest(),))
+    db.commit()
+    with pytest.raises(MigrationConflict):
+        migrate(db, source)
+    assert db.execute('SELECT value FROM jobbie_legacy_records WHERE path=?', ('["marker"]',)).fetchone()[0] == 'true'
+
+
+def test_repeat_import_detects_source_change_before_reconciliation_returns(tmp_path):
+    source = tmp_path / 'ledger.json'
+    source.write_text(json.dumps(ledger()))
+    db = sqlite3.connect(':memory:')
+    migrate(db, source)
+    class ChangingConnection:
+        def execute(self, statement, *args):
+            result = db.execute(statement, *args)
+            if statement.startswith('SELECT source_hash, content_hash FROM'):
+                source.write_text(json.dumps(dict(ledger(), marker=1)))
+            return result
+    with pytest.raises(MigrationConflict):
+        migrate(ChangingConnection(), source)

@@ -54,19 +54,22 @@ def _unique_pairs(pairs):
 def _read_source(path):
     raw = Path(path).read_bytes()
     data = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
-    if not isinstance(data, dict) or data.get('version') != 2:
-        raise ValueError('expected a version 2 legacy ledger')
+    if (not isinstance(data, dict) or type(data.get('version')) is not int
+            or data['version'] != 2 or not isinstance(data.get('companies'), dict)):
+        raise ValueError('expected a version 2 legacy ledger with companies')
+    if 'freshness_evidence' in data:
+        freshness = data['freshness_evidence']
+        if not isinstance(freshness, dict) or any(
+            key not in freshness or not isinstance(freshness[key], dict)
+            for key in ('sources', 'jobs')
+        ):
+            raise ValueError('invalid freshness evidence')
     # Validate the exact snapshot with the existing delivery-ledger validator,
     # never allowing its migration code to write the original file.
     with tempfile.TemporaryDirectory(prefix='jobbie-import-') as directory:
         copy = Path(directory) / 'source.json'
         copy.write_bytes(raw)
         load_state(str(copy), raise_on_corrupt=True, persist_migration=False)
-    freshness = data.get('freshness_evidence', {})
-    if not isinstance(freshness, dict) or any(
-        not isinstance(freshness.get(key, {}), dict) for key in ('sources', 'jobs')
-    ):
-        raise ValueError('invalid freshness evidence')
     return raw, data
 
 
@@ -127,8 +130,11 @@ def migrate(db, source_path):
     if _tables_exist(db):
         existing = read_migrated(db)
         if existing is not None:
-            row = db.execute('SELECT source_hash FROM jobbie_legacy_import WHERE id=1').fetchone()
-            if row[0] == source_hash and existing == data:
+            row = db.execute('SELECT source_hash, content_hash FROM jobbie_legacy_import WHERE id=1').fetchone()
+            if (row[0] == source_hash and row[1] == content_hash
+                    and _wire(existing) == _wire(data)):
+                if source_path.read_bytes() != raw:
+                    raise MigrationConflict('source changed during reconciliation')
                 return 'already_imported'
             raise MigrationConflict('source or destination differs from previous import')
     try:
@@ -145,7 +151,7 @@ def migrate(db, source_path):
         if source_path.read_bytes() != raw:
             raise MigrationConflict('source changed during import')
         db.execute('INSERT INTO jobbie_legacy_import(id, source_hash, content_hash) VALUES (1, ?, ?)', (source_hash, content_hash))
-        if read_migrated(db) != data:
+        if _wire(read_migrated(db)) != _wire(data):
             raise MigrationConflict('import reconciliation failed')
         db.commit()
     except Exception:
