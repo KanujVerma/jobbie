@@ -160,6 +160,51 @@ def test_pagination_yields_all_25():
     assert len(jobs) == 25
 
 
+@resp_lib.activate
+def test_missing_total_is_not_reported_as_complete():
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json={"jobPostings": []}, status=200)
+    adapter = _make_adapter()
+    adapter.config["fetch_details"] = False
+
+    assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors
+
+
+@resp_lib.activate
+def test_truncated_page_keeps_rows_but_marks_scan_incomplete():
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(1)], 21), status=200)
+    adapter = _make_adapter()
+    adapter.config["fetch_details"] = False
+
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.fetch_errors
+    assert len(resp_lib.calls) == 1
+
+
+@resp_lib.activate
+def test_duplicate_posting_across_pages_marks_scan_incomplete():
+    postings = [_make_posting(i) for i in range(20)]
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page(postings, 21), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([postings[0]], 21), status=200)
+    adapter = _make_adapter()
+    adapter.config["fetch_details"] = False
+
+    jobs = list(adapter.fetch())
+    assert len(jobs) == 20
+    assert adapter.fetch_errors
+
+
+@resp_lib.activate
+def test_changed_total_across_pages_marks_scan_incomplete():
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(i) for i in range(20)], 21), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(20)], 20), status=200)
+    adapter = _make_adapter()
+    adapter.config["fetch_details"] = False
+
+    assert len(list(adapter.fetch())) == 21
+    assert adapter.fetch_errors
+
+
 # ---------------------------------------------------------------------------
 # Test: HTTP error on first page → yields nothing, no exception
 # ---------------------------------------------------------------------------

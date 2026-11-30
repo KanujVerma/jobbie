@@ -130,6 +130,7 @@ class WorkdayAdapter(BaseAdapter):
 
         offset = 0
         total: int | None = None
+        seen_paths: set[str] = set()
         detected_at = datetime.now(timezone.utc)
 
         while True:
@@ -160,9 +161,12 @@ class WorkdayAdapter(BaseAdapter):
 
             try:
                 data = resp.json()
+                page_total = data["total"]
+                postings = data["jobPostings"]
+                if type(page_total) is not int or page_total < 0 or not isinstance(postings, list):
+                    raise ValueError("invalid Workday pagination metadata")
                 if total is None:
-                    total = int(data.get("total", 0))
-                postings = data.get("jobPostings", [])
+                    total = page_total
             except Exception as exc:
                 logger.error(
                     "WorkdayAdapter[%s]: JSON parse error at offset=%d: %s",
@@ -171,13 +175,27 @@ class WorkdayAdapter(BaseAdapter):
                 self.record_fetch_error(exc)
                 return
 
+            # A changing total, short page or overlapping page cannot prove
+            # that every listing was observed. Retain usable rows as partial
+            # evidence but never use the scan to establish a job's absence.
+            invalid_page = page_total != total or len(postings) != min(_LIMIT, max(0, total - offset))
+            if invalid_page:
+                self.record_fetch_error("Workday incomplete pagination")
+
             detail_rate_limited = False
             for posting in postings:
+                if not isinstance(posting, dict):
+                    self.record_fetch_error("Workday invalid posting")
+                    continue
                 title = posting.get("title") or ""
                 external_path = posting.get("externalPath") or ""
-                if not external_path:
+                if not isinstance(external_path, str) or not external_path:
                     self.record_fetch_error("Workday posting missing externalPath")
                     continue
+                if external_path in seen_paths:
+                    self.record_fetch_error("Workday duplicate posting")
+                    continue
+                seen_paths.add(external_path)
                 locations_text = posting.get("locationsText") or ""
                 posted_on = posting.get("postedOn") or ""
                 bullet_fields = posting.get("bulletFields") or []
@@ -276,7 +294,7 @@ class WorkdayAdapter(BaseAdapter):
                 )
 
             # Keep every usable row in this response, then stop calling the throttled tenant.
-            if detail_rate_limited:
+            if detail_rate_limited or invalid_page:
                 return
             offset += _LIMIT
             if total is not None and offset >= total:
