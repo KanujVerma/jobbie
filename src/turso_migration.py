@@ -64,6 +64,14 @@ def _read_source(path):
             for key in ('sources', 'jobs')
         ):
             raise ValueError('invalid freshness evidence')
+        if any(not isinstance(row, dict) for row in freshness['jobs'].values()):
+            raise ValueError('invalid freshness job record')
+        for row in freshness['sources'].values():
+            if not isinstance(row, dict):
+                raise ValueError('invalid freshness source record')
+            if 'urls' in row and (not isinstance(row['urls'], list) or
+                                  any(not isinstance(url, str) for url in row['urls'])):
+                raise ValueError('invalid freshness source URLs')
     # Validate the exact snapshot with the existing delivery-ledger validator,
     # never allowing its migration code to write the original file.
     with tempfile.TemporaryDirectory(prefix='jobbie-import-') as directory:

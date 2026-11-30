@@ -186,3 +186,21 @@ def test_repeat_import_detects_source_change_before_reconciliation_returns(tmp_p
             return result
     with pytest.raises(MigrationConflict):
         migrate(ChangingConnection(), source)
+
+
+@pytest.mark.parametrize('freshness', [
+    {'sources': {}, 'jobs': {'https://example.test/job': 'bad'}},
+    {'sources': {}, 'jobs': {'https://example.test/job': None}},
+    {'sources': {'s': 'bad'}, 'jobs': {}},
+    {'sources': {'s': {'urls': [{}]}}, 'jobs': {}},
+    {'sources': {'s': {'urls': 'bad'}}, 'jobs': {}},
+])
+def test_rejects_malformed_nested_freshness_without_writes(tmp_path, freshness):
+    source = tmp_path / 'ledger.json'
+    source.write_text(json.dumps(dict(ledger(), freshness_evidence=freshness)))
+    original = source.read_bytes()
+    db = sqlite3.connect(':memory:')
+    with pytest.raises(ValueError):
+        migrate(db, source)
+    assert read_migrated(db) is None
+    assert source.read_bytes() == original
