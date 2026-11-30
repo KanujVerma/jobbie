@@ -241,7 +241,7 @@ companies:
         assert is_backfill_pending(reloaded, POLICY_VERSION) is True
         assert not is_url_alerted(mock_job.url, reloaded)
 
-    def test_backfill_delivery_success_completes_backfill(self, tmp_path):
+    def test_historical_backfill_remains_unsent_and_unacknowledged(self, tmp_path):
         import json
         state_file = tmp_path / "seen_jobs.json"
         config_file = tmp_path / "companies.yaml"
@@ -294,11 +294,11 @@ companies:
             assert rc == 0
 
         reloaded = json.loads(state_file.read_text())
-        # Backfill completed!
-        assert is_backfill_pending(reloaded, POLICY_VERSION) is False
-        assert is_url_alerted(mock_job.url, reloaded) is True
+        assert is_backfill_pending(reloaded, POLICY_VERSION) is True
+        assert is_url_alerted(mock_job.url, reloaded) is False
+        assert mock_job.id in reloaded['review_queue']
 
-    def test_rerun_backfill_flag_re_triggers_backfill(self, tmp_path):
+    def test_rerun_flag_does_not_send_historical_backfill(self, tmp_path):
         import json
         state_file = tmp_path / "seen_jobs.json"
         config_file = tmp_path / "companies.yaml"
@@ -344,8 +344,7 @@ companies:
              patch("src.notifier.Notifier.send_summary", return_value=True) as mock_send_summary:
             rc = do_run(args)
             assert rc == 0
-            # Summary was sent
-            assert mock_send_summary.called
+            mock_send_summary.assert_not_called()
 
 
 class TestPlaidLeverErrorClassification:
@@ -498,16 +497,13 @@ companies:
             rc = do_run(args)
             assert rc == 0
 
-            # Only the fresh role receives an individual alert!
-            assert mock_send_alert.call_count == 1
-            alerted_job = mock_send_alert.call_args[0][0]
-            assert alerted_job.id == job_fresh.id
-
-            # The backfill summary receives the historical role
-            assert mock_send_summary.called
-            summary_kwargs = mock_send_summary.call_args[1]
-            assert "Phase 1 Policy Backfill" in summary_kwargs.get("title", "")
-            assert "hist_role" in summary_kwargs.get("description", "")
+            # Initial source observations are silent, including a date that
+            # lacks sufficient precision to prove freshness.
+            mock_send_alert.assert_not_called()
+            mock_send_summary.assert_not_called()
+        reloaded = json.loads(state_file.read_text())
+        assert job_fresh.id in reloaded['review_queue']
+        assert job_historical.id in reloaded['review_queue']
 
 
 class TestReviewQueuePreservation:
@@ -663,11 +659,7 @@ companies:
              patch("src.notifier.Notifier.send_summary", return_value=True) as mock_send_summary:
             rc = do_run(args)
             assert rc == 0
-            # Summary delivery must be invoked for the daily review digest
-            assert mock_send_summary.called
-            summary_kwargs = mock_send_summary.call_args[1]
-            assert "Daily Review Digest" in summary_kwargs.get("title", "")
-            assert "Software Engineer II" in summary_kwargs.get("description", "")
+            mock_send_summary.assert_not_called()
 
         # Reload state: the review job must STILL be present in review_queue!
         reloaded = json.loads(state_file.read_text())

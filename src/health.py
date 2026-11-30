@@ -121,6 +121,7 @@ def compute_run_diagnostics(
         "adapters_succeeded": adapters_succeeded,
         "adapters_failed": adapters_failed,
         "adapters_zero_results": adapters_zero,
+        "complete_source_scans": sum(s.get("freshness_scan_complete") is True for s in company_stats.values()),
         "accepted_count": accepted,
         "review_count": review,
         "excluded_count": excluded,
@@ -152,7 +153,8 @@ def health_report(state: dict, now: datetime) -> dict:
     sources = {}
     fields = ("status", "fetched", "matched", "review", "excluded", "candidates",
               "alerted", "acknowledged", "cap_suppressed", "fetch_duration_seconds", "filter_reason_counts",
-              "source_revision", "source_baseline_pending", "source_baseline_scan", "baseline_suppressed")
+              "source_revision", "source_baseline_pending", "source_baseline_scan", "baseline_suppressed",
+              "freshness_scan_complete")
     for name, row in heartbeat.get("per_adapter_breakdown", {}).items():
         sources[name] = {key: row.get(key) for key in fields}
         sources[name]["has_error"] = bool(row.get("error"))
@@ -164,6 +166,7 @@ def health_report(state: dict, now: datetime) -> dict:
         "gap_since_last_run_seconds": heartbeat.get("gap_since_last_run_seconds"),
         "alert_success_count": heartbeat.get("alert_success_count"),
         "alert_failure_count": heartbeat.get("alert_failure_count"),
+        "complete_source_scans": heartbeat.get("complete_source_scans"),
         "sources": sources,
         "interpretation": "Empty is a source response, not proof of no employer openings. Missing counters are unknown. Inspect official careers pages for failed/empty sources. GitHub cron is best effort. Job ACK counts do not prove digest delivery.",
     }

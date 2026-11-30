@@ -13,7 +13,6 @@ from dotenv import load_dotenv
 from src.config import load_config, validate_config
 from src.adapters import ADAPTER_REGISTRY, browser_required
 from src.storage import (
-    POLICY_VERSION,
     StateCorruptionError,
     load_state,
     save_state,
@@ -21,18 +20,12 @@ from src.storage import (
     mark_first_run_complete,
     classify_jobs,
     mark_alerted,
-    mark_cap_suppressed,
     update_last_checked,
     prune_seen_jobs,
-    normalize_url,
     is_url_alerted,
     record_alerted_url,
-    is_backfill_pending,
-    mark_backfill_completed,
-    get_backfill_candidates,
     record_review_job,
     remove_review_job,
-    get_daily_review_digest,
 )
 from src.health import (
     update_health,
@@ -45,14 +38,15 @@ from src.health import (
 )
 from src.http import HTTPClient
 from src.browser import BrowserClient
-from src.notifier import Notifier, build_review_digest
-from src.backfill import deliver_backfill_batch
+from src.notifier import Notifier
 from src.filtering import apply_filter_pipeline
 from src.scheduler import run_loop
 from src.source_migration import apply_source_baseline, validate_source_revision
+from src.freshness import observe_scan, assess_freshness, source_key
+from src.job_identity import canonical_job_url
 from src.public_feeds import collect_feeds, confirm_lead, build_official_index
 from src.catalogue_cli import add_catalogue_parser, cmd_catalogue
-from src.catalogue_shadow import ShadowBridge, ack_ids
+from src.catalogue_shadow import ShadowBridge
 from src.catalogue_operations import add_shadow_parser, cmd_shadow
 from contextlib import ExitStack
 
@@ -155,27 +149,12 @@ def _do_run(args, resources) -> int:
     resources.callback(shadow.close)
 
     first_run = is_first_run(state)
-    is_new_policy_migration = False
-    if getattr(args, "rerun_backfill", False):
-        is_new_policy_migration = True
-    elif not first_run and is_backfill_pending(state, POLICY_VERSION):
-        is_new_policy_migration = True
 
     ttl_days = int(config.defaults.get("first_seen_ttl_days", 180))
     prune_seen_jobs(state, ttl_days, datetime.now(timezone.utc))
 
-    # Determine notification mode
-    notify = False
-    summary_mode = False
-    if first_run:
-        if getattr(args, "firehose_first_run", False):
-            notify = True
-        elif getattr(args, "summary_first_run", False):
-            summary_mode = True
-        else:
-            notify = False  # silent backfill
-    else:
-        notify = True
+    # Initial imports are silent, including legacy first-run flags.
+    notify = not first_run
 
     # Set up notifier
     webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "")
@@ -187,13 +166,9 @@ def _do_run(args, resources) -> int:
         max_retries=3,
     )
 
-    max_alerts = config.defaults.get("max_alerts_per_run", 25)
     stale_after_hours = float(config.defaults.get("adapter_stale_after_hours", 24))
     alert_count = 0
     alert_failures = 0
-    cap_hit = False
-    summary_jobs = []
-    backfill_jobs: list[Job] = []
     any_company_succeeded = False
     companies_attempted = 0
     company_stats: dict[str, dict] = {}
@@ -207,7 +182,10 @@ def _do_run(args, resources) -> int:
             state["feed_health"] = feed_state
     shadow.leads(feed_leads)
 
-    alerted_urls: set[str] = set()
+    alerted_urls: set[str] = {
+        canonical for key in state.get("alerted_urls", {})
+        if (canonical := canonical_job_url(key)) is not None
+    }
 
     # Determine which companies to process
     companies = config.companies
@@ -236,13 +214,18 @@ def _do_run(args, resources) -> int:
             adapter = adapter_cls(cname, company_cfg.get("config", {}), http, browser=browser)
 
             fetched = []
+            observation_times = {}
             companies_attempted += 1
             fetch_error: str | None = None
             adapter_succeeded = False
             fetch_start = time.monotonic()
+            scan_started_at = datetime.now(timezone.utc)
             try:
                 for job in adapter.fetch():
                     fetched.append(job)
+                    url = canonical_job_url(job.url)
+                    if url:
+                        observation_times.setdefault(url, datetime.now(timezone.utc))
                 adapter_succeeded = True
             except Exception as e:
                 fetch_error = str(e)
@@ -254,6 +237,10 @@ def _do_run(args, resources) -> int:
                 fetch_error = ", ".join(query_errors)
             any_company_succeeded = any_company_succeeded or adapter_succeeded
             fetch_duration = round(time.monotonic() - fetch_start, 2)
+            freshness_scan_complete = adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True
+            observe_scan(state, source_key(company_cfg), fetched, scan_started_at,
+                         datetime.now(timezone.utc), complete=freshness_scan_complete,
+                         observation_times=observation_times)
             shadow.observe(company_cfg, fetched, adapter_succeeded)
             if feed_leads:
                 official_index = build_official_index(fetched, company_cfg)
@@ -304,29 +291,21 @@ def _do_run(args, resources) -> int:
                 fetch_succeeded=adapter_succeeded,
             )
             source_config = company_cfg.get("config", {})
+            # Date filtering belongs at delivery; keep older eligible jobs available
+            # for manual discovery and do not treat approximate dates as instants.
+            discovery_filters = dict(config.filters, freshness_hours=0)
             is_network = bool(company_cfg.get("network_priority", False))
             cohort = str(company_cfg.get("cohort", "discovered"))
             referral_status = str(company_cfg.get("referral_status", "unconfirmed" if is_network else "unavailable"))
 
-            # Keep individual alert candidate matching strictly bound to standard freshness (48h)
-            # Decouple widened 7-day backfill candidate set so historical postings (48-168h) do not enter alert_candidates
-            backfill_filters = None
-            if is_new_policy_migration:
-                backfill_filters = dict(config.filters)
-                backfill_filters["freshness_hours"] = max(
-                    float(config.filters.get("freshness_hours", 48)), 7 * 24.0
-                )
-
             matched = []
-            backfill_matched = []
             review_count = 0
             excluded_count = 0
             filter_reasons = {}
             reason_counts = Counter()
             loop_now = datetime.now(timezone.utc)
             for job in fetched:
-                # Normal pipeline evaluation (standard 48h freshness threshold for individual alerts)
-                filtered_job, reasons = apply_filter_pipeline(job, config.filters, source_config)
+                filtered_job, reasons = apply_filter_pipeline(job, discovery_filters, source_config)
                 if filtered_job is not None:
                     import dataclasses
                     filtered_job = dataclasses.replace(
@@ -336,24 +315,8 @@ def _do_run(args, resources) -> int:
                         referral_status=referral_status,
                     )
                     matched.append(filtered_job)
-                    if backfill_filters is not None:
-                        backfill_matched.append(filtered_job)
                     remove_review_job(state, job.id)
                 else:
-                    # If pending migration/backfill, check if eligible under widened 7-day backfill freshness
-                    if backfill_filters is not None:
-                        bf_job, _ = apply_filter_pipeline(job, backfill_filters, source_config)
-                        if bf_job is not None:
-                            import dataclasses
-                            bf_job = dataclasses.replace(
-                                bf_job,
-                                network_priority=is_network,
-                                cohort=cohort,
-                                referral_status=referral_status,
-                            )
-                            backfill_matched.append(bf_job)
-                            remove_review_job(state, job.id)
-
                     # Check why filtered_job was None
                     is_needs_review = any("needs_review" in r for r in reasons)
                     is_excluded = any("excluded" in r for r in reasons) or any("location: dropped" in r for r in reasons)
@@ -401,6 +364,7 @@ def _do_run(args, resources) -> int:
                 "review": review_count,
                 "excluded": excluded_count,
                 "fetch_duration_seconds": fetch_duration,
+                "freshness_scan_complete": freshness_scan_complete,
                 "filter_reason_counts": dict(reason_counts),
                 "source_revision": company_cfg.get("source_revision"),
                 "source_baseline_scan": source_baseline_pending,
@@ -414,7 +378,7 @@ def _do_run(args, resources) -> int:
             }
 
             # Classify against first_seen state for individual alerts
-            freshness_hours = float(config.filters.get("freshness_hours", 48))
+            freshness_hours = 24.0
             now = loop_now
             projection = shadow.project(company_cfg, fetched, matched, state, freshness_hours, now)
             alert_candidates = classify_jobs(
@@ -423,67 +387,45 @@ def _do_run(args, resources) -> int:
             )
             shadow.compare(company_cfg, matched, alert_candidates, projection, state)
 
+            for job in matched:
+                if not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
+                    record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
+
             actually_alerted: list = []
             cap_suppressed_jobs: list = []
             alerted = 0
 
             for job in alert_candidates:
                 delivery_outcome = "skipped"
-                if notify and not getattr(args, "dry_run", False):
-                    if not cap_hit:
-                        if alert_count >= max_alerts:
-                            cap_hit = True
-                            cap_suppressed_jobs.append(job)
-                            delivery_outcome = "capped"
-                            if notifier:
-                                notifier.send_summary(
-                                    title="⚠️ Alert Cap Reached",
-                                    description=f"Max alerts per run ({max_alerts}) reached. Remaining jobs silenced.",
-                                )
-                        else:
-                            url_key = normalize_url(job.url)
-                            if url_key and (url_key in alerted_urls or is_url_alerted(job.url, state)):
-                                logger.info(
-                                    "%s: %r already alerted under another company or prior run (%s) — not sending twice.",
-                                    cname, job.title, job.url,
-                                )
-                                actually_alerted.append(job)
-                                delivery_outcome = "dedup"
-                            else:
-                                if notifier is None:
-                                    logger.warning(
-                                        "%s: %r alert not delivered (no DISCORD_WEBHOOK_URL set).",
-                                        cname, job.title,
-                                    )
-                                    sent = False
-                                else:
-                                    try:
-                                        sent = notifier.send_job_alert(job)
-                                    except Exception as exc:
-                                        logger.error("%s: %r alert exception: %s", cname, job.title, exc)
-                                        sent = False
-
-                                if sent:
-                                    delivery_outcome = "ack"
-                                    if url_key:
-                                        alerted_urls.add(url_key)
-                                        record_alerted_url(job.url, cname, job.id, state, now)
-                                    alert_count += 1
-                                    alerted += 1
-                                    actually_alerted.append(job)
-                                else:
-                                    delivery_outcome = "failed"
-                                    alert_failures += 1
+                evidence = assess_freshness(state, job, datetime.now(timezone.utc))
+                if notify and not getattr(args, "dry_run", False) and evidence.fresh:
+                    url_key = canonical_job_url(job.url)
+                    if url_key and (url_key in alerted_urls or is_url_alerted(job.url, state)):
+                        actually_alerted.append(job)
+                        delivery_outcome = "dedup"
                     else:
-                        delivery_outcome = "capped"
-                        cap_suppressed_jobs.append(job)
-                elif summary_mode:
-                    summary_jobs.append(job)
+                        sent = False
+                        if notifier is not None:
+                            try:
+                                guard = lambda: assess_freshness(state, job, datetime.now(timezone.utc)).fresh
+                                sent = notifier.send_job_alert(job, guard=guard, freshness=evidence)
+                            except Exception as exc:
+                                logger.error("%s: %r alert exception: %s", cname, job.title, exc)
+                        if sent:
+                            delivery_outcome = "ack"
+                            if url_key:
+                                alerted_urls.add(url_key)
+                                record_alerted_url(job.url, cname, job.id, state, datetime.now(timezone.utc))
+                            alert_count += 1
+                            alerted += 1
+                            actually_alerted.append(job)
+                        else:
+                            delivery_outcome = "failed"
+                            alert_failures += 1
                 shadow.delivery(company_cfg, job, delivery_outcome, now)
 
             # Persist first_seen state (always) and alert status (only when not dry-run)
             mark_alerted(actually_alerted, cname, state)
-            mark_cap_suppressed(cap_suppressed_jobs, cname, state)
             update_last_checked(cname, state, now)
             company_stats[cname].update({
                 "candidates": len(alert_candidates),
@@ -496,17 +438,6 @@ def _do_run(args, resources) -> int:
                 cname, company_stats[cname]["status"], len(fetched), len(matched),
                 review_count, excluded_count, len(alert_candidates), alerted, fetch_duration,
             )
-
-            # Collect bounded backfill candidates if pending migration
-            # Kept separate from alert_candidates: historical postings (48-168h) appear in backfill summary, not individual alerts
-            if is_new_policy_migration and not source_baseline_pending:
-                company_backfill_candidates = get_backfill_candidates(backfill_matched, state, loop_now, lookback_days=7)
-                alerted_urls_this_run = {normalize_url(j.url) for j in actually_alerted}
-                company_backfill_candidates = [
-                    j for j in company_backfill_candidates
-                    if normalize_url(j.url) not in alerted_urls_this_run
-                ]
-                backfill_jobs.extend(company_backfill_candidates)
 
             if getattr(args, "verbose", False):
                 if config.filters.get("mode") == "new_grad_full_time":
@@ -529,46 +460,8 @@ def _do_run(args, resources) -> int:
             browser.close()
 
     # Summary mode: send one embed (legacy first run)
-    if summary_mode and summary_jobs and notifier and not getattr(args, "dry_run", False):
-        desc_lines = [f"Found {len(summary_jobs)} new jobs on first run:"]
-        for j in summary_jobs[:20]:
-            desc_lines.append(f"• {j.company}: {j.title}")
-        notifier.send_summary(
-            title="📋 First Run Summary",
-            description="\n".join(desc_lines),
-        )
-
-    # One bounded, resumable page per run. Never acknowledge a posting whose
-    # direct link was not included in a successfully delivered summary.
+    # Historical jobs are retained for manual discovery, never sent as a backfill.
     summary_ack_count = set()
-    if is_new_policy_migration:
-        if getattr(args, "dry_run", False):
-            preview_urls = {normalize_url(j.url) for j in backfill_jobs if normalize_url(j.url)}
-            print(
-                f"Migration backfill preview: {len(preview_urls)} eligible candidates; "
-                "would send up to 10 links, leaving remainder pending."
-            )
-        elif any_company_succeeded:
-            before_summary_acks = ack_ids(state)
-            result = deliver_backfill_batch(backfill_jobs, state, notifier)
-            summary_ack_count = ack_ids(state) - before_summary_acks
-            logger.info(
-                "Backfill batch: acknowledged=%d pending=%d completed=%s delivery_attempted=%s",
-                result.delivered, result.remaining, result.completed, result.attempted,
-            )
-
-    # Daily review digest
-    if notifier and not getattr(args, "dry_run", False):
-        digest_res = get_daily_review_digest(state, datetime.now(timezone.utc), cap=10)
-        if digest_res is not None:
-            review_items, total_rev = digest_res
-            if review_items:
-                sent = notifier.send_summary(
-                    title="📋 Daily Review Digest",
-                    description=build_review_digest(review_items, total_rev),
-                )
-                if sent:
-                    state.setdefault("review_digest", {})["last_sent_at"] = datetime.now(timezone.utc).isoformat()
 
     if first_run and any_company_succeeded:
         mark_first_run_complete(state)

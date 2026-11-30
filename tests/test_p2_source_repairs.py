@@ -113,6 +113,7 @@ def _run_source(tmp_path, monkeypatch, jobs, *, revision='ashby-v1', state=None,
     import json
 
     class Stub:
+        complete_scan_evidence = True
         def __init__(self, *args, **kwargs):
             pass
         def fetch(self):
@@ -154,7 +155,9 @@ def test_runtime_subsequent_new_job_uses_existing_ack_path(tmp_path, monkeypatch
     rc, state, _, _ = _run_source(tmp_path, monkeypatch, [_job('a')])
     rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a'), _job('b')], state=state)
     assert rc == 0
-    sender.send_job_alert.assert_called_once_with(_job('b'))
+    sender.send_job_alert.assert_called_once()
+    assert sender.send_job_alert.call_args.args == (_job('b'),)
+    assert sender.send_job_alert.call_args.kwargs['guard']()
     assert state['companies']['Plaid']['seen_jobs']['a']['alerted'] is False
     assert state['companies']['Plaid']['seen_jobs']['b']['alerted'] is True
 
@@ -209,13 +212,15 @@ def test_failed_send_after_baseline_is_not_acknowledged(tmp_path, monkeypatch):
     rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a'), _job('b')],
                                       state=state, send_success=False)
     assert rc == 0
-    sender.send_job_alert.assert_called_once_with(_job('b'))
+    sender.send_job_alert.assert_called_once()
+    assert sender.send_job_alert.call_args.args == (_job('b'),)
     assert state['companies']['Plaid']['seen_jobs']['a']['alerted'] is False
     assert state['companies']['Plaid']['seen_jobs']['b']['alerted'] is False
     assert state['alerted_urls'] == {}
     assert state['last_heartbeat']['alert_failure_count'] == 1
     rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a'), _job('b')], state=state)
-    sender.send_job_alert.assert_called_once_with(_job('b'))
+    sender.send_job_alert.assert_called_once()
+    assert sender.send_job_alert.call_args.args == (_job('b'),)
     assert state['companies']['Plaid']['seen_jobs']['b']['alerted'] is True
 
 

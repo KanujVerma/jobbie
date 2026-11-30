@@ -63,6 +63,7 @@ def _compensation(value: object) -> tuple:
 
 class AshbyAdapter(BaseAdapter):
     source_platform = "ashby"
+    complete_scan_evidence = True
 
     @staticmethod
     def validate_source_config(config: dict) -> None:
@@ -81,6 +82,8 @@ class AshbyAdapter(BaseAdapter):
         bad = 0
         for row in rows:
             if row.get("isListed") is not True:
+                if row.get("isListed") is not False:
+                    self.record_fetch_error("Ashby unknown listing visibility")
                 continue  # private-by-link/unlisted/unknown is never discovered publicly
             title = text(row.get("title"))
             job_url = public_https_url(row.get("jobUrl"), cfg.allowed_job_hosts)
@@ -98,6 +101,7 @@ class AshbyAdapter(BaseAdapter):
                 continue
             identity, source_id = _identity(row, job_url, cfg.slug)
             if identity in seen:
+                self.record_fetch_error("Ashby duplicate listing")
                 continue
             seen.add(identity)
             plain = text(row.get("descriptionPlain"))
@@ -127,6 +131,7 @@ class AshbyAdapter(BaseAdapter):
             ))
         if bad:
             logger.warning("Ashby dropped %d records missing valid listed-post identity/title/URL", bad)
+            self.record_fetch_error("Ashby invalid listing records")
             if not jobs:
                 raise PublicBoardError("Ashby response contained invalid postings, not a healthy empty board")
         yield from jobs

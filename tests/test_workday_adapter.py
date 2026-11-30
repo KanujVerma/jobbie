@@ -104,6 +104,7 @@ def test_field_mapping():
     assert job.source_platform == "workday"
     assert job.company == "Micron"
     assert job.posted_at == datetime(2025, 1, 6, tzinfo=timezone.utc)
+    assert job.source_posted_text == "Posting Date 01/06/2025"
 
 
 # ---------------------------------------------------------------------------

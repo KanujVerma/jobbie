@@ -121,6 +121,7 @@ def _fetch_workday_detail(
 
 class WorkdayAdapter(BaseAdapter):
     source_platform = "workday"
+    complete_scan_evidence = True
 
     def fetch(self) -> Iterator[Job]:
         base_url = self.config["base_url"].rstrip("/")
@@ -291,6 +292,7 @@ class WorkdayAdapter(BaseAdapter):
                     role_type=role_type,
                     priority="normal",
                     matched_keywords=(),
+                    source_posted_text=posted_on or None,
                 )
 
             # Keep every usable row in this response, then stop calling the throttled tenant.

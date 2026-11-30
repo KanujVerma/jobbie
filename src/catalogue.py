@@ -95,6 +95,8 @@ def normalized_snapshot(job, config):
     result['posted_at']=result['adapter_posted_at'] if exact else None
     result['posted_precision']='instant' if exact and job.posted_at else 'unknown'
     result['source_posted_date']=date.fromisoformat(job.source_posted_date).isoformat() if job.source_posted_date else None
+    if job.source_posted_text:
+        result['source_posted_text']=text(job.source_posted_text,8192)
     if result['source_posted_date']:
         result['posted_precision']='date'
     result['source_updated_at']=stamp(job.source_updated_at) if job.source_updated_at is not None else None

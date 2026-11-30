@@ -220,6 +220,7 @@ def record_review_job(
             "employment_type": job.employment_type,
             "description_complete": job.description_complete,
             "source_posted_date": job.source_posted_date,
+            "source_posted_text": job.source_posted_text,
             "reasons": reasons,
             "first_seen": now.isoformat(),
             "last_seen": now.isoformat(),
@@ -229,7 +230,7 @@ def record_review_job(
         entry["reasons"] = reasons
         # Preserve structured source evidence for later review reclassification.
         for key in ("source_platform", "source_url", "source_board", "source_job_id",
-                    "employment_type", "description_complete", "source_posted_date"):
+                    "employment_type", "description_complete", "source_posted_date", "source_posted_text"):
             value = getattr(job, key)
             if value is not None:
                 entry[key] = value
@@ -288,6 +289,7 @@ def clean_review_queue(state: dict) -> int:
             employment_type=entry.get("employment_type"),
             description_complete=entry.get("description_complete"),
             source_posted_date=entry.get("source_posted_date"),
+            source_posted_text=entry.get("source_posted_text"),
             posted_at=None,
             detected_at=now,
             raw_text=raw_text,

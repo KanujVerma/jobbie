@@ -56,6 +56,46 @@ def first_job(platform, data=None, **config):
     return list(adapter(platform, **config).fetch())[0]
 
 
+@pytest.mark.parametrize('platform', ['greenhouse', 'ashby'])
+@responses.activate
+def test_partial_invalid_board_keeps_valid_jobs_but_marks_scan_incomplete(platform):
+    data = payload(platform)
+    invalid = copy.deepcopy(data['jobs'][0])
+    invalid['title'] = ''
+    data['jobs'].append(invalid)
+    if platform == 'greenhouse':
+        data['meta']['total'] = len(data['jobs'])
+    responses.add(responses.GET, GH_URL if platform == 'greenhouse' else AS_URL, json=data)
+    instance = adapter(platform)
+    assert list(instance.fetch())
+    assert instance.fetch_errors
+
+
+@pytest.mark.parametrize('platform', ['greenhouse', 'ashby'])
+@responses.activate
+def test_duplicate_board_rows_cannot_establish_absence(platform):
+    data = payload(platform)
+    data['jobs'].append(copy.deepcopy(data['jobs'][0]))
+    if platform == 'greenhouse':
+        data['meta']['total'] = len(data['jobs'])
+    responses.add(responses.GET, GH_URL if platform == 'greenhouse' else AS_URL, json=data)
+    instance = adapter(platform)
+    assert list(instance.fetch())
+    assert instance.fetch_errors
+
+
+@responses.activate
+def test_ashby_missing_visibility_cannot_establish_absence():
+    data = payload('ashby')
+    missing = copy.deepcopy(data['jobs'][0])
+    del missing['isListed']
+    data['jobs'].append(missing)
+    responses.add(responses.GET, AS_URL, json=data)
+    instance = adapter('ashby')
+    assert list(instance.fetch())
+    assert instance.fetch_errors
+
+
 @responses.activate
 def test_greenhouse_full_description_post_identity_prospect_and_unknown_date():
     job = first_job('greenhouse')

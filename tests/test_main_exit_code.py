@@ -239,6 +239,10 @@ class TestCrossCompanyDuplicateAlerts:
         state = {"version": 2, "first_run_completed_at":
                  (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
                  "companies": {}}
+        from src.freshness import observe_scan, source_key
+        baseline = datetime.now(timezone.utc) - timedelta(minutes=2)
+        for company in config.companies:
+            observe_scan(state, source_key(company), [], baseline, baseline, complete=True)
         with patch.object(m, "load_config", return_value=config), \
              patch.dict(m.ADAPTER_REGISTRY, registry, clear=True), \
              patch.object(m, "Notifier", return_value=notifier), \
@@ -283,3 +287,16 @@ class TestCrossCompanyDuplicateAlerts:
         self._run(config, registry, notifier)
 
         assert notifier.send_job_alert.call_count == 2
+
+    def test_greenhouse_host_aliases_do_not_deliver_twice(self):
+        notifier = MagicMock()
+        notifier.send_job_alert.return_value = True
+        config = make_config("Microsoft", "Microsoft Research")
+        config.companies[0]["adapter"] = "pcsx"
+        config.companies[1]["adapter"] = "msr"
+        registry = {
+            "pcsx": self._adapter_yielding("Microsoft", "eightfold_pcsx", "https://boards.greenhouse.io/acme/jobs/123"),
+            "msr": self._adapter_yielding("Microsoft Research", "microsoft_research", "https://job-boards.greenhouse.io/acme/jobs/123"),
+        }
+        self._run(config, registry, notifier)
+        assert notifier.send_job_alert.call_count == 1

@@ -3,6 +3,7 @@ import re
 import time
 import threading
 import logging
+import math
 
 import requests
 
@@ -148,7 +149,7 @@ def _display_url(value: object, limit: int) -> str | None:
     return url if len(url.encode("utf-16-le")) // 2 <= limit else None
 
 
-def build_job_embed(job: Job) -> dict:
+def build_job_embed(job: Job, freshness=None) -> dict:
     """Build a bounded source-grounded card without changing delivery behavior."""
     title = _safe_text(job.title or "Untitled job", 185)
     company = _safe_text(job.company or "Unknown company", 65)
@@ -197,7 +198,11 @@ def build_job_embed(job: Job) -> dict:
             source_date = date.fromisoformat(job.source_posted_date).isoformat()
         except (TypeError, ValueError):
             pass
-    if job.posted_at is None and source_date:
+    if freshness is not None and freshness.basis == "observed":
+        date_name, date_value = "First observed by Jobbie", _date_text(freshness.observed_at)
+    elif freshness is not None and freshness.basis == "publication":
+        date_name, date_value = "First published", _date_text(freshness.basis_at)
+    elif job.posted_at is None and source_date:
         date_name, date_value = "Source date (time unknown)", source_date
     elif job.posted_at is not None and job.posted_at_kind in ("first_published", "last_published"):
         date_name = "First published" if job.posted_at_kind == "first_published" else "Last published"
@@ -260,27 +265,37 @@ class Notifier:
         self._url = webhook_url
         self._bucket = TokenBucket()
 
-    def send_job_alert(self, job: Job) -> bool:
+    def send_job_alert(self, job: Job, *, guard=None, freshness=None) -> bool:
         """Send one Discord embed for a job. Returns True on success."""
-        embed = build_job_embed(job)
-        return self._send_embed(embed)
+        embed = build_job_embed(job, freshness=freshness)
+        return self._send_embed(embed, guard=guard)
 
     def send_summary(self, title: str, description: str) -> bool:
         """Send a plain text summary embed."""
         embed = {"title": title, "description": description, "color": 0x57F287}
         return self._send_embed(embed)
 
-    def _send_embed(self, embed: dict) -> bool:
+    def _send_embed(self, embed: dict, *, guard=None) -> bool:
         """POST the embed to Discord. Handle 429 with retry-after."""
         self._bucket.consume()
         payload = {"embeds": [embed]}
         try:
+            if guard is not None and not guard():
+                return False
             resp = requests.post(self._url, json=payload, timeout=10)
             if resp.status_code == 429:
-                retry_after = float(resp.headers.get("retry-after", 5))
+                try:
+                    retry_after = float(resp.headers.get("retry-after", 5))
+                except (TypeError, ValueError):
+                    return False
+                if not math.isfinite(retry_after) or not 0 <= retry_after <= 30:
+                    logger.warning("Discord retry delay exceeds the wait budget or is invalid; deferring")
+                    return False
                 logger.warning(f"Discord 429 rate limit; sleeping {retry_after}s")
                 time.sleep(retry_after)
                 # Retry once
+                if guard is not None and not guard():
+                    return False
                 resp = requests.post(self._url, json=payload, timeout=10)
             if resp.ok:
                 logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)

@@ -51,6 +51,7 @@ def _employment(metadata: object) -> str:
 
 class GreenhouseAdapter(BaseAdapter):
     source_platform = "greenhouse"
+    complete_scan_evidence = True
 
     @staticmethod
     def validate_source_config(config: dict) -> None:
@@ -86,6 +87,7 @@ class GreenhouseAdapter(BaseAdapter):
                     bad += 1
                     continue
             if post_id in seen:
+                self.record_fetch_error("Greenhouse duplicate listing")
                 continue
             seen.add(post_id)
             data = row
@@ -144,6 +146,7 @@ class GreenhouseAdapter(BaseAdapter):
             ))
         if bad:
             logger.warning("Greenhouse dropped %d records missing valid public identity/title/URL", bad)
+            self.record_fetch_error("Greenhouse invalid listing records")
             if not jobs:
                 raise PublicBoardError("Greenhouse response contained invalid postings, not a healthy empty board")
         yield from jobs

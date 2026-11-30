@@ -18,6 +18,9 @@ class BaseAdapter(ABC):
     # (config.use_playwright) is opt-in per company, so an adapter needing a
     # browser whose config omits the flag silently receives browser=None.
     requires_browser: bool = False
+    # Only adapters with audited pagination and invalid-row handling can prove
+    # absence. A successful request alone does not establish complete coverage.
+    complete_scan_evidence: bool = False
 
     def __init__(self, company: str, config: dict, http: HTTPClient, browser: "BrowserClient | None" = None):
         self.company = company

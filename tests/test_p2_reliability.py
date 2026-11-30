@@ -232,6 +232,11 @@ def test_failed_partial_run_keeps_ack_and_workflow_commits_it(tmp_path, monkeypa
     path.write_text(json.dumps(state))
     config = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
                     companies=[{'name': 'Acme', 'adapter': 'partial', 'config': {}}])
+    from src.freshness import observe_scan, source_key
+    from datetime import timedelta
+    baseline = datetime.now(timezone.utc) - timedelta(minutes=2)
+    observe_scan(state, source_key(config.companies[0]), [], baseline, baseline, complete=True)
+    path.write_text(json.dumps(state))
     sender = MagicMock()
     sender.send_job_alert.return_value = True
     monkeypatch.setattr(main, 'load_config', lambda _: config)

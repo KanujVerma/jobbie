@@ -230,6 +230,11 @@ def test_optional_feed_failure_does_not_drop_original_delivery(tmp_path,monkeypa
     cfg=Config(defaults={'state_path':str(path),'request_delay_seconds':[0,0],
                          'public_feeds_manifest':'fixture.yaml'},filters={},companies=[
                              {'name':'Example Labs','adapter':'official','config':{}}])
+    from src.freshness import observe_scan, source_key
+    from datetime import timedelta
+    baseline=datetime.now(timezone.utc)-timedelta(minutes=2)
+    observe_scan(state,source_key(cfg.companies[0]),[],baseline,baseline,complete=True)
+    path.write_text(json.dumps(state))
     sender=MagicMock();sender.send_job_alert.return_value=True
     monkeypatch.setattr(main,'load_config',lambda _:cfg)
     monkeypatch.setattr(main,'ADAPTER_REGISTRY',{'official':Official})
