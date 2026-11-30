@@ -209,7 +209,7 @@ def test_failed_scan_cannot_send_previously_fresh_retry(tmp_path, monkeypatch):
     sender.send_job_alert.assert_not_called()
 
 
-def test_dry_run_does_not_persist_provider_429(tmp_path, monkeypatch):
+def test_dry_run_persists_only_provider_safety_state(tmp_path, monkeypatch):
     import requests
     import main
     from src.http import HTTPClient
@@ -234,4 +234,35 @@ def test_dry_run_does_not_persist_provider_429(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'HTTPClient', lambda **_: client)
     monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
     main.do_run(SimpleNamespace(config='unused', dry_run=True))
-    assert path.read_bytes() == original
+    before = json.loads(original)
+    after = json.loads(path.read_text())
+    assert after.pop('provider_rate_limit_until')['example.test'] > 0
+    assert after == before
+    main.do_run(SimpleNamespace(config='unused', dry_run=True))
+    client.session.request.assert_called_once()
+
+
+def test_dry_run_interruption_persists_provider_blocker(tmp_path, monkeypatch):
+    import pytest
+    import main
+    from src.http import HTTPClient
+    path = tmp_path / 'state.json'
+    path.write_text(json.dumps(_empty_state()))
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
+                 companies=[{'name': 'Acme', 'adapter': 'stub', 'config': {}}])
+    client = HTTPClient('test', max_retries=0)
+    client.session.request = MagicMock(side_effect=SystemExit('simulated interruption'))
+    class Adapter:
+        def __init__(self, name, config, http, **kwargs): self.http = http
+        def fetch(self):
+            self.http.get('https://example.test/jobs')
+            return []
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
+    monkeypatch.setattr(main, 'HTTPClient', lambda **_: client)
+    monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
+    with pytest.raises(SystemExit):
+        main.do_run(SimpleNamespace(config='unused', dry_run=True))
+    assert json.loads(path.read_text())['provider_requests_pending'] == {'example.test': True}
+    assert main.do_run(SimpleNamespace(config='unused', dry_run=True)) == 1
+    client.session.request.assert_called_once()

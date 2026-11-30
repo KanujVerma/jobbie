@@ -29,7 +29,7 @@ pytest -q
 python main.py run --company Microsoft --dry-run --verbose
 ```
 
-The dry run is read-only for the persisted state and does not send webhooks. Do not run a real alert scan with a new/empty state unless backfill and delivery are explicitly reviewed.
+The dry run does not send webhooks or persist job observations, but it persists provider request and rate-limit safety state because it makes real source requests. See [rate-limit recovery](docs/RATE_LIMIT_RECOVERY.md). Do not run a real alert scan with a new/empty state unless backfill and delivery are explicitly reviewed.
 
 Actual alerts require the existing `DISCORD_WEBHOOK_URL` secret configured in GitHub Actions. **Never expose webhook credentials** in public issues, commits or logs. `python main.py test-discord` sends a REAL message; use only with an owner-approved test destination.
 

@@ -175,7 +175,24 @@ def _do_run(args, resources) -> int:
         timeout=15,
         max_retries=3,
     )
-    persist_provider_limits = (lambda: None) if getattr(args, "dry_run", False) else (lambda: save_state(state, state_path))
+    def persist_provider_limits():
+        if not getattr(args, "dry_run", False):
+            save_state(state, state_path)
+            return
+        # A dry run does not commit observations or acknowledgements, but its
+        # real network requests still need crash-safe provider rate protection.
+        persisted = load_state(state_path, raise_on_corrupt=True, persist_migration=False)
+        if os.path.exists(state_path):
+            # load_state prepares migrations in memory; preserve the original
+            # on-disk representation when saving only safety fields.
+            with open(state_path, encoding="utf-8") as source:
+                persisted = json.load(source)
+        for key in ("provider_rate_limit_until", "provider_requests_pending"):
+            if key in state:
+                persisted[key] = state[key]
+            else:
+                persisted.pop(key, None)
+        save_state(persisted, state_path)
     http.configure_rate_limit(state, persist_provider_limits)
 
     stale_after_hours = float(config.defaults.get("adapter_stale_after_hours", 24))
@@ -706,7 +723,7 @@ def main():
     # run
     run_parser = subparsers.add_parser("run", help="Run one scrape cycle")
     run_parser.add_argument("--company", help="Only process this company by name")
-    run_parser.add_argument("--dry-run", action="store_true", help="Don't send alerts or save state")
+    run_parser.add_argument("--dry-run", action="store_true", help="Don't send alerts or save observations; provider safety state is saved")
     run_parser.add_argument("--verbose", action="store_true", help="Verbose output")
     run_parser.add_argument(
         "--firehose-first-run",

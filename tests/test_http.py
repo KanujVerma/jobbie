@@ -129,3 +129,43 @@ def test_provider_429_cooldown_survives_new_client_and_blocks_same_host(monkeypa
     later_session.request.assert_not_called()
     now[0] += 1
     assert second.get('https://example.test/other').status_code == 200
+
+
+def test_provider_interruption_leaves_persisted_host_blocker():
+    import copy
+    state, snapshots = {}, []
+    client, session = make_client([])
+    client.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
+    session.request.side_effect = SystemExit('interrupted')
+    with pytest.raises(SystemExit):
+        client.get('https://example.test/jobs')
+    restarted, later = make_client([make_resp(200)])
+    restarted.configure_rate_limit(snapshots[-1], lambda: None)
+    with pytest.raises(requests.RequestException):
+        restarted.get('https://example.test/jobs')
+    later.request.assert_not_called()
+
+
+def test_provider_persist_failure_never_sends():
+    client, session = make_client([make_resp(200)])
+    def fail():
+        raise OSError('disk unavailable')
+    client.configure_rate_limit({}, fail)
+    with pytest.raises(OSError):
+        client.get('https://example.test/jobs')
+    session.request.assert_not_called()
+
+
+def test_crash_after_429_before_recording_deadline_remains_blocked(monkeypatch):
+    import copy
+    state, snapshots = {}, []
+    client, _ = make_client([make_resp(429, {'Retry-After': '3600'})])
+    client.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
+    monkeypatch.setattr(client, '_retry_after_delay', lambda *_: (_ for _ in ()).throw(SystemExit('crash')))
+    with pytest.raises(SystemExit):
+        client.get('https://example.test/jobs')
+    restarted, later = make_client([make_resp(200)])
+    restarted.configure_rate_limit(snapshots[-1], lambda: None)
+    with pytest.raises(requests.RequestException):
+        restarted.get('https://example.test/jobs')
+    later.request.assert_not_called()

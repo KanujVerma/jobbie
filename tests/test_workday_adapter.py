@@ -157,6 +157,7 @@ def test_pagination_yields_all_25():
     resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page(page2_postings, 25), status=200)
 
     adapter = _make_adapter()
+    adapter.config['fetch_details'] = False
     jobs = list(adapter.fetch())
     assert len(jobs) == 25
 

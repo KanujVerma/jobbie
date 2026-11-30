@@ -415,7 +415,7 @@ def test_new_adapters_do_run_dry_run_preserves_state_and_never_posts(tmp_path,mo
     with patch('src.notifier.Notifier.send_job_alert') as send, patch('src.notifier.Notifier.send_summary') as summary:
         assert do_run(args)==0
         send.assert_not_called();summary.assert_not_called()
-    assert state.read_bytes()==before
+    assert json.loads(state.read_bytes())==json.loads(before)
     assert {c.request.method for c in responses.calls}=={'GET'}
     assert len(responses.calls)==2
 
@@ -483,7 +483,7 @@ def test_api_timeout_failure_not_silently_empty():
     with patch('src.http.time.sleep'):
         with pytest.raises(PublicBoardError):
             list(adapter('ashby').fetch())
-    assert len(responses.calls)==2
+    assert len(responses.calls)==1  # a lost response may have been a 429
 
 
 @responses.activate
