@@ -11,6 +11,10 @@ from src.models import Job
 
 logger = logging.getLogger(__name__)
 
+
+class DeliveryUncertain(Exception):
+    """Discord may have accepted a request without returning an acknowledgement."""
+
 ROLE_TYPE_EMOJI = {
     "internship": "🎓",
     "new-grad": "🆕",
@@ -268,14 +272,14 @@ class Notifier:
     def send_job_alert(self, job: Job, *, guard=None, freshness=None) -> bool:
         """Send one Discord embed for a job. Returns True on success."""
         embed = build_job_embed(job, freshness=freshness)
-        return self._send_embed(embed, guard=guard)
+        return self._send_embed(embed, guard=guard, job_delivery=True)
 
     def send_summary(self, title: str, description: str) -> bool:
         """Send a plain text summary embed."""
         embed = {"title": title, "description": description, "color": 0x57F287}
         return self._send_embed(embed)
 
-    def _send_embed(self, embed: dict, *, guard=None) -> bool:
+    def _send_embed(self, embed: dict, *, guard=None, job_delivery=False) -> bool:
         """POST the embed to Discord. Handle 429 with retry-after."""
         self._bucket.consume()
         payload = {"embeds": [embed]}
@@ -300,8 +304,12 @@ class Notifier:
             if resp.ok:
                 logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
                 return True
+            if job_delivery and (resp.status_code == 408 or resp.status_code >= 500):
+                raise DeliveryUncertain("Discord response does not establish delivery outcome")
             logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
             return False
         except requests.RequestException as e:
             logger.warning("Discord webhook request failed (%s)", type(e).__name__)
+            if job_delivery:
+                raise DeliveryUncertain("Discord delivery outcome unknown") from None
             return False

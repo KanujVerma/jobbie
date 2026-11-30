@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.notifier import TokenBucket, Notifier
+from src.notifier import TokenBucket, Notifier, DeliveryUncertain
 from src.models import Job
 
 _NOW = datetime(2026, 5, 6, 12, 0, 0, tzinfo=timezone.utc)
@@ -152,7 +152,7 @@ class TestNotifierSendJobAlert:
         embed = captured["payload"]["embeds"][0]
         assert "San Francisco, CA" in embed["description"]
 
-    def test_http_500_returns_false(self):
+    def test_http_500_is_delivery_uncertain(self):
         mock_resp = MagicMock()
         mock_resp.status_code = 500
         mock_resp.ok = False
@@ -161,9 +161,8 @@ class TestNotifierSendJobAlert:
         with patch("src.notifier.requests.post", return_value=mock_resp):
             notifier = Notifier("https://discord.com/api/webhooks/test/token")
             job = make_job()
-            result = notifier.send_job_alert(job)
-
-        assert result is False
+            with pytest.raises(DeliveryUncertain):
+                notifier.send_job_alert(job)
 
     def test_429_retries_once(self):
         """On 429, should sleep retry-after and retry once."""
@@ -193,15 +192,14 @@ class TestNotifierSendJobAlert:
         assert result is True
         assert call_count["n"] == 2
 
-    def test_request_exception_returns_false(self):
+    def test_request_exception_is_delivery_uncertain(self):
         import requests as req_lib
 
         with patch("src.notifier.requests.post", side_effect=req_lib.RequestException("conn failed")):
             notifier = Notifier("https://discord.com/api/webhooks/test/token")
             job = make_job()
-            result = notifier.send_job_alert(job)
-
-        assert result is False
+            with pytest.raises(DeliveryUncertain):
+                notifier.send_job_alert(job)
 
 
 class TestNotifierSendSummary:

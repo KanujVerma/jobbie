@@ -474,8 +474,19 @@ def load_state(path: str, raise_on_corrupt: bool = False, *, persist_migration: 
     # Validate containers before migration or delivery code can use them. Never
     # reinterpret a malformed existing ledger as a fresh first run.
     malformed = data["version"] not in (1, 2)
-    for key in ("alerted_urls", "review_queue", "migrations"):
+    for key in ("alerted_urls", "review_queue", "migrations", "delivery_attempts"):
         malformed |= key in data and not isinstance(data[key], dict)
+    attempts = data.get("delivery_attempts", {})
+    if isinstance(attempts, dict):
+        for key, attempt in attempts.items():
+            if not isinstance(key, str) or not isinstance(attempt, dict) or attempt.get("status") != "uncertain":
+                malformed = True
+                continue
+            try:
+                stamp = datetime.fromisoformat(attempt["created_at"])
+                malformed |= stamp.tzinfo is None or stamp.utcoffset() is None
+            except (KeyError, TypeError, ValueError):
+                malformed = True
     malformed |= "heartbeat_history" in data and not isinstance(data["heartbeat_history"], list)
     malformed |= data.get("last_heartbeat") is not None and not isinstance(data["last_heartbeat"], dict)
     rows = []

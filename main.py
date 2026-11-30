@@ -403,25 +403,49 @@ def _do_run(args, resources) -> int:
                     if url_key and (url_key in alerted_urls or is_url_alerted(job.url, state)):
                         actually_alerted.append(job)
                         delivery_outcome = "dedup"
+                    elif url_key in state.get("delivery_attempts", {}):
+                        logger.warning("%s: delivery outcome unknown; reconciliation required before retry", cname)
                     else:
                         sent = False
+                        uncertain = False
                         if notifier is not None:
+                            # Persist the intent before the side effect. If the
+                            # process stops after POST, the next run must not
+                            # silently retry an unacknowledged delivery.
+                            attempts = state.setdefault("delivery_attempts", {})
+                            attempts[url_key] = {"status": "uncertain", "created_at": datetime.now(timezone.utc).isoformat()}
+                            try:
+                                save_state(state, state_path)
+                            except Exception as exc:
+                                logger.error("Cannot persist delivery intent (%s); refusing to send", type(exc).__name__)
+                                return 1
                             try:
                                 guard = lambda: assess_freshness(state, job, datetime.now(timezone.utc)).fresh
                                 sent = notifier.send_job_alert(job, guard=guard, freshness=evidence)
                             except Exception as exc:
-                                logger.error("%s: %r alert exception: %s", cname, job.title, exc)
+                                uncertain = True
+                                logger.warning("%s: delivery outcome unknown (%s); reconciliation required", cname, type(exc).__name__)
                         if sent:
                             delivery_outcome = "ack"
                             if url_key:
                                 alerted_urls.add(url_key)
                                 record_alerted_url(job.url, cname, job.id, state, datetime.now(timezone.utc))
+                            mark_alerted([job], cname, state)
+                            state.get("delivery_attempts", {}).pop(url_key, None)
                             alert_count += 1
                             alerted += 1
                             actually_alerted.append(job)
                         else:
-                            delivery_outcome = "failed"
+                            if not uncertain:
+                                state.get("delivery_attempts", {}).pop(url_key, None)
+                                delivery_outcome = "failed"
                             alert_failures += 1
+                        if notifier is not None:
+                            try:
+                                save_state(state, state_path)
+                            except Exception as exc:
+                                logger.error("Cannot persist delivery result (%s); stopping", type(exc).__name__)
+                                return 1
                 shadow.delivery(company_cfg, job, delivery_outcome, now)
 
             # Persist first_seen state (always) and alert status (only when not dry-run)
