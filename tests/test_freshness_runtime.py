@@ -207,3 +207,31 @@ def test_failed_scan_cannot_send_previously_fresh_retry(tmp_path, monkeypatch):
     monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/secret')
     main.do_run(SimpleNamespace(config='unused', dry_run=False))
     sender.send_job_alert.assert_not_called()
+
+
+def test_dry_run_does_not_persist_provider_429(tmp_path, monkeypatch):
+    import requests
+    import main
+    from src.http import HTTPClient
+    path = tmp_path / 'state.json'
+    path.write_text(json.dumps(_empty_state()))
+    original = path.read_bytes()
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
+                 companies=[{'name': 'Acme', 'adapter': 'stub', 'config': {}}])
+    response = requests.Response()
+    response.status_code = 429
+    response.url = 'https://example.test/jobs'
+    response.headers['Retry-After'] = '3600'
+    client = HTTPClient('test', max_retries=0)
+    client.session.request = MagicMock(return_value=response)
+    class Adapter:
+        def __init__(self, name, config, http, **kwargs): self.http = http
+        def fetch(self):
+            self.http.get('https://example.test/jobs')
+            return []
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
+    monkeypatch.setattr(main, 'HTTPClient', lambda **_: client)
+    monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
+    main.do_run(SimpleNamespace(config='unused', dry_run=True))
+    assert path.read_bytes() == original

@@ -22,7 +22,6 @@ FIXTURE_PATH = Path(__file__).parent / "fixtures" / "workday_micron.json"
 
 _BASE_URL = "https://micron.wd1.myworkdayjobs.com"
 _ENDPOINT = f"{_BASE_URL}/wday/cxs/micron/External/jobs"
-_HTTP = HTTPClient(user_agent="job-alert-bot/0.1", timeout=15, max_retries=0)
 
 
 def _make_adapter(base_url: str = _BASE_URL) -> WorkdayAdapter:
@@ -31,7 +30,8 @@ def _make_adapter(base_url: str = _BASE_URL) -> WorkdayAdapter:
         "tenant": "micron",
         "site": "External",
     }
-    return WorkdayAdapter(company="Micron", config=config, http=_HTTP)
+    http = HTTPClient(user_agent="job-alert-bot/0.1", timeout=15, max_retries=0)
+    return WorkdayAdapter(company="Micron", config=config, http=http)
 
 
 def _make_posting(i: int) -> dict:

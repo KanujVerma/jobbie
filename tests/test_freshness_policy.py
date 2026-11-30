@@ -158,10 +158,10 @@ def test_delivery_rechecks_after_throttle_wait_and_before_retry(monkeypatch):
     send = MagicMock(return_value=limited)
     monkeypatch.setattr(module.requests, 'post', send)
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    check = MagicMock(side_effect=[True, False])
+    check = MagicMock(side_effect=[True, True, False])
     assert not Notifier('https://example.com/webhook').send_job_alert(job(), guard=check)
     assert send.call_count == 1
-    assert check.call_count == 2
+    assert check.call_count == 3
 
 
 def test_discord_long_retry_after_is_deferred_without_early_retry(monkeypatch):
@@ -221,10 +221,43 @@ def test_publication_expiry_during_delivery_retry_prevents_second_post(monkeypat
     item = job(posted_at=published, posted_at_kind='first_published')
     observe_scan(state, 's', [item], T + timedelta(minutes=15), T + timedelta(minutes=16),
                  complete=False, successful=True)
-    moments = iter([published + timedelta(hours=24, seconds=-1), published + timedelta(hours=24)])
+    moments = iter([published + timedelta(hours=24, seconds=-1),
+                    published + timedelta(hours=24, seconds=-1), published + timedelta(hours=24)])
     post = MagicMock(return_value=MagicMock(status_code=429, ok=False, headers={'retry-after': '0'}))
     monkeypatch.setattr(notifier.requests, 'post', post)
     monkeypatch.setattr(notifier.time, 'sleep', lambda _: None)
     assert not Notifier('https://example.com/webhook').send_job_alert(
         item, guard=lambda: assess_freshness(state, item, next(moments)).fresh)
     assert post.call_count == 1
+
+
+def test_failed_scan_cannot_extend_previously_valid_absence_window():
+    state = {}
+    scan(state, [], T)
+    item = job()
+    scan(state, [item], T + timedelta(minutes=15))
+    later_evidence = replace(item, posted_at=T + timedelta(minutes=10), posted_at_kind='first_published')
+    observe_scan(state, 's', [later_evidence], T + timedelta(minutes=20), T + timedelta(minutes=21),
+                 complete=False, successful=False)
+    observe_scan(state, 's', [item], T + timedelta(minutes=22), T + timedelta(minutes=23), complete=True)
+    assert not assess_freshness(state, item, T + timedelta(hours=24, minutes=5)).fresh
+
+
+def test_delivery_rechecks_freshness_after_persisting_send_intent(monkeypatch):
+    from unittest.mock import MagicMock
+    from src.notifier import Notifier
+    import src.notifier as notifier
+    state = {}
+    observe_scan(state, 's', [], T, T + timedelta(minutes=1), complete=False, successful=True)
+    published = T + timedelta(minutes=10)
+    item = job(posted_at=published, posted_at_kind='first_published')
+    observe_scan(state, 's', [item], T + timedelta(minutes=15), T + timedelta(minutes=16),
+                 complete=False, successful=True)
+    now = [published + timedelta(hours=24, seconds=-1)]
+    def persist(): now[0] = published + timedelta(hours=24)
+    post = MagicMock()
+    monkeypatch.setattr(notifier.requests, 'post', post)
+    sender = Notifier('https://example.com/webhook')
+    sender.configure_rate_limit({}, persist)
+    assert not sender.send_job_alert(item, guard=lambda: assess_freshness(state, item, now[0]).fresh)
+    post.assert_not_called()

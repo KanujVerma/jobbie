@@ -277,6 +277,8 @@ class Notifier:
         self._persist_rate_state = persist
 
     def _rate_limited(self) -> bool:
+        if "discord_request_pending" in self._rate_state:
+            return True
         until = self._rate_state.get("discord_rate_limit_until")
         if until is None:
             return False
@@ -311,9 +313,24 @@ class Notifier:
             if isinstance(old, (int, float)) and not isinstance(old, bool) and math.isfinite(old):
                 until = max(until, old)
             self._rate_state["discord_rate_limit_until"] = until
-        # Failure must stop the caller; otherwise a later run loses the deadline.
-        self._persist_rate_state()
+        self._finish_request()
         return delay
+
+    def _begin_request(self) -> None:
+        # An interrupted request may have been rate limited even if no response
+        # reached us. Persist the blocker before the external side effect.
+        self._rate_state["discord_request_pending"] = True
+        self._persist_rate_state()
+
+    def _finish_request(self) -> None:
+        self._rate_state.pop("discord_request_pending", None)
+        try:
+            self._persist_rate_state()
+        except Exception:
+            # Also fail closed in this process; the last durable state remains
+            # pending if the response/deadline could not be persisted.
+            self._rate_state["discord_request_pending"] = True
+            raise
 
     def send_job_alert(self, job: Job, *, guard=None, freshness=None) -> bool:
         """Send one Discord embed for a job. Returns True on success."""
@@ -335,6 +352,10 @@ class Notifier:
             for attempt in range(2):
                 if guard is not None and not guard():
                     return False
+                self._begin_request()
+                if guard is not None and not guard():
+                    self._finish_request()
+                    return False
                 resp = requests.post(self._url, json=payload, timeout=10)
                 if resp.status_code == 429:
                     retry_after = self._record_rate_limit(resp)
@@ -344,6 +365,7 @@ class Notifier:
                     logger.warning("Discord rate limited; waiting before one retry")
                     time.sleep(retry_after)
                     continue
+                self._finish_request()
                 if resp.ok:
                     logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
                     return True

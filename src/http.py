@@ -4,6 +4,8 @@ from email.utils import parsedate_to_datetime
 import time
 import random
 import logging
+import math
+from urllib.parse import urlsplit
 
 import requests
 
@@ -22,6 +24,37 @@ class HTTPClient:
         self.session.headers["User-Agent"] = user_agent
         self.timeout = timeout
         self.max_retries = max_retries
+        self._rate_state = {}
+        self._persist_rate_state = lambda: None
+
+    def configure_rate_limit(self, state: dict, persist) -> None:
+        self._rate_state = state
+        self._persist_rate_state = persist
+
+    def _check_provider_cooldown(self, host: str) -> None:
+        limits = self._rate_state.get("provider_rate_limit_until", {})
+        if not isinstance(limits, dict):
+            raise requests.RequestException("Invalid provider cooldown state")
+        until = limits.get(host)
+        if until is None:
+            return
+        if (isinstance(until, bool) or not isinstance(until, (int, float)) or
+                not math.isfinite(until) or time.time() < until):
+            raise requests.RequestException("Provider rate limit is still active")
+
+    def _record_provider_cooldown(self, host: str, delay: float) -> None:
+        limits = self._rate_state.setdefault("provider_rate_limit_until", {})
+        if not isinstance(limits, dict):
+            raise requests.RequestException("Invalid provider cooldown state")
+        deadline = time.time() + delay
+        if not math.isfinite(deadline):
+            limits[host] = "unknown"
+        else:
+            prior = limits.get(host)
+            if isinstance(prior, (int, float)) and not isinstance(prior, bool) and math.isfinite(prior):
+                deadline = max(prior, deadline)
+            limits[host] = deadline
+        self._persist_rate_state()
 
     def get(self, url: str, **kwargs) -> requests.Response:
         """GET with exponential backoff on 5xx and 429."""
@@ -49,6 +82,10 @@ class HTTPClient:
         return max(0.0, retry_at.timestamp() - time.time())
 
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
+        host = urlsplit(url).hostname
+        if not host:
+            raise requests.RequestException("Provider URL has no host")
+        self._check_provider_cooldown(host.lower())
         kwargs.setdefault("timeout", self.timeout)
         last_exc: Exception | None = None
         last_resp: requests.Response | None = None
@@ -58,13 +95,14 @@ class HTTPClient:
                 resp = self.session.request(method, url, **kwargs)
                 if resp.status_code >= 500 or resp.status_code == 429:
                     last_resp = resp
+                    delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
+                    if resp.status_code == 429:
+                        delay = self._retry_after_delay(resp, delay)
+                        self._record_provider_cooldown(host.lower(), delay)
+                        if delay > _MAX_RETRY_AFTER_SECONDS:
+                            logger.warning("Provider returned 429 with Retry-After beyond the wait budget")
+                            resp.raise_for_status()
                     if attempt < self.max_retries:
-                        delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
-                        if resp.status_code == 429:
-                            delay = self._retry_after_delay(resp, delay)
-                            if delay > _MAX_RETRY_AFTER_SECONDS:
-                                logger.warning("%s %s returned 429 with Retry-After beyond the wait budget", method, url)
-                                resp.raise_for_status()
                         logger.warning(
                             f"{method} {url} → {resp.status_code}; "
                             f"retrying in {delay}s (attempt {attempt + 1}/{self.max_retries})"

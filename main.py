@@ -102,7 +102,15 @@ def cmd_test_discord(args) -> int:
         print("ERROR: DISCORD_WEBHOOK_URL is not set.")
         return 1
 
+    try:
+        config = load_config(args.config)
+        state_path = config.defaults.get("state_path", "state/seen_jobs.json")
+        state = load_state(state_path, raise_on_corrupt=True, persist_migration=False)
+    except (OSError, ValueError, StateCorruptionError) as error:
+        print(f"ERROR: Cannot safely load delivery state ({type(error).__name__}).")
+        return 1
     notifier = Notifier(webhook_url)
+    notifier.configure_rate_limit(state, lambda: save_state(state, state_path))
     ok = notifier.send_summary(
         title="🧪 Job Alert Bot — Test",
         description="Webhook is working correctly. Bot is configured.",
@@ -167,6 +175,8 @@ def _do_run(args, resources) -> int:
         timeout=15,
         max_retries=3,
     )
+    persist_provider_limits = (lambda: None) if getattr(args, "dry_run", False) else (lambda: save_state(state, state_path))
+    http.configure_rate_limit(state, persist_provider_limits)
 
     stale_after_hours = float(config.defaults.get("adapter_stale_after_hours", 24))
     alert_count = 0

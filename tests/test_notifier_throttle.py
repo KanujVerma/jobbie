@@ -385,12 +385,69 @@ def test_discord_429_body_deadline_and_persistence_failure_stop_send(monkeypatch
     post = MagicMock(return_value=response)
     monkeypatch.setattr(module.requests, 'post', post)
     state = {}
+    saves = []
     def fail_save():
-        raise OSError('save failed')
+        saves.append(dict(state))
+        if len(saves) == 2:
+            raise OSError('save failed')
     notifier = Notifier('https://example.com/hook')
     notifier.configure_rate_limit(state, fail_save)
     with pytest.raises(OSError):
         notifier.send_summary('test', 'test')
     assert state['discord_rate_limit_until'] == 1045.5
+    assert saves[0]['discord_request_pending'] is True
     assert not notifier.send_summary('again', 'again')
     post.assert_called_once()
+
+
+def test_discord_crash_after_post_blocks_other_messages_after_restart(monkeypatch):
+    import copy
+    import pytest
+    import src.notifier as module
+    snapshots = []
+    state = {}
+    notifier = Notifier('https://example.com/hook')
+    notifier.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
+    post = MagicMock(side_effect=SystemExit('crash'))
+    monkeypatch.setattr(module.requests, 'post', post)
+    with pytest.raises(SystemExit):
+        notifier.send_summary('test', 'test')
+    assert snapshots
+    restored = Notifier('https://example.com/hook')
+    restored.configure_rate_limit(copy.deepcopy(snapshots[-1]), lambda: None)
+    assert not restored.send_summary('different', 'different')
+    assert post.call_count == 1
+
+
+def test_discord_failed_presend_persistence_blocks_post(monkeypatch):
+    import pytest
+    import src.notifier as module
+    post = MagicMock()
+    monkeypatch.setattr(module.requests, 'post', post)
+    notifier = Notifier('https://example.com/hook')
+    def fail_save(): raise OSError('save failed')
+    notifier.configure_rate_limit({}, fail_save)
+    with pytest.raises(OSError):
+        notifier.send_summary('test', 'test')
+    post.assert_not_called()
+
+
+def test_discord_test_command_obeys_existing_scanner_cooldown(tmp_path, monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace
+    import main
+    from src.config import Config
+    from src.storage import _empty_state
+    import src.notifier as module
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    state['discord_rate_limit_until'] = time.time() + 3600
+    path.write_text(json.dumps(state))
+    monkeypatch.setattr(main, 'load_dotenv', lambda: None)
+    monkeypatch.setattr(main, 'load_config', lambda _: Config(defaults={'state_path': str(path)}, filters={}, companies=[]))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/hook')
+    post = MagicMock()
+    monkeypatch.setattr(module.requests, 'post', post)
+    assert main.cmd_test_discord(SimpleNamespace(config='unused')) == 1
+    post.assert_not_called()

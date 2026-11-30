@@ -132,8 +132,10 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
             }
         else:
             entry['known_stale'] = entry.get('known_stale', False) or known_stale
-            for name, candidate in (('published_at', published), ('last_published_at', last_published),
-                                    ('date_expiry', date_expiry)):
+            # Failed scans may add conservative stale vetoes, but may not add
+            # publication evidence capable of extending a delivery window.
+            for name, candidate in (('published_at', published if successful else None),
+                                    ('last_published_at', last_published), ('date_expiry', date_expiry)):
                 old = _parse(entry.get(name))
                 if candidate and (old is None or candidate < old):
                     entry[name] = candidate.isoformat()
@@ -165,10 +167,10 @@ def assess_freshness(state: dict, job, now: datetime) -> Freshness:
                            entry.get('publication_policy') == EVIDENCE_POLICY)
     if published is not None and (published > first or published > now):
         return Freshness(False)
-    if trusted_publication or (trusted_absence and published is not None):
-        basis, bound = 'publication', published
-    elif trusted_absence:
+    if trusted_absence and (published is None or absent <= published):
         basis, bound = 'observed', absent
+    elif trusted_publication or (trusted_absence and published is not None):
+        basis, bound = 'publication', published
     else:
         return Freshness(False)
     expires = bound + WINDOW

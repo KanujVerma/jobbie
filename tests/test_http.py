@@ -105,3 +105,27 @@ class TestExistingRetryBehaviourUnchanged:
                 client.get("https://example.com/jobs")
 
         assert session.request.call_count == 1
+
+
+def test_provider_429_cooldown_survives_new_client_and_blocks_same_host(monkeypatch):
+    import copy
+    import src.http as module
+    now = [1000.0]
+    monkeypatch.setattr(module.time, 'time', lambda: now[0])
+    limited = make_resp(429, {'Retry-After': '3600'})
+    first, session = make_client([limited])
+    first.max_retries = 0
+    state = {}
+    saved = []
+    first.configure_rate_limit(state, lambda: saved.append(copy.deepcopy(state)))
+    with pytest.raises(requests.HTTPError):
+        first.get('https://example.test/jobs')
+    assert saved
+    second, later_session = make_client([make_resp(200)])
+    second.configure_rate_limit(copy.deepcopy(saved[-1]), lambda: None)
+    now[0] += 3599
+    with pytest.raises(requests.RequestException):
+        second.get('https://example.test/other')
+    later_session.request.assert_not_called()
+    now[0] += 1
+    assert second.get('https://example.test/other').status_code == 200
