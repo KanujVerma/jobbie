@@ -34,6 +34,24 @@ def make_client(responses: list) -> tuple[HTTPClient, MagicMock]:
 
 
 class TestRateLimitRetry:
+    def test_workday_stops_after_429_and_blocks_further_requests_to_same_host(self):
+        throttled = make_resp(429, {'Retry-After': '2'})
+        client, session = make_client([throttled, make_resp(200)])
+        with patch('src.http.time.sleep') as sleep:
+            with pytest.raises(requests.HTTPError):
+                client.post('https://tenant.wd1.myworkdayjobs.com/wday/cxs/tenant/jobs')
+            with pytest.raises(requests.RequestException):
+                client.get('https://tenant.wd1.myworkdayjobs.com/wday/cxs/tenant/detail')
+        assert session.request.call_count == 1
+        sleep.assert_not_called()
+
+    def test_workday_throttle_does_not_block_other_hosts(self):
+        client, session = make_client([make_resp(429), make_resp(200)])
+        with pytest.raises(requests.HTTPError):
+            client.post('https://tenant.wd1.myworkdayjobs.com/wday/cxs/tenant/jobs')
+        assert client.get('https://example.com/jobs').status_code == 200
+        assert session.request.call_count == 2
+
     def test_retries_429_then_returns_success(self):
         """A 429 is transient; the client must retry rather than give up on the company."""
         client, session = make_client([make_resp(429), make_resp(200)])
