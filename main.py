@@ -515,7 +515,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             # Apply filter pipeline
             source_baseline_pending = apply_source_baseline(
                 fetched, cname, company_cfg, state, datetime.now(timezone.utc),
-                fetch_succeeded=adapter_succeeded,
+                fetch_succeeded=freshness_scan_complete,
             )
             source_config = company_cfg.get("config", {})
             # Date filtering belongs at delivery; keep older eligible jobs available
