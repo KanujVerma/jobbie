@@ -402,6 +402,9 @@ def test_capped_apple_scan_holds_even_previously_fresh_retry(tmp_path, monkeypat
     observe_scan(state, source, [], before, before, complete=True)
     observe_scan(state, source, [job], now - timedelta(minutes=1), now, complete=True)
     assert assess_freshness(state, job, now).fresh
+    from src.storage import record_review_job
+    review_first_seen = now - timedelta(minutes=3)
+    record_review_job(state, job, ['previous review'], review_first_seen)
     baseline = state['freshness_evidence']['sources'][source].copy()
     path = tmp_path / 'state.json'
     path.write_text(json.dumps(state))
@@ -420,3 +423,5 @@ def test_capped_apple_scan_holds_even_previously_fresh_retry(tmp_path, monkeypat
     saved = json.loads(path.read_text())
     assert saved['freshness_evidence']['sources'][source] == baseline
     assert saved['companies']['Apple']['seen_jobs'][job.id]['alerted'] is False
+    assert saved['review_queue'][job.id]['first_seen'] == review_first_seen.isoformat()
+    assert 'partial' in ' '.join(saved['review_queue'][job.id]['reasons'])

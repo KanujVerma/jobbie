@@ -545,7 +545,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                         referral_status=referral_status,
                     )
                     matched.append(filtered_job)
-                    remove_review_job(state, job.id)
+                    if adapter_succeeded:
+                        remove_review_job(state, job.id)
                 else:
                     # Check why filtered_job was None
                     is_needs_review = any("needs_review" in r for r in reasons)
@@ -618,7 +619,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             shadow.compare(company_cfg, matched, alert_candidates, projection, state)
 
             for job in matched:
-                if not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
+                if not adapter_succeeded:
+                    record_review_job(state, job, ["source: partial scan; retained for manual discovery"], loop_now)
+                elif not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
                     record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
 
             actually_alerted: list = []
