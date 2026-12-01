@@ -1,5 +1,11 @@
 # Jobbie canonical project status
 
+> Historical phase status follows; `SPEC.md` and `AGENTS.md` govern current requirements.
+
+## Screening test checkpoint (2026-12-01)
+
+PR #59 exercises compatible, incompatible and unknown authorization decisions using a fictional private profile, mocked provider responses and a local database standing in for the remote connection. It tests routing, caching and saved-state privacy; it does not validate model accuracy or establish a configured production profile or live screening. Check GitHub for current PR and CI status.
+
 Phase 2 remains **PARTIAL**. Verify current GitHub main and Actions before acting. [Requirement audit](PHASE-2-ACCEPTANCE.md).
 
 The local SQLite-to-JSON fallback fixture suppresses a job with a retained SQLite confirmation and still sends a fresh job. It retries a failed send. Production remains JSON-owned; no SQLite-authoritative writer, live rollback, or qualifying cutover window was verified by this fixture.
@@ -63,4 +69,4 @@ PR36 merged830dcd13d05433b286e7b810385807481e9cc744 after exactfe8f7f73e42c928e9
 
 ## Temporary scheduler timing probe (P2-OPS1)
 
-A minimal offset-cron workflow is proposed for a bounded observation of GitHub Actions scheduling. Until merged and observed, there is no probe result and no claim that the 20-minute p95 target is met. It does not run the scanner, read state, send alerts or write artifacts/cache. GitHub's scheduler remains best effort; legacy delivery remains unchanged. A follow-up must record the actual sample window, missing slots and cleanup.
+The offset-cron workflow is active. As of 2026-12-01 21:07 UTC, its run history showed one scheduled start, [46600604318](https://github.com/KanujVerma/jobbie/actions/runs/46600604318), at 07:42 UTC. This is insufficient to establish a start-interval p95 or meet the 20-minute target. It does not run the scanner, read state, send alerts or write artifacts/cache. GitHub's scheduler remains best effort; legacy delivery remains unchanged. A follow-up must record the actual sample window, missing slots and cleanup.
