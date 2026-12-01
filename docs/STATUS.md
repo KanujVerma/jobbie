@@ -2,6 +2,8 @@
 
 > Historical phase status follows; `SPEC.md` and `AGENTS.md` govern current requirements.
 
+PR #61 changes screening to defer unresolved eligibility and requires provider validation against the current policy. SmartRecruiters records without qualifications are incomplete. Synthetic integration tests do not establish live screening quality or production readiness; check GitHub for final review and CI.
+
 The health report treats a future snapshot finish time as unknown age and stale; it no longer labels that timestamp fresh. This guard does not establish scheduler or source health.
 
 ## Screening test checkpoint (2026-12-01)

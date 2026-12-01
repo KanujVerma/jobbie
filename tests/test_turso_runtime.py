@@ -215,6 +215,7 @@ def test_real_remote_entry_constructs_screening_and_reuses_cache(tmp_path, monke
     monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     session = MagicMock(); session.post.return_value = Response(200, jev_payload())
     monkeypatch.setattr(providers.requests, 'Session', lambda: session)
@@ -261,6 +262,7 @@ def test_configured_profile_routes_authorization_through_scanner(tmp_path, monke
     monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     for name in ('OPENAI_API_KEY', 'JOBBIE_OPENAI_REASONING_VALIDATED'):
         monkeypatch.delenv(name, raising=False)
@@ -309,18 +311,19 @@ def test_screening_configuration_requires_explicit_provider_checks(tmp_path, mon
     monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     monkeypatch.delenv('JOBBIE_OPENAI_BUDGET_VERIFIED', raising=False)
     monkeypatch.setenv(setting, 'false')
-    with pytest.raises(ValueError): configured_screening()
+    with pytest.raises(ValueError, match='no verified screening provider'): configured_screening()
 
 
-@pytest.mark.parametrize(('contents', 'mode'), [
-    ('{"skills":["synthetic"]}', 0o644),
-    ('{"skills":[],"skills":[]}', 0o600),
-    ('{"unapproved_private_field":"synthetic"}', 0o600),
+@pytest.mark.parametrize(('contents', 'mode', 'error'), [
+    ('{"skills":["synthetic"]}', 0o644, 'owner-only'),
+    ('{"skills":[],"skills":[]}', 0o600, 'duplicate JSON key'),
+    ('{"unapproved_private_field":"synthetic"}', 0o600, 'invalid screening profile'),
 ])
-def test_screening_rejects_unsafe_or_invalid_profile_before_provider_use(tmp_path, monkeypatch, contents, mode):
+def test_screening_rejects_unsafe_or_invalid_profile_before_provider_use(tmp_path, monkeypatch, contents, mode, error):
     from cryptography.fernet import Fernet
     from src.screening_runtime import configured_screening
     import src.screening_providers as providers
@@ -332,9 +335,10 @@ def test_screening_rejects_unsafe_or_invalid_profile_before_provider_use(tmp_pat
     monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     monkeypatch.setattr(providers.requests, 'Session', lambda: pytest.fail('provider session must not be created'))
-    with pytest.raises(ValueError): configured_screening()
+    with pytest.raises(ValueError, match=error): configured_screening()
 
 
 def test_screening_accepts_private_hosted_profile_from_environment(monkeypatch):
@@ -347,6 +351,7 @@ def test_screening_accepts_private_hosted_profile_from_environment(monkeypatch):
     monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     gate = configured_screening()
     assert gate.profile == {'skills': ['synthetic']}
@@ -363,8 +368,9 @@ def test_screening_rejects_ambiguous_profile_sources(tmp_path, monkeypatch):
     monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
-    with pytest.raises(ValueError): configured_screening()
+    with pytest.raises(ValueError, match='private screening configuration missing'): configured_screening()
 
 
 def test_remote_selection_allows_hosted_environment_credential(target, monkeypatch):
