@@ -34,6 +34,63 @@ def make_client(responses: list) -> tuple[HTTPClient, MagicMock]:
     return client, session
 
 
+def test_workday_429_without_deadline_waits_one_hour_before_one_new_probe():
+    state = {}
+    client, session = make_client([make_resp(429), make_resp(200)])
+    client.configure_rate_limit(state, lambda: None)
+    url = 'https://sample.wd1.myworkdayjobs.com/jobs'
+    with patch('src.http.time.time', return_value=1000), pytest.raises(requests.HTTPError):
+        client.get(url)
+    assert state['provider_rate_limit_until']['sample.wd1.myworkdayjobs.com'] == 4600
+    assert session.request.call_count == 1
+    restarted, later = make_client([make_resp(200)])
+    restarted.configure_rate_limit(state, lambda: None)
+    with patch('src.http.time.time', return_value=4599), pytest.raises(requests.RequestException):
+        restarted.get(url)
+    later.request.assert_not_called()
+    with patch('src.http.time.time', return_value=4601):
+        assert restarted.get(url).status_code == 200
+
+
+def test_workday_probe_restarts_cooldown_and_honors_longer_provider_deadline():
+    host = 'sample.wd1.myworkdayjobs.com'
+    url = 'https://' + host + '/jobs'
+    state = {}
+    client, _ = make_client([make_resp(429)])
+    client.configure_rate_limit(state, lambda: None)
+    with patch('src.http.time.time', return_value=1000), pytest.raises(requests.HTTPError):
+        client.get(url)
+    later, session = make_client([make_resp(429, {'Retry-After': '7200'})])
+    later.configure_rate_limit(state, lambda: None)
+    with patch('src.http.time.time', return_value=4601), pytest.raises(requests.HTTPError):
+        later.get(url)
+    assert session.request.call_count == 1
+    assert state['provider_rate_limit_until'][host] == 11801
+
+
+def test_only_known_previous_workday_429s_receive_recovery_probe_deadlines():
+    from src.http import recover_workday_probe_deadlines
+    now = datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc)
+    earlier = (now - timedelta(minutes=10)).isoformat()
+    host = 'sample.wd1.myworkdayjobs.com'
+    pending = 'pending.wd1.myworkdayjobs.com'
+    blocked = 'blocked.wd1.myworkdayjobs.com'
+    state = {'provider_rate_limit_until': {host: 'unknown', pending: 'unknown', blocked: 'unknown', 'other.test': 'unknown'},
+             'provider_requests_pending': {pending: True},
+             'companies': {'A': {'last_error': 'HTTP 429', 'last_error_at': earlier},
+                           'B': {'last_error': 'HTTP 429', 'last_error_at': earlier},
+                           'C': {'last_error': 'RequestException', 'last_error_at': earlier}}}
+    companies = [{'name': 'A', 'adapter': 'workday', 'config': {'base_url': 'https://' + host}},
+                 {'name': 'B', 'adapter': 'workday', 'config': {'base_url': 'https://' + pending}},
+                 {'name': 'C', 'adapter': 'workday', 'config': {'base_url': 'https://' + blocked}}]
+    assert recover_workday_probe_deadlines(state, companies, now) == 2
+    assert state['provider_rate_limit_until'][host] == (now + timedelta(minutes=50)).timestamp()
+    assert state['provider_rate_limit_until'][pending] == 'unknown'
+    assert state['provider_rate_limit_until'][blocked] == (now + timedelta(minutes=50)).timestamp()
+    assert state['provider_rate_limit_until']['other.test'] == 'unknown'
+    assert recover_workday_probe_deadlines(state, companies, now) == 0
+
+
 def test_not_modified_is_allowed_only_for_explicit_conditional_get():
     client,session=make_client([make_resp(304)])
     assert client.get('https://example.com/feed',allow_not_modified=True).status_code==304

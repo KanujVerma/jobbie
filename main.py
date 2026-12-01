@@ -37,7 +37,7 @@ from src.health import (
     health_report,
     render_health_markdown,
 )
-from src.http import HTTPClient
+from src.http import HTTPClient, recover_workday_probe_deadlines
 from src.browser import BrowserClient
 from src.notifier import Notifier
 from src.filtering import apply_filter_pipeline, apply_screening_prefilter
@@ -369,6 +369,10 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             else:
                 persisted.pop(key, None)
         write_state(persisted)
+    recovered = recover_workday_probe_deadlines(state, config.companies, datetime.now(timezone.utc))
+    if recovered:
+        persist_provider_limits()
+        logger.info('Scheduled conservative Workday recovery probes for %d hosts', recovered)
     http.configure_rate_limit(state, persist_provider_limits)
 
     stale_after_hours = float(config.defaults.get("adapter_stale_after_hours", 24))
