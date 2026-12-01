@@ -205,3 +205,7 @@ The candidate Applied Materials dry run retained 1,999 observations with zero ca
 Local `python -m pytest -p no:cacheprovider -q` passed 1,175 tests. `python main.py validate-config` passed. The ordinary CLI dry run scoped to Plaid exited 0 with 142 rows and zero job ACKs. The same config, state and catalogue metadata hashes remained unchanged.
 
 Rollback is a code revert preserving both ledgers, existing encrypted checkpoints and configuration. The first ordinary run at or after the merge supplies the live coverage, parity, ACK and checkpoint receipt. The 72-hour gate and exact cutover approval remain open.
+
+## Temporary scheduler timing probe — proposed
+
+This change adds a separate, temporary `7,22,37,52 * * * *` workflow for observing scheduler starts, without checkout, application calls, credentials, cache or artifact creation. Merge, scheduled execution, timing results and cleanup are not yet verified. Arrange cleanup before activation, then disable and remove the probe after the bounded observation. Existing scanner, state, and notification paths are unchanged.

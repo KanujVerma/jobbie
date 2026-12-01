@@ -60,3 +60,7 @@ C2 audit correction full1171passed45.02s/config/diff, no ingestion/source/alert 
 ## C2 release2026-11-12
 
 PR36 merged830dcd13d05433b286e7b810385807481e9cc744 after exactfe8f7f73e42c928e99d96025ff906d43169a1a6d test43155934557/public-read43155934550 and completed hosted review with both finding flags false. The merged/reviewed trees match. Postmerge Tests43156415856 passed.1171local tests include the hosted audit-window regression; local Sol independently approved earlier source with1170tests. The key and workflow were ready at merge. The scheduled evidence above supersedes the merge-time live status.
+
+## Temporary scheduler timing probe (P2-OPS1)
+
+A minimal offset-cron workflow is proposed for a bounded observation of GitHub Actions scheduling. Until merged and observed, there is no probe result and no claim that the 20-minute p95 target is met. It does not run the scanner, read state, send alerts or write artifacts/cache. GitHub's scheduler remains best effort; legacy delivery remains unchanged. A follow-up must record the actual sample window, missing slots and cleanup.
