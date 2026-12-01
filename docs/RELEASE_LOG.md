@@ -1,5 +1,11 @@
 # Engineering release and verification log
 
+## 2026-12-01: authorization screening regression coverage
+
+PR #59 adds fictional, mocked coverage of compatible, incompatible and unknown authorization decisions through the configured-profile scanner route. It checks routing, cache reuse and that the fixture profile is absent from saved state. The PR does not configure or validate production screening, provider accuracy, real delivery or scheduler reliability. Merge and final-head CI remain to be verified in GitHub.
+
+Current `AGENTS.md` and `SPEC.md` supersede historical documentation requirements below; the current Tests workflow does not enforce a three-file documentation gate.
+
 **Docs-continuity hardening:** [PR #19](https://github.com/KanujVerma/jobbie/pull/19) implements the canonical handoff and per-functional-PR documentation gate. Codex review found that deleted handoff docs were initially accepted by changed-file inspection; fixed with head-tree existence checks and regression cases. Both PR #19 and its corrective PR #21 have now merged; verified CI and reviewer evidence is logged below. Neither PR changes live job alert behavior.
 
 This is an **append-only summary of verified engineering milestones**, not a claim that every implemented feature is currently working live. Each entry has a code/CI/review layer distinct from user-facing live operational evidence. More detailed logs are in GitHub PRs, Actions and phase documents. Runtime state-only commits are NOT separate product releases.
@@ -206,6 +212,6 @@ Local `python -m pytest -p no:cacheprovider -q` passed 1,175 tests. `python main
 
 Rollback is a code revert preserving both ledgers, existing encrypted checkpoints and configuration. The first ordinary run at or after the merge supplies the live coverage, parity, ACK and checkpoint receipt. The 72-hour gate and exact cutover approval remain open.
 
-## Temporary scheduler timing probe — proposed
+## Temporary scheduler timing probe — historical proposal
 
-This change adds a separate, temporary `7,22,37,52 * * * *` workflow for observing scheduler starts, without checkout, application calls, credentials, cache or artifact creation. Merge, scheduled execution, timing results and cleanup are not yet verified. Arrange cleanup before activation, then disable and remove the probe after the bounded observation. Existing scanner, state, and notification paths are unchanged.
+This change adds a separate, temporary `7,22,37,52 * * * *` workflow for observing scheduler starts, without checkout, application calls, credentials, cache or artifact creation. This was the original proposal; the workflow is now active. As of 2026-12-01 21:07 UTC, the run history showed only [one scheduled start](https://github.com/KanujVerma/jobbie/actions/runs/46600604318), insufficient for a p95. Disable and remove the probe after the bounded observation; cleanup has not been verified. Existing scanner, state, and notification paths are unchanged.

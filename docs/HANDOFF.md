@@ -2,6 +2,10 @@
 
 > Historical phase handoff: the material below records earlier work and is not the active plan. `SPEC.md` and `AGENTS.md` supersede conflicting phase instructions and gates; inspect the current branch, runtime, and provider state before acting.
 
+## Current screening test checkpoint (2026-12-01)
+
+PR #59 adds synthetic coverage of the configured private-profile scanner route: compatible, incompatible and unknown authorization outcomes, encrypted caching, delivery routing and absence of the fixture profile from saved state. Provider responses and the remote database are mocked; this does not verify model accuracy, provision a private profile or activate production screening. Verify the PR head and CI before merge.
+
 Read AGENTS, STATUS, PHASES, exact specs/prompts, DECISIONS/CONTRACTS/SECURITY/OPERATIONS/EVALS and PHASE-2-ACCEPTANCE. Repository/GitHub is sufficient context; no private resume or prior chat is needed for Phase2.
 
 ## Active scope
@@ -50,4 +54,4 @@ Next inspect first ordinary Job Alerts run containing C2 code without dispatchin
 
 ## Temporary scheduler timing probe (P2-OPS1)
 
-The separate `Temporary scheduler timing probe` workflow is a time-limited observation, not a scanner or scheduler migration. After it is merged and activated, collect at least 72 hours of expected UTC slots and actual successful job starts, including missed slots, failures, boundary censoring and the p95 start interval. Keep the legacy scanner and its state unchanged. A run of this probe uses a standard runner, prints UTC time, checks out no code, and has no token permissions, secrets, artifact or cache. Record installation and cleanup evidence before claiming a result. Disable the probe after the observation and remove it through a reviewed follow-up; the planned workflow does not disable itself. A reliable cleanup continuation must be arranged before merge. Coordinate these documents with the screening workstream when changes are integrated.
+The separate `Temporary scheduler timing probe` workflow is a time-limited observation, not a scanner or scheduler migration. It is active; as of 2026-12-01 21:07 UTC, its history showed one scheduled start, insufficient to calculate a start-interval p95. Collect a bounded sample with expected UTC slots, actual starts, missed slots, failures and boundary censoring. Keep the legacy scanner and its state unchanged. A run of this probe uses a standard runner, prints UTC time, checks out no code, and has no token permissions, secrets, artifact or cache. Record installation and cleanup evidence before claiming a result. Disable the probe after the observation and remove it through a reviewed follow-up; the planned workflow does not disable itself. Verify a reliable cleanup continuation and remove the probe after its observation.
