@@ -65,6 +65,35 @@ def test_regular_save_avoids_rewriting_unchanged_snapshot(tmp_path, state):
     writer.release(); db.close()
 
 
+def test_delivery_attempt_update_does_not_rewrite_job_history(tmp_path, state):
+    state['alerted_urls'].update({f'https://example.test/{i}': {'job_id': str(i)} for i in range(2000)})
+    db = connection(tmp_path / 'db'); AtomicState.initialize(db, state)
+    writer = AtomicState(db); writer.acquire(); updated, revision = writer.load()
+    before = db.execute('SELECT snapshot,snapshot_digest FROM atomic_state').fetchone()
+    updated['delivery_attempts']['https://example.test/new-delivery'] = {
+        'status': 'uncertain', 'created_at': '2026-01-02T00:00:00+00:00'}
+    assert writer.save(updated, revision) == 1
+    assert db.execute('SELECT snapshot,snapshot_digest FROM atomic_state').fetchone() == before
+    assert writer.load() == (updated, 1)
+    del updated['delivery_attempts']['https://example.test/y']
+    assert writer.save(updated, 1) == 2
+    assert writer.load() == (updated, 2)
+    assert db.execute('SELECT COUNT(*) FROM atomic_delivery').fetchone() == (1,)
+    writer.release(); db.close()
+
+
+def test_delivery_corruption_blocks_reads_writes_and_recovery(tmp_path, state):
+    db = connection(tmp_path / 'db'); AtomicState.initialize(db, state)
+    writer = AtomicState(db); writer.acquire(); current, revision = writer.load()
+    db.execute('DELETE FROM atomic_delivery')
+    with pytest.raises(StateConflict): writer.load()
+    with pytest.raises(StateConflict): writer.identity('https://example.test/x')
+    with pytest.raises(StateConflict): writer.save(current, revision)
+    with pytest.raises(StateConflict): writer.recovery_checkpoint()
+    assert db.execute('SELECT revision FROM atomic_state').fetchone() == (revision,)
+    db.close()
+
+
 def test_competing_writers_stale_revision_and_recovery(tmp_path, state):
     path = tmp_path / 'db'; db = connection(path); AtomicState.initialize(db, state); db.close()
     barrier = Barrier(2, timeout=3)

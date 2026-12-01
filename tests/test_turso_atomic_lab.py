@@ -85,6 +85,37 @@ def test_native_adapter_lost_safety_reply_poisoned_and_lock_retained(tmp_path, m
     wrapper.close(); check_db.close()
 
 
+def test_native_adapter_lost_delivery_reply_retains_attempt_and_lock(tmp_path, monkeypatch):
+    path, _ = prepare(tmp_path)
+    native = libsql.connect(str(path), isolation_level=None); native_type = libsql.Connection
+    class LostReply:
+        isolation_level = None
+        in_transaction = False
+        lose = False
+        def execute(self, sql, parameters=()):
+            cursor = native.execute(sql, parameters)
+            if self.lose and 'delivery_delta=?' in sql:
+                cursor.fetchall(); raise OSError('synthetic lost reply')
+            return cursor
+        def close(self): native.close()
+    monkeypatch.setattr(libsql, 'Connection', LostReply)
+    wrapper = LostReply(); writer = TursoLabState(wrapper); writer.acquire()
+    saved, revision = writer.load()
+    saved['delivery_attempts']['https://example.test/new'] = {
+        'status': 'uncertain', 'created_at': '2026-01-02T00:00:00+00:00'}
+    wrapper.lose = True
+    with pytest.raises(StateOutcomeUnknown): writer.save(saved, revision)
+    with pytest.raises(StateOutcomeUnknown): writer.release()
+    monkeypatch.setattr(libsql, 'Connection', native_type)
+    check_db = libsql.connect(str(path), isolation_level=None); check = TursoLabState(check_db)
+    with pytest.raises(StateBusy): check.acquire()
+    assert check.load() == (saved, revision + 1)
+    checkpoint = check.recovery_checkpoint()
+    check.recover_lock(**checkpoint, writers_stopped=True)
+    check.acquire(); check.release()
+    wrapper.close(); check_db.close()
+
+
 def test_cli_never_falls_back_when_turso_token_is_supplied_without_test_selection():
     import main
     from contextlib import ExitStack

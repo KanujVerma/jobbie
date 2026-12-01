@@ -31,22 +31,25 @@ def inspect_frozen_import(store, source_path, *, writers_stopped=False):
 
 
 def _require_schema(db):
-    names = ('atomic_state', 'atomic_identity', 'atomic_identity_insert', 'atomic_identity_update')
+    names = ('atomic_state', 'atomic_identity', 'atomic_identity_insert', 'atomic_identity_update',
+             'atomic_delivery', 'atomic_delivery_insert', 'atomic_delivery_update')
     expected = dict(zip(names, _SCHEMA_DDL))
-    rows = db.execute("SELECT name,sql FROM sqlite_master WHERE name IN (?,?,?,?)", names).fetchall()
+    rows = db.execute("SELECT name,sql FROM sqlite_master WHERE name IN (?,?,?,?,?,?,?)", names).fetchall()
     if len(rows) != len(names) or any(name not in expected or _sql_tokens(sql) != _sql_tokens(expected[name])
                                       for name, sql in rows):
         raise StateConflict('destination schema differs')
-    triggers = db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN (?,?)",
-                          ('atomic_state', 'atomic_identity')).fetchall()
-    if {row[0] for row in triggers} != {'atomic_identity_insert', 'atomic_identity_update'}:
+    triggers = db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN (?,?,?)",
+                          ('atomic_state', 'atomic_identity', 'atomic_delivery')).fetchall()
+    if {row[0] for row in triggers} != {'atomic_identity_insert', 'atomic_identity_update',
+                                       'atomic_delivery_insert', 'atomic_delivery_update'}:
         raise StateConflict('destination triggers differ')
 
 
 def _require_empty_schema(db):
     _require_schema(db)
     if (db.execute('SELECT 1 FROM atomic_state LIMIT 1').fetchone() is not None or
-            db.execute('SELECT 1 FROM atomic_identity LIMIT 1').fetchone() is not None):
+            db.execute('SELECT 1 FROM atomic_identity LIMIT 1').fetchone() is not None or
+            db.execute('SELECT 1 FROM atomic_delivery LIMIT 1').fetchone() is not None):
         raise StateConflict('destination is not empty')
 
 
@@ -65,11 +68,13 @@ def import_frozen_history(store, source_path, *, writers_stopped=False, expected
     state = _copy_state(state)
     snapshot, safety = _split(state)
     delta = _wire(_identities(state))
+    deliveries = _wire(state.get('delivery_attempts', {}))
     _require_empty_schema(store.db)
     token = uuid.uuid4().hex
-    rows = store._change('INSERT INTO atomic_state VALUES (1,?,0,?,?,?,?,?) '
+    rows = store._change('INSERT INTO atomic_state VALUES (1,?,0,?,?,?,?,?,?,?) '
                          'ON CONFLICT(id) DO NOTHING RETURNING id',
-                         (token, snapshot, _digest(snapshot), safety, _digest(safety), delta))
+                         (token, snapshot, _digest(snapshot), safety, _digest(safety), delta,
+                          _digest(deliveries), deliveries))
     if rows != [(1,)]:
         store.unknown = True
         raise StateOutcomeUnknown('unexpected import response; preserve destination')
