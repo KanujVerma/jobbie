@@ -2,6 +2,8 @@
 
 > Historical phase status follows; `SPEC.md` and `AGENTS.md` govern current requirements.
 
+The health report treats a future snapshot finish time as unknown age and stale; it no longer labels that timestamp fresh. This guard does not establish scheduler or source health.
+
 ## Screening test checkpoint (2026-12-01)
 
 PR #59 exercises compatible, incompatible and unknown authorization decisions using a fictional private profile, mocked provider responses and a local database standing in for the remote connection. It tests routing, caching and saved-state privacy; it does not validate model accuracy or establish a configured production profile or live screening. Check GitHub for current PR and CI status.

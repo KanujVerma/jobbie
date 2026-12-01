@@ -147,7 +147,9 @@ def health_report(state: dict, now: datetime) -> dict:
     heartbeat = state.get("last_heartbeat") or {}
     finished = heartbeat.get("finished_at")
     try:
-        age = max(0, (now - datetime.fromisoformat(finished)).total_seconds())
+        age = (now - datetime.fromisoformat(finished)).total_seconds()
+        if age < 0:
+            age = None
     except (TypeError, ValueError):
         age = None
     sources = {}
