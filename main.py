@@ -40,7 +40,7 @@ from src.health import (
 from src.http import HTTPClient
 from src.browser import BrowserClient
 from src.notifier import Notifier
-from src.filtering import apply_filter_pipeline
+from src.filtering import apply_filter_pipeline, apply_screening_prefilter
 from src.scheduler import run_loop
 from src.source_migration import apply_source_baseline, validate_source_revision
 from src.freshness import observe_scan, assess_freshness, source_key
@@ -526,7 +526,10 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             reason_counts = Counter()
             loop_now = datetime.now(timezone.utc)
             for job in fetched:
-                filtered_job, reasons = apply_filter_pipeline(job, discovery_filters, source_config)
+                if screening is not None:
+                    filtered_job, reasons = apply_screening_prefilter(job, discovery_filters)
+                else:
+                    filtered_job, reasons = apply_filter_pipeline(job, discovery_filters, source_config)
                 if filtered_job is not None:
                     import dataclasses
                     filtered_job = dataclasses.replace(

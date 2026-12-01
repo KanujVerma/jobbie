@@ -53,6 +53,42 @@ def test_database_intent_precedes_screening_and_retry_reuses_cache(tmp_path, mon
     assert 'work_authorization' not in json.dumps(state.get('screening', {}))
 
 
+def test_promising_product_role_reaches_screening_despite_legacy_filter(tmp_path, monkeypatch):
+    from src.filtering import apply_filter_pipeline
+
+    main, source, original, item, sender, args, path, store, session, gate = prepare(tmp_path, monkeypatch)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', apply_filter_pipeline)
+    config = main.load_config('unused')
+    config.filters['mode'] = 'new_grad_full_time'
+    object.__setattr__(item, 'title', 'AI Product Manager')
+    object.__setattr__(item, 'raw_text', 'AI Product Manager. Full-time. 0-1 years. United States.')
+    sender.send_job_alert.return_value = True
+
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert session.post.call_count == 1
+    assert sender.send_job_alert.call_count == 1
+
+
+def test_explicit_internship_is_excluded_before_screening(tmp_path, monkeypatch):
+    main, source, original, item, sender, args, path, store, session, gate = prepare(tmp_path, monkeypatch)
+    object.__setattr__(item, 'employment_type', 'internship')
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    session.post.assert_not_called()
+    sender.send_job_alert.assert_not_called()
+
+
+def test_jev_incompatible_result_is_not_delivered(tmp_path, monkeypatch):
+    body = jev_payload()
+    body['answers']['employment_type'].update(
+        choice='incompatible', confidence=0.9,
+        probabilities={'compatible': 0.05, 'incompatible': 0.9, 'unknown': 0.05})
+    main, source, original, item, sender, args, path, store, session, gate = prepare(
+        tmp_path, monkeypatch, response=Response(200, body))
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert session.post.call_count == 1
+    sender.send_job_alert.assert_not_called()
+
+
 def test_ambiguous_job_uses_reasoning_once_before_alert(tmp_path, monkeypatch):
     from tests.test_screening_providers import selected
     main, source, original, item, sender, args, path, store, session, _ = prepare(tmp_path, monkeypatch)
