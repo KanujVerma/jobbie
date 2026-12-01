@@ -232,6 +232,61 @@ def test_real_remote_entry_constructs_screening_and_reuses_cache(tmp_path, monke
     db.close()
 
 
+@pytest.mark.parametrize('authorization', ['compatible', 'incompatible', 'unknown'])
+def test_configured_profile_routes_authorization_through_scanner(tmp_path, monkeypatch, authorization):
+    """Fictional inputs and mocked provider; this does not validate model quality."""
+    from cryptography.fernet import Fernet
+    from unittest.mock import MagicMock
+    from tests.test_delivery_uncertainty import setup_run
+    from tests.test_screening_providers import Response, jev_payload
+    import src.screening_providers as providers
+
+    main, source, item, sender, args = setup_run(tmp_path, monkeypatch)
+    object.__setattr__(item, 'raw_text', 'Fictional full-time software role with an authorization requirement.')
+    path = tmp_path / 'runtime.db'
+    db = sqlite3.connect(path, isolation_level=None)
+    AtomicState.initialize_from_legacy(db, source); db.close()
+    native_connect = libsql.connect
+    monkeypatch.setattr(libsql, 'connect', lambda **_: native_connect(str(path), isolation_level=None))
+    token = tmp_path / 'token'; token.write_text('synthetic-secret'); token.chmod(0o600)
+    marker = 'fictional-profile-marker'
+    profile = tmp_path / 'profile.json'
+    profile.write_text(json.dumps({'work_authorization_summary': marker, 'skills': ['fictional']}))
+    profile.chmod(0o600)
+    monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_JSON', raising=False)
+    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_FILE', str(profile))
+    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'test-v1')
+    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
+    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
+    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    for name in ('OPENAI_API_KEY', 'JOBBIE_OPENAI_REASONING_VALIDATED'):
+        monkeypatch.delenv(name, raising=False)
+    body = jev_payload()
+    body['answers']['work_authorization'].update(
+        choice=authorization, confidence=1.0,
+        probabilities={choice: float(choice == authorization)
+                       for choice in ('compatible', 'incompatible', 'unknown')})
+    session = MagicMock(); session.post.return_value = Response(200, body)
+    monkeypatch.setattr(providers.requests, 'Session', lambda: session)
+    args.command = 'run'; args.database_turso_url = 'libsql://example.turso.io'
+    args.database_token_file = str(token); args.database_writers_stopped = True
+    sender.send_job_alert.return_value = True
+
+    assert main.do_run(args) == 0
+    assert main.do_run(args) == 0
+    assert session.post.call_count == 1
+    assert marker in json.dumps(session.post.call_args.kwargs['json'])
+    assert sender.send_job_alert.call_count == (1 if authorization == 'compatible' else 0)
+    db = sqlite3.connect(path, isolation_level=None)
+    saved, _ = AtomicState(db).load(); db.close()
+    assert saved['companies']['Acme']['seen_jobs']['a']['alerted'] is (authorization == 'compatible')
+    if authorization != 'compatible':
+        assert item.id in saved['review_queue']
+    assert marker not in json.dumps(saved)
+
+
 @pytest.mark.parametrize('setting', ['JOBBIE_JEV_BUDGET_VERIFIED', 'JOBBIE_JEV_VALIDATED'])
 def test_screening_configuration_requires_explicit_provider_checks(tmp_path, monkeypatch, setting):
     from cryptography.fernet import Fernet
