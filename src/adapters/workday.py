@@ -19,6 +19,7 @@ from typing import Any
 import requests
 
 from src.adapters.base import BaseAdapter
+from src.database_state import StateOutcomeUnknown
 from src.eligibility import _check_tech_role, _SENIOR_TITLE_PATTERN, _INTERN_TITLE_PATTERN
 from src.filtering import make_job_id, _check_single_location
 from src.models import Job
@@ -112,10 +113,12 @@ def _fetch_workday_detail(
         resp = http.get(endpoint)
         if resp.status_code == 200:
             return resp.json().get("jobPostingInfo", {})
+    except StateOutcomeUnknown:
+        raise
     except Exception as exc:
         if isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 429:
             raise
-        logger.debug("Workday CXS detail fetch failed for %s: %s", external_path, exc)
+        logger.debug("Workday CXS detail fetch failed (%s)", type(exc).__name__)
     return None
 
 
@@ -145,10 +148,12 @@ class WorkdayAdapter(BaseAdapter):
 
             try:
                 resp = self.http.post(endpoint, json=payload)
+            except StateOutcomeUnknown:
+                raise
             except Exception as exc:
                 logger.error(
-                    "WorkdayAdapter[%s]: request failed at offset=%d: %s",
-                    self.company, offset, exc,
+                    "WorkdayAdapter[%s]: request failed at offset=%d (%s)",
+                    self.company, offset, type(exc).__name__,
                 )
                 self.record_fetch_error(exc)
                 return
@@ -171,8 +176,8 @@ class WorkdayAdapter(BaseAdapter):
                     total = page_total
             except Exception as exc:
                 logger.error(
-                    "WorkdayAdapter[%s]: JSON parse error at offset=%d: %s",
-                    self.company, offset, exc,
+                    "WorkdayAdapter[%s]: JSON parse error at offset=%d (%s)",
+                    self.company, offset, type(exc).__name__,
                 )
                 self.record_fetch_error(exc)
                 return

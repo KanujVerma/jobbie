@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import sys
 import tempfile
+from asyncio import CancelledError
 from itertools import islice
 from pathlib import Path
 
@@ -34,6 +36,26 @@ class MigrationConflict(RuntimeError):
     """The destination or source differs from a previous import."""
 
 
+class MigrationOutcomeUnknown(RuntimeError):
+    """Close the connection and reconcile the frozen source on a new one."""
+
+
+def _is_control_signal(error):
+    return isinstance(error, (KeyboardInterrupt, SystemExit, GeneratorExit, CancelledError))
+
+
+def _close_unknown(db):
+    """Best effort only; a failed close does not resolve the server outcome."""
+    original = sys.exc_info()[1]
+    try:
+        close = getattr(db, 'close', None)
+        if callable(close):
+            close()
+    except BaseException as error:
+        if _is_control_signal(error) and not _is_control_signal(original):
+            raise
+
+
 def _wire(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
 
@@ -51,9 +73,7 @@ def _unique_pairs(pairs):
     return result
 
 
-def _read_source(path):
-    raw = Path(path).read_bytes()
-    data = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+def _validate_source_shape(data):
     if (not isinstance(data, dict) or type(data.get('version')) is not int
             or data['version'] != 2 or not isinstance(data.get('companies'), dict)):
         raise ValueError('expected a version 2 legacy ledger with companies')
@@ -72,6 +92,12 @@ def _read_source(path):
             if 'urls' in row and (not isinstance(row['urls'], list) or
                                   any(not isinstance(url, str) for url in row['urls'])):
                 raise ValueError('invalid freshness source URLs')
+
+
+def _read_source(path):
+    raw = Path(path).read_bytes()
+    data = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+    _validate_source_shape(data)
     # Validate the exact snapshot with the existing delivery-ledger validator,
     # never allowing its migration code to write the original file.
     with tempfile.TemporaryDirectory(prefix='jobbie-import-') as directory:
@@ -135,16 +161,24 @@ def migrate(db, source_path):
     raw, data = _read_source(source_path)
     source_hash = hashlib.sha256(raw).hexdigest()
     content_hash = hashlib.sha256(_wire(data).encode()).hexdigest()
-    if _tables_exist(db):
-        existing = read_migrated(db)
-        if existing is not None:
-            row = db.execute('SELECT source_hash, content_hash FROM jobbie_legacy_import WHERE id=1').fetchone()
-            if (row[0] == source_hash and row[1] == content_hash
-                    and _wire(existing) == _wire(data)):
-                if source_path.read_bytes() != raw:
-                    raise MigrationConflict('source changed during reconciliation')
-                return 'already_imported'
-            raise MigrationConflict('source or destination differs from previous import')
+    try:
+        if _tables_exist(db):
+            existing = read_migrated(db)
+            if existing is not None:
+                row = db.execute('SELECT source_hash, content_hash FROM jobbie_legacy_import WHERE id=1').fetchone()
+                if (row[0] == source_hash and row[1] == content_hash
+                        and _wire(existing) == _wire(data)):
+                    if source_path.read_bytes() != raw:
+                        raise MigrationConflict('source changed during reconciliation')
+                    return 'already_imported'
+                raise MigrationConflict('source or destination differs from previous import')
+    except BaseException as error:
+        if isinstance(error, Exception):
+            raise
+        _close_unknown(db)
+        if _is_control_signal(error):
+            raise
+        raise MigrationOutcomeUnknown('preflight driver failure; reopen and inspect') from None
     try:
         db.execute('BEGIN')
         db.execute('CREATE TABLE IF NOT EXISTS jobbie_legacy_import (id INTEGER PRIMARY KEY, source_hash TEXT NOT NULL, content_hash TEXT NOT NULL)')
@@ -161,11 +195,27 @@ def migrate(db, source_path):
         db.execute('INSERT INTO jobbie_legacy_import(id, source_hash, content_hash) VALUES (1, ?, ?)', (source_hash, content_hash))
         if _wire(read_migrated(db)) != _wire(data):
             raise MigrationConflict('import reconciliation failed')
-        db.commit()
-    except Exception:
+    except BaseException as error:
+        if not isinstance(error, Exception):
+            _close_unknown(db)
+            if _is_control_signal(error):
+                raise
+            raise MigrationOutcomeUnknown('driver outcome unknown; reopen and reconcile') from None
         try:
             db.rollback()
-        except Exception:
-            pass
+        except BaseException as rollback_error:
+            _close_unknown(db)
+            if _is_control_signal(rollback_error):
+                raise
+            raise MigrationOutcomeUnknown('rollback outcome unknown; reopen and reconcile') from None
         raise
+    try:
+        db.commit()
+    except BaseException as error:
+        # A missing commit response cannot establish whether the server applied
+        # it. Never issue rollback on this connection or retry blindly.
+        _close_unknown(db)
+        if _is_control_signal(error):
+            raise
+        raise MigrationOutcomeUnknown('commit outcome unknown; reopen and reconcile') from None
     return 'imported'

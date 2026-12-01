@@ -42,6 +42,6 @@ Actual alerts require the existing `DISCORD_WEBHOOK_URL` secret configured in Gi
 
 ## Current development
 
-[SPEC.md](SPEC.md) defines the current product and architecture. Earlier phase plans in `docs/` are historical and do not override it. The target Modal, Turso and model-screening system is not yet deployed. Safe migration of existing delivery history, live screening quality, billing controls and the hosted end-to-end path need verification before activation. The existing GitHub schedule remains in place until a replacement is verified.
+[SPEC.md](SPEC.md) defines the current product and architecture. Earlier phase plans in `docs/` are historical and do not override it. The candidate includes a guarded Turso ledger, model screening and a Modal entry point; they are not yet deployed. Safe migration of existing delivery history, live screening quality, billing controls and the hosted end-to-end path need verification before activation. The existing GitHub schedule remains in place until a replacement is verified.
 
 Keep credentials, personal profile data and webhook URLs outside this public repository. Do not reset delivery history or send unapproved applications or outreach.

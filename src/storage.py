@@ -430,47 +430,7 @@ def _migrate_v1_to_v2(state: dict) -> dict:
     return state
 
 
-def load_state(path: str, raise_on_corrupt: bool = False, *, persist_migration: bool = True) -> dict:
-    """Load JSON state.
-
-    If file is missing: returns empty v2 state.
-    If file is corrupt:
-        If raise_on_corrupt is True: raises StateCorruptionError.
-        If raise_on_corrupt is False: logs error and returns empty v2 state.
-    Automatically migrates v1 to v2, and initializes policy versioning structures.
-    """
-    if not os.path.exists(path):
-        state = _empty_state()
-        migrate_state(state)
-        return state
-
-    try:
-        with open(path, "r") as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError) as e:
-        logger.error("Failed to load state from %s: %s.", path, e)
-        if raise_on_corrupt:
-            raise StateCorruptionError(f"Corrupt state file {path}: {e}") from e
-        return _empty_state()
-
-    if not isinstance(data, dict):
-        msg = f"State file {path} did not contain a JSON object"
-        logger.error(msg)
-        if raise_on_corrupt:
-            raise StateCorruptionError(msg)
-        return _empty_state()
-
-    data.setdefault("version", 1)
-    data.setdefault("first_run_completed_at", None)
-    data.setdefault("companies", {})
-
-    if not isinstance(data.get("companies"), dict):
-        msg = f"State file {path} has invalid 'companies' field (expected dict)"
-        logger.error(msg)
-        if raise_on_corrupt:
-            raise StateCorruptionError(msg)
-        return _empty_state()
-
+def _state_is_malformed(data: dict) -> bool:
     # Validate containers before migration or delivery code can use them. Never
     # reinterpret a malformed existing ledger as a fresh first run.
     malformed = data["version"] not in (1, 2)
@@ -531,7 +491,51 @@ def load_state(path: str, raise_on_corrupt: bool = False, *, persist_migration: 
                     malformed |= datetime.fromisoformat(value).tzinfo is None
                 except (TypeError, ValueError):
                     malformed = True
-    if malformed:
+    return bool(malformed)
+
+
+def load_state(path: str, raise_on_corrupt: bool = False, *, persist_migration: bool = True) -> dict:
+    """Load JSON state.
+
+    If file is missing: returns empty v2 state.
+    If file is corrupt:
+        If raise_on_corrupt is True: raises StateCorruptionError.
+        If raise_on_corrupt is False: logs error and returns empty v2 state.
+    Automatically migrates v1 to v2, and initializes policy versioning structures.
+    """
+    if not os.path.exists(path):
+        state = _empty_state()
+        migrate_state(state)
+        return state
+
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError) as e:
+        logger.error("Failed to load state from %s: %s.", path, e)
+        if raise_on_corrupt:
+            raise StateCorruptionError(f"Corrupt state file {path}: {e}") from e
+        return _empty_state()
+
+    if not isinstance(data, dict):
+        msg = f"State file {path} did not contain a JSON object"
+        logger.error(msg)
+        if raise_on_corrupt:
+            raise StateCorruptionError(msg)
+        return _empty_state()
+
+    data.setdefault("version", 1)
+    data.setdefault("first_run_completed_at", None)
+    data.setdefault("companies", {})
+
+    if not isinstance(data.get("companies"), dict):
+        msg = f"State file {path} has invalid 'companies' field (expected dict)"
+        logger.error(msg)
+        if raise_on_corrupt:
+            raise StateCorruptionError(msg)
+        return _empty_state()
+
+    if _state_is_malformed(data):
         if raise_on_corrupt:
             raise StateCorruptionError("Invalid state schema or timestamps; preserve the original for recovery")
         logger.error("Invalid state schema or timestamps")

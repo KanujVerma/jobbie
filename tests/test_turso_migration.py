@@ -204,3 +204,115 @@ def test_rejects_malformed_nested_freshness_without_writes(tmp_path, freshness):
         migrate(db, source)
     assert read_migrated(db) is None
     assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize('commit_before_error', [False, True])
+def test_ambiguous_migration_commit_requires_new_connection_and_reconciliation(tmp_path, commit_before_error):
+    from src.turso_migration import MigrationOutcomeUnknown
+    source = tmp_path / 'ledger.json'; source.write_text(json.dumps(ledger()))
+    before = source.read_bytes(); path = tmp_path / 'target.db'; raw = sqlite3.connect(path)
+    class LostReply:
+        rollback_calls = 0
+        close_calls = 0
+        def execute(self, *args): return raw.execute(*args)
+        def rollback(self): self.rollback_calls += 1; return raw.rollback()
+        def close(self): self.close_calls += 1; return raw.close()
+        def commit(self):
+            if commit_before_error: raw.commit()
+            raise OSError('synthetic lost commit response')
+    wrapper = LostReply()
+    with pytest.raises(MigrationOutcomeUnknown):
+        migrate(wrapper, source)
+    assert wrapper.rollback_calls == 0 and wrapper.close_calls == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        raw.execute('SELECT 1')
+    reopened = sqlite3.connect(path)
+    assert migrate(reopened, source) == ('already_imported' if commit_before_error else 'imported')
+    assert read_migrated(reopened) == ledger() and source.read_bytes() == before
+    reopened.close()
+
+
+def test_failed_migration_rollback_is_unknown_not_original_failure(tmp_path):
+    from src.turso_migration import MigrationOutcomeUnknown
+    source = tmp_path / 'ledger.json'; source.write_text(json.dumps(ledger()))
+    raw = sqlite3.connect(':memory:')
+    class FailedRollback:
+        def execute(self, sql, *args):
+            if sql.startswith('INSERT INTO jobbie_legacy_records'):
+                raise RuntimeError('synthetic write failed')
+            return raw.execute(sql, *args)
+        def rollback(self): raise OSError('synthetic rollback lost')
+        def commit(self): return raw.commit()
+    with pytest.raises(MigrationOutcomeUnknown):
+        migrate(FailedRollback(), source)
+    raw.close()
+
+
+def test_migration_close_failure_stays_unknown_and_hides_driver_details(tmp_path):
+    from src.turso_migration import MigrationOutcomeUnknown
+    source = tmp_path / 'ledger.json'; source.write_text(json.dumps(ledger()))
+    raw = sqlite3.connect(':memory:')
+    class LostReplyAndClose:
+        def execute(self, *args): return raw.execute(*args)
+        def rollback(self): return raw.rollback()
+        def commit(self): raise OSError('synthetic-secret')
+        def close(self): raise OSError('synthetic-secret')
+    with pytest.raises(MigrationOutcomeUnknown) as captured:
+        migrate(LostReplyAndClose(), source)
+    assert 'synthetic-secret' not in str(captured.value)
+    assert captured.value.__cause__ is None
+    raw.close()
+
+
+def test_migration_native_panic_at_commit_is_unknown_and_sanitized(tmp_path):
+    from src.turso_migration import MigrationOutcomeUnknown
+    panic = type('PanicException', (BaseException,), {'__module__': 'pyo3_runtime'})
+    source = tmp_path / 'ledger.json'; source.write_text(json.dumps(ledger()))
+    path = tmp_path / 'target.db'; raw = sqlite3.connect(path)
+    class PanicCommit:
+        closed = False
+        def execute(self, *args): return raw.execute(*args)
+        def rollback(self): raise AssertionError('must not rollback an uncertain commit')
+        def close(self): self.closed = True; raw.close()
+        def commit(self): raw.commit(); raise panic('synthetic-secret')
+    conn = PanicCommit()
+    with pytest.raises(MigrationOutcomeUnknown) as captured: migrate(conn, source)
+    assert conn.closed and 'synthetic-secret' not in str(captured.value)
+    reopened = sqlite3.connect(path)
+    assert migrate(reopened, source) == 'already_imported'
+    reopened.close()
+
+
+def test_migration_driver_panic_during_transaction_closes_and_is_unknown(tmp_path):
+    from src.turso_migration import MigrationOutcomeUnknown
+    panic = type('PanicException', (BaseException,), {'__module__': 'pyo3_runtime'})
+    source = tmp_path / 'ledger.json'; source.write_text(json.dumps(ledger()))
+    raw = sqlite3.connect(':memory:')
+    class PanicWrite:
+        closed = False
+        def execute(self, sql, *args):
+            if sql.startswith('INSERT INTO jobbie_legacy_records'): raise panic('synthetic-secret')
+            return raw.execute(sql, *args)
+        def rollback(self): raise AssertionError('do not reuse the panicked connection')
+        def close(self): self.closed = True; raw.close()
+        def commit(self): return raw.commit()
+    wrapper = PanicWrite()
+    with pytest.raises(MigrationOutcomeUnknown) as captured: migrate(wrapper, source)
+    assert wrapper.closed and 'synthetic-secret' not in str(captured.value)
+
+
+def test_migration_preflight_native_panic_is_sanitized_and_connection_retired(tmp_path):
+    from src.turso_migration import MigrationOutcomeUnknown
+    panic = type('PanicException', (BaseException,), {'__module__': 'pyo3_runtime'})
+    source = tmp_path / 'ledger.json'; source.write_text(json.dumps(ledger()))
+    class PanicPreflight:
+        closed = False
+        begin_calls = 0
+        def execute(self, sql, *args):
+            if sql == 'BEGIN': self.begin_calls += 1
+            raise panic('synthetic-secret')
+        def close(self): self.closed = True
+    conn = PanicPreflight()
+    with pytest.raises(MigrationOutcomeUnknown) as captured: migrate(conn, source)
+    assert conn.closed and conn.begin_calls == 0
+    assert 'synthetic-secret' not in str(captured.value)

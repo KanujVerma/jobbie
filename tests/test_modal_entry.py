@@ -1,0 +1,207 @@
+from types import SimpleNamespace
+from pathlib import Path
+import subprocess
+import shutil
+import sys
+
+import pytest
+
+pytest.importorskip('modal')
+
+
+def test_scheduled_entry_refuses_unverified_cutover_before_scanner(monkeypatch):
+    import main
+    import modal_app
+    calls = []
+    monkeypatch.setattr(main, 'do_run', lambda args: calls.append(args) or 0)
+    monkeypatch.delenv('JOBBIE_CUTOVER_READY', raising=False)
+    monkeypatch.setenv('JOBBIE_LEGACY_WRITERS_STOPPED', 'true')
+    monkeypatch.setenv('TURSO_DATABASE_URL', 'libsql://example.turso.io')
+    with pytest.raises(RuntimeError, match='cutover'): modal_app.run_jobbie.local()
+    assert calls == []
+
+
+@pytest.mark.parametrize('missing', ['JOBBIE_LEGACY_WRITERS_STOPPED', 'TURSO_DATABASE_URL'])
+def test_scheduled_entry_requires_stopped_writers_and_explicit_database(monkeypatch, missing):
+    import main
+    import modal_app
+    calls = []
+    monkeypatch.setattr(main, 'do_run', lambda args: calls.append(args) or 0)
+    monkeypatch.setenv('JOBBIE_CUTOVER_READY', 'true')
+    monkeypatch.setenv('JOBBIE_LEGACY_WRITERS_STOPPED', 'true')
+    monkeypatch.setenv('TURSO_DATABASE_URL', 'libsql://example.turso.io')
+    monkeypatch.delenv(missing)
+    with pytest.raises(RuntimeError): modal_app.run_jobbie.local()
+    assert calls == []
+
+
+def test_scheduled_entry_invokes_real_scanner_with_explicit_turso(monkeypatch):
+    import main
+    import modal_app
+    calls = []
+    monkeypatch.setattr(main, 'do_run', lambda args: calls.append(args) or 0)
+    monkeypatch.setenv('JOBBIE_CUTOVER_READY', 'true')
+    monkeypatch.setenv('JOBBIE_LEGACY_WRITERS_STOPPED', 'true')
+    monkeypatch.setenv('TURSO_DATABASE_URL', 'libsql://example.turso.io')
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.test/synthetic')
+    assert modal_app.run_jobbie.local() is None
+    assert len(calls) == 1 and isinstance(calls[0], SimpleNamespace)
+    assert calls[0].command == 'run' and calls[0].dry_run is False
+    assert calls[0].database_turso_url == 'libsql://example.turso.io'
+    assert calls[0].database_writers_stopped is True
+
+
+def test_scheduled_entry_propagates_scanner_failure(monkeypatch):
+    import main
+    import modal_app
+    monkeypatch.setattr(main, 'do_run', lambda _: 1)
+    monkeypatch.setenv('JOBBIE_CUTOVER_READY', 'true')
+    monkeypatch.setenv('JOBBIE_LEGACY_WRITERS_STOPPED', 'true')
+    monkeypatch.setenv('TURSO_DATABASE_URL', 'libsql://example.turso.io')
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.test/synthetic')
+    with pytest.raises(RuntimeError, match='scan failed'): modal_app.run_jobbie.local()
+
+
+@pytest.mark.parametrize('webhook', [None, '', '   '])
+def test_scheduled_entry_rejects_missing_webhook_before_scanner(monkeypatch, webhook):
+    import main
+    import modal_app
+    calls = []
+    monkeypatch.setattr(main, 'do_run', lambda args: calls.append(args) or 0)
+    monkeypatch.setenv('JOBBIE_CUTOVER_READY', 'true')
+    monkeypatch.setenv('JOBBIE_LEGACY_WRITERS_STOPPED', 'true')
+    monkeypatch.setenv('TURSO_DATABASE_URL', 'libsql://example.turso.io')
+    if webhook is None:
+        monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
+    else:
+        monkeypatch.setenv('DISCORD_WEBHOOK_URL', webhook)
+    with pytest.raises(RuntimeError, match='webhook'): modal_app.run_jobbie.local()
+    assert calls == []
+
+
+def test_modal_source_filter_excludes_untracked_and_external_files(tmp_path):
+    import modal_app
+    root = tmp_path / 'src'; root.mkdir()
+    (root / 'tracked.py').write_text('pass')
+    (root / 'private.py').write_text('synthetic')
+    outside = tmp_path / 'outside'; outside.write_text('synthetic')
+    (root / 'linked.py').symlink_to(outside)
+    allowed = frozenset({'tracked.py', 'linked.py'})
+    assert modal_app._ignore_source(root, allowed, Path('tracked.py')) is False
+    assert modal_app._ignore_source(root, allowed, Path('private.py')) is True
+    assert modal_app._ignore_source(root, allowed, Path('linked.py')) is True
+
+
+def test_modal_sdk_excludes_files_when_source_root_is_a_symlink(tmp_path):
+    from pathlib import PurePosixPath
+    from modal.mount import _MountDir
+    import modal_app
+    external = tmp_path / 'outside'; external.mkdir()
+    (external / 'allowed.py').write_text('synthetic')
+    root = tmp_path / 'src'; root.symlink_to(external, target_is_directory=True)
+    allowed = frozenset({'allowed.py'})
+    mount = _MountDir(local_dir=root, remote_path=PurePosixPath('/root/src'),
+                      ignore=lambda path: modal_app._ignore_source(root, allowed, path), recursive=True)
+    assert list(mount.get_files_to_upload()) == []
+
+
+def test_modal_source_filter_rejects_symlinked_root_ancestor(tmp_path):
+    import modal_app
+    real = tmp_path / 'actual'; real.mkdir()
+    (real / 'src').mkdir(); (real / 'src' / 'allowed.py').write_text('synthetic')
+    alias = tmp_path / 'alias'; alias.symlink_to(real, target_is_directory=True)
+    assert modal_app._ignore_source(alias / 'src', frozenset({'allowed.py'}), Path('allowed.py'))
+
+
+def test_modal_explicit_file_rejects_external_parent_symlink(tmp_path):
+    import modal_app
+    root = tmp_path / 'project'; root.mkdir()
+    external = tmp_path / 'outside'; external.mkdir()
+    (external / 'requirements-turso.txt').write_text('synthetic')
+    (root / 'deps').symlink_to(external, target_is_directory=True)
+    assert not modal_app._safe_project_file(root, Path('deps/requirements-turso.txt'))
+
+
+def test_modal_source_manifest_matches_tracked_python_files():
+    import modal_app
+    result = subprocess.run(['git', 'ls-files', '-z', '--', 'src'], cwd=modal_app.ROOT,
+                            stdout=subprocess.PIPE, check=True)
+    tracked = {str(Path(name).relative_to('src')) for name in result.stdout.decode().split('\0')
+               if name.endswith('.py')}
+    assert modal_app.SOURCE_FILES == frozenset(tracked)
+
+
+def test_modal_sdk_entrypoint_and_declared_files_support_relocated_import(tmp_path, monkeypatch):
+    import importlib
+    import modal
+    import modal_app
+    calls = []
+    add_local_file = modal.Image.add_local_file
+
+    def capture(image, local, remote, **kwargs):
+        calls.append((Path(local), remote))
+        return add_local_file(image, local, remote, **kwargs)
+
+    monkeypatch.setattr(modal.Image, 'add_local_file', capture)
+    importlib.reload(modal_app)
+    required = {'requirements.txt', 'requirements-turso.txt', 'main.py', 'companies.yaml',
+                'public-feeds.yaml', 'modal-source-manifest.txt'}
+    mounted = {str(Path(remote).relative_to('/root')): local for local, remote in calls}
+    assert required <= set(mounted)
+    mounts = modal_app.run_jobbie._get_source_info().get_entrypoint_mount()
+    entry = next(iter(mounts.values()))._entries[0]
+    assert str(entry.remote_path) == '/root/modal_app.py'
+    shutil.copy2(modal_app.ROOT / 'modal_app.py', tmp_path / 'modal_app.py')
+    for relative, local in mounted.items():
+        destination = tmp_path / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(local, destination)
+    for relative in modal_app.SOURCE_FILES:
+        destination = tmp_path / 'src' / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(modal_app.ROOT / 'src' / relative, destination)
+    result = subprocess.run([sys.executable, '-c', 'import modal_app; assert modal_app.app.name == "jobbie"'],
+                            cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+    assert result.returncode == 0, result.stderr.decode()
+
+
+def test_scheduled_entry_runs_real_scanner_with_mocked_providers(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from unittest.mock import MagicMock
+    from cryptography.fernet import Fernet
+    libsql = pytest.importorskip('libsql')
+    from src.atomic_state_prototype import AtomicState
+    from tests.test_delivery_uncertainty import setup_run
+    from tests.test_screening_providers import Response, jev_payload
+    import src.screening_providers as providers
+    import modal_app
+    main, source, item, sender, _ = setup_run(tmp_path, monkeypatch)
+    object.__setattr__(item, 'raw_text', 'Full-time software engineer, 0-1 years')
+    path = tmp_path / 'runtime.db'
+    db = sqlite3.connect(path, isolation_level=None)
+    AtomicState.initialize_from_legacy(db, source); db.close()
+    native_connect = libsql.connect
+    monkeypatch.setattr(libsql, 'connect', lambda **_: native_connect(str(path), isolation_level=None))
+    monkeypatch.setenv('JOBBIE_CUTOVER_READY', 'true')
+    monkeypatch.setenv('JOBBIE_LEGACY_WRITERS_STOPPED', 'true')
+    monkeypatch.setenv('TURSO_DATABASE_URL', 'libsql://example.turso.io')
+    monkeypatch.setenv('TURSO_AUTH_TOKEN', 'synthetic-secret')
+    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_JSON', json.dumps({'skills': ['synthetic']}))
+    monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_FILE', raising=False)
+    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
+    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
+    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
+    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    session = MagicMock(); session.post.return_value = Response(200, jev_payload())
+    monkeypatch.setattr(providers.requests, 'Session', lambda: session)
+    sender.send_job_alert.return_value = True
+    assert modal_app.run_jobbie.local() is None
+    assert modal_app.run_jobbie.local() is None
+    assert session.post.call_count == 1 and sender.send_job_alert.call_count == 1
+    db = sqlite3.connect(path, isolation_level=None)
+    state, _ = AtomicState(db).load()
+    assert state['companies']['Acme']['seen_jobs']['a']['alerted'] is True
+    db.close()

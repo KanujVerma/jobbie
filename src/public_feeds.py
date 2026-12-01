@@ -14,6 +14,7 @@ import requests
 import yaml
 
 from src.adapters.public_board import public_https_url
+from src.database_state import StateOutcomeUnknown
 from src.http import HTTPClient
 from src.job_identity import canonical_job_url
 
@@ -201,6 +202,8 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
                       observed_at=now.isoformat(),feed_updated_at=updated.isoformat() if updated else None)
         state[sid].update(last_success_at=now.isoformat(),blob_sha256=digest)
         return leads,report
+    except StateOutcomeUnknown:
+        raise
     except Exception as error:
         status=getattr(getattr(error,'response',None),'status_code',None)
         report.update(status='failed',error_type=type(error).__name__,http_status=status if isinstance(status,int) else None)
@@ -223,6 +226,8 @@ def collect_feeds(manifest_path, state, *, http=None, now=None, allow_network=Tr
     for source in sources:
         try:
             found,report=fetch_feed(source,state,http=http,now=now,allow_network=allow_network)
+        except StateOutcomeUnknown:
+            raise
         except Exception as error:
             found=[];report={'source_id':source.get('id'),'status':'failed','returned_count':None,
                              'error_type':type(error).__name__,'gates':[]}

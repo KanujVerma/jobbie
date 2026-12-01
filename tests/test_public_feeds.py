@@ -35,6 +35,22 @@ def http_for(payload, status=200):
     return http
 
 
+def test_unknown_persistence_stops_feed_collection_before_next_source(monkeypatch):
+    from src.database_state import StateOutcomeUnknown
+    from src.http import HTTPClient
+    from src.public_feeds import collect_feeds
+    import src.public_feeds as module
+    client = HTTPClient('test', max_retries=0)
+    client.session.request = MagicMock()
+    def fail(): raise StateOutcomeUnknown('synthetic-private-marker')
+    client.configure_rate_limit({}, fail)
+    monkeypatch.setattr(module, 'load_manifest', lambda _: [source(), source(id='second')])
+    state = {}
+    with pytest.raises(StateOutcomeUnknown): collect_feeds('synthetic', state, http=client, now=NOW)
+    assert 'fixture' in state and 'second' not in state
+    client.session.request.assert_not_called()
+
+
 def test_disabled_rights_and_approval_gates_make_no_requests():
     http=http_for({'jobs':[row()]})
     for cfg in [source(enabled=False),source(rights={'status':'unknown'}),

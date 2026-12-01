@@ -4,6 +4,7 @@ import time
 import random
 import logging
 import math
+import re
 from urllib.parse import urlsplit
 
 import requests
@@ -19,12 +20,18 @@ _MAX_RETRY_AFTER_SECONDS = 30.0
 
 class HTTPClient:
     def __init__(self, user_agent: str, timeout: int = 15, max_retries: int = 3):
+        # urllib3 DEBUG logs include request paths and query strings. Keep our
+        # sanitized source diagnostics even when the application is verbose.
+        pool_logger = logging.getLogger('urllib3.connectionpool')
+        pool_logger.setLevel(max(pool_logger.getEffectiveLevel(), logging.INFO))
         self.session = requests.Session()
         self.session.headers["User-Agent"] = user_agent
         self.timeout = timeout
         self.max_retries = max_retries
         self._rate_state = {}
         self._persist_rate_state = lambda: None
+        self._workday_responses = {}
+        self._workday_stopped = set()
 
     def configure_rate_limit(self, state: dict, persist) -> None:
         self._rate_state = state
@@ -106,6 +113,10 @@ class HTTPClient:
         host = urlsplit(url).hostname
         if not host:
             raise requests.RequestException("Provider URL has no host")
+        host = host.lower()
+        workday = bool(re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.myworkdayjobs\.com", host))
+        if workday and host in self._workday_stopped:
+            raise requests.RequestException("Workday host stopped after a rate limit")
         self._check_provider_cooldown(host.lower())
         kwargs.setdefault("timeout", self.timeout)
         # Automatic redirects bypass the destination host's persisted blocker.
@@ -118,6 +129,11 @@ class HTTPClient:
             try:
                 self._begin_provider_request(host.lower())
                 resp = self.session.request(method, url, **kwargs)
+                if workday:
+                    self._workday_responses[host] = self._workday_responses.get(host, 0) + 1
+                    if resp.status_code != 429:
+                        logger.info('Workday response host=%s method=%s request=%d status=%d',
+                                    host, method, self._workday_responses[host], resp.status_code)
                 if 300 <= resp.status_code < 400:
                     self._finish_provider_request(host.lower())
                     raise requests.HTTPError("Provider redirect requires explicit configuration", response=resp)
@@ -125,18 +141,32 @@ class HTTPClient:
                     last_resp = resp
                     delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
                     if resp.status_code == 429:
+                        if workday:
+                            self._workday_stopped.add(host)
                         delay = self._retry_after_delay(resp)
                         self._record_provider_cooldown(host.lower(), delay)
+                        if workday:
+                            if delay is None:
+                                retry = 'missing' if resp.headers.get('Retry-After') is None else 'invalid'
+                            else:
+                                retry = f'seconds={delay}'
+                            logger.warning('Workday response host=%s method=%s request=%d status=429 retry_after=%s',
+                                           host, method, self._workday_responses[host], retry)
+                            resp.raise_for_status()
                         if delay is None or delay > _MAX_RETRY_AFTER_SECONDS:
                             logger.warning("Provider returned 429 without a usable bounded retry deadline")
                             resp.raise_for_status()
                     else:
                         self._finish_provider_request(host.lower())
                     if attempt < self.max_retries:
-                        logger.warning(
-                            f"{method} {url} → {resp.status_code}; "
-                            f"retrying in {delay}s (attempt {attempt + 1}/{self.max_retries})"
-                        )
+                        if workday:
+                            logger.warning('Workday host=%s method=%s status=%d retrying in %ss (attempt %d/%d)',
+                                           host, method, resp.status_code, delay, attempt + 1, self.max_retries)
+                        else:
+                            logger.warning(
+                                f"{method} {url} → {resp.status_code}; "
+                                f"retrying in {delay}s (attempt {attempt + 1}/{self.max_retries})"
+                            )
                         time.sleep(delay)
                         continue
                     # Final attempt still 5xx / 429

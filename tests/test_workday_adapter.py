@@ -49,6 +49,63 @@ def _page(postings: list[dict], total: int) -> dict:
     return {"total": total, "jobPostings": postings}
 
 
+@pytest.mark.parametrize('status', [429, 503])
+def test_real_workday_http_errors_do_not_log_urls(status, caplog, monkeypatch):
+    import requests
+    from unittest.mock import Mock
+    import src.http as http_module
+    monkeypatch.setattr(http_module.time, 'sleep', lambda _: None)
+    response = requests.Response()
+    response.status_code = status
+    response.url = _BASE_URL + '/private-path?token=synthetic-secret'
+    if status == 429:
+        response.headers['Retry-After'] = '2'
+    client = HTTPClient('test', max_retries=1)
+    client.session.request = Mock(return_value=response)
+    adapter = WorkdayAdapter('Micron', {'base_url': _BASE_URL, 'tenant': 'micron',
+                                        'site': 'External'}, client)
+    with caplog.at_level('DEBUG'):
+        assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors == [f'HTTP {status}']
+    assert 'private-path' not in caplog.text
+    assert 'synthetic-secret' not in caplog.text
+    assert '/wday/cxs/' not in caplog.text
+    if status == 429:
+        assert client.session.request.call_count == 1
+
+
+def test_workday_detail_failure_does_not_log_path_or_exception(caplog):
+    import requests
+    from unittest.mock import Mock
+    from src.adapters.workday import _fetch_workday_detail
+    http = Mock()
+    http.get.side_effect = requests.RequestException('synthetic-secret')
+    with caplog.at_level('DEBUG'):
+        assert _fetch_workday_detail(http, _BASE_URL, 'micron', 'External', '/private-path') is None
+    assert 'private-path' not in caplog.text
+    assert 'synthetic-secret' not in caplog.text
+
+
+@pytest.mark.parametrize('failure_at', [1, 3])
+def test_unknown_persistence_stops_workday_without_logging_details(failure_at, caplog):
+    from unittest.mock import MagicMock
+    from src.database_state import StateOutcomeUnknown
+    adapter = _make_adapter(); calls = []
+    response = MagicMock(status_code=200)
+    response.json.return_value = _page([_make_posting(1), _make_posting(2)], 2)
+    adapter.http.session.request = MagicMock(return_value=response)
+    def persist():
+        calls.append('persist')
+        if len(calls) == failure_at:
+            raise StateOutcomeUnknown('synthetic-private-marker')
+    adapter.http.configure_rate_limit({}, persist)
+    with caplog.at_level('DEBUG'):
+        with pytest.raises(StateOutcomeUnknown): list(adapter.fetch())
+    assert adapter.http.session.request.call_count == (0 if failure_at == 1 else 1)
+    assert len(calls) == failure_at
+    assert 'synthetic-private-marker' not in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Test: yields at least one Job from live fixture
 # ---------------------------------------------------------------------------
@@ -459,7 +516,7 @@ def test_adapter_posted_days_ago_sets_posted_at():
     assert jobs[0].posted_at == expected
 
 
-def test_workday_429_retry_is_bounded_and_never_proves_absence(monkeypatch):
+def test_workday_429_stops_without_retry_and_never_proves_absence(monkeypatch):
     import requests
     from unittest.mock import Mock
     import src.http as http_module
@@ -477,14 +534,14 @@ def test_workday_429_retry_is_bounded_and_never_proves_absence(monkeypatch):
                                                response(200, _page([_make_posting(1)], 1))])
     adapter = WorkdayAdapter('Micron', {'base_url': _BASE_URL, 'tenant': 'micron',
                                         'site': 'External', 'fetch_details': False}, client)
-    assert len(list(adapter.fetch())) == 1
-    assert sleeps == [2.0]
-    assert not adapter.fetch_errors
+    assert list(adapter.fetch()) == []
+    assert sleeps == []
+    assert adapter.fetch_errors == ['HTTP 429']
     assert adapter.complete_scan_evidence is False
-    assert client.session.request.call_count == 2
+    assert client.session.request.call_count == 1
 
 
-def test_persistent_workday_429_fails_after_bounded_retries(monkeypatch):
+def test_workday_429_with_zero_delay_still_stops_current_scan(monkeypatch):
     import requests
     from unittest.mock import Mock
     import src.http as http_module
@@ -500,4 +557,4 @@ def test_persistent_workday_429_fails_after_bounded_retries(monkeypatch):
     assert list(adapter.fetch()) == []
     assert adapter.fetch_errors == ['HTTP 429']
     assert adapter.complete_scan_evidence is False
-    assert client.session.request.call_count == 2
+    assert client.session.request.call_count == 1

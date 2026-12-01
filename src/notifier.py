@@ -237,6 +237,24 @@ def build_job_embed(job: Job, freshness=None) -> dict:
     embed = {"title": title, "description": description, "fields": fields,
              "footer": {"text": footer or "Source unknown"},
              "color": 0xFEE75C if network else 0x5865F2}
+    role = {"priority": "Priority role", "other_software": "Software role"}.get(job.screening_role)
+    fit = {"strong": "Strong fit", "weak": "Weak fit", "unknown": None}.get(job.screening_fit)
+    if role:
+        parts = [badge, location, role]
+        if fit:
+            parts.append(fit)
+        embed["description"] = "\n".join(parts)
+        compact_fields = [{"name": date_name, "value": date_value, "inline": True}]
+        compensation = _base_compensation(job)
+        if compensation != "Not disclosed":
+            compact_fields.append({"name": "Base compensation", "value": _safe_text(compensation, 500), "inline": False})
+        if not trusted_board:
+            compact_fields.append({"name": "Employer posting", "value": link, "inline": False})
+        embed["fields"] = compact_fields
+        embed["footer"] = {"text": _safe_text(job.id, 100)}
+        if url and url.startswith("https://"):
+            embed["url"] = url
+        return embed
     if url and link.startswith("Open job title"):
         embed["url"] = url
     return embed

@@ -34,6 +34,91 @@ def make_client(responses: list) -> tuple[HTTPClient, MagicMock]:
     return client, session
 
 
+@pytest.mark.parametrize(('headers', 'classification'), [
+    ({}, 'missing'),
+    ({'Retry-After': 'secret-invalid-value'}, 'invalid'),
+    ({'Retry-After': '2'}, 'seconds=2.0'),
+])
+def test_workday_observation_stops_after_first_429_without_leaking_content(headers, classification, caplog):
+    client, session = make_client([make_resp(200), make_resp(429, headers), make_resp(200)])
+    state = {}
+    client.configure_rate_limit(state, lambda: None)
+    url = 'https://sample.wd1.myworkdayjobs.com/wday/cxs/private-path?token=synthetic-secret'
+    with caplog.at_level('INFO'), patch('src.http.time.sleep') as sleep:
+        client.post(url)
+        with pytest.raises(requests.HTTPError):
+            client.post(url)
+    assert session.request.call_count == 2
+    sleep.assert_not_called()
+    assert 'request=1 status=200' in caplog.text
+    assert 'request=2' in caplog.text and 'status=429' in caplog.text
+    assert classification in caplog.text
+    assert 'private-path' not in caplog.text
+    assert 'synthetic-secret' not in caplog.text
+    assert 'secret-invalid-value' not in caplog.text
+    assert state['provider_rate_limit_until']['sample.wd1.myworkdayjobs.com'] is not None
+
+
+def test_workday_zero_delay_does_not_reopen_host_during_same_run():
+    client, session = make_client([make_resp(429, {'Retry-After': '0'}), make_resp(200)])
+    with pytest.raises(requests.HTTPError):
+        client.post('https://sample.wd1.myworkdayjobs.com/jobs')
+    with pytest.raises(requests.RequestException):
+        client.get('https://sample.wd1.myworkdayjobs.com/another')
+    assert session.request.call_count == 1
+
+
+def test_workday_real_transport_verbose_logging_omits_url(caplog, monkeypatch):
+    import logging
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import urllib3.util.connection
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(429)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    pool_logger = logging.getLogger('urllib3.connectionpool')
+    monkeypatch.setattr(pool_logger, 'level', logging.DEBUG)
+    connect = urllib3.util.connection.create_connection
+    monkeypatch.setattr(urllib3.util.connection, 'create_connection',
+                        lambda addr, *a, **kw: connect(('127.0.0.1', server.server_port), *a, **kw))
+    try:
+        with caplog.at_level(logging.DEBUG):
+            client = HTTPClient('synthetic')
+            client.session.trust_env = False
+            try:
+                with pytest.raises(requests.HTTPError):
+                    client.get(f'http://sample.wd1.myworkdayjobs.com:{server.server_port}/private-path?token=synthetic-secret')
+            finally:
+                client.session.close()
+        assert 'status=429' in caplog.text
+        assert 'private-path' not in caplog.text
+        assert 'synthetic-secret' not in caplog.text
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+
+
+def test_http_client_keeps_a_stricter_transport_log_level(monkeypatch):
+    import logging
+    pool_logger = logging.getLogger('urllib3.connectionpool')
+    monkeypatch.setattr(pool_logger, 'level', logging.ERROR)
+    client = HTTPClient('synthetic')
+    try:
+        assert pool_logger.getEffectiveLevel() == logging.ERROR
+    finally:
+        client.session.close()
+
+
 class TestRateLimitRetry:
     def test_retries_429_then_returns_success(self):
         """A 429 is transient; the client must retry rather than give up on the company."""

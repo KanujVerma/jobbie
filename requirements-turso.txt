@@ -1,0 +1,4 @@
+# Pinned direct libSQL engine driver for the experimental Turso runtime.
+# Deployment remains gated on remote contract, migration and cost validation.
+libsql==0.1.11
+cryptography>=50.0.2,<51

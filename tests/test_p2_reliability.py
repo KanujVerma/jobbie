@@ -88,6 +88,66 @@ def test_health_snapshot_has_unknowns_and_omits_raw_errors():
     assert health_report({}, now)['snapshot_stale'] is True
 
 
+def test_health_summary_exposes_partial_source_coverage_independently_of_run_status():
+    from src.health import health_report, render_health_markdown
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    state = {'last_heartbeat': {'finished_at': now.isoformat(), 'adapters_attempted': 13,
+                                'adapters_succeeded': 8, 'adapters_failed': 5,
+                                'complete_source_scans': 3, 'per_adapter_breakdown': {}}}
+    report = health_report(state, now)
+    assert report['source_fetch_status'] == 'degraded'
+    assert (report['sources_attempted'], report['sources_succeeded'], report['sources_failed']) == (13, 8, 5)
+    markdown = render_health_markdown(report)
+    assert '8 of 13' in markdown and '5 failed' in markdown and 'complete scans: 3' in markdown
+
+
+def test_health_summary_does_not_infer_success_from_missing_or_inconsistent_counts():
+    from src.health import health_report
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    assert health_report({}, now)['source_fetch_status'] == 'unknown'
+    for heartbeat in ({'adapters_attempted': 2, 'adapters_succeeded': 1, 'adapters_failed': 0},
+                      {'adapters_attempted': 0, 'adapters_succeeded': 0, 'adapters_failed': 0},
+                      {'adapters_attempted': True, 'adapters_succeeded': 1, 'adapters_failed': 0}):
+        assert health_report({'last_heartbeat': heartbeat}, now)['source_fetch_status'] == 'unknown'
+
+
+def test_successful_fetch_counts_do_not_claim_every_scan_was_complete():
+    from src.health import health_report, render_health_markdown
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    heartbeat = {'adapters_attempted': 2, 'adapters_succeeded': 2, 'adapters_failed': 0,
+                 'complete_source_scans': 1}
+    report = health_report({'last_heartbeat': heartbeat}, now)
+    assert report['source_fetch_status'] == 'all_reported_successful'
+    assert report['complete_source_scans'] == 1
+    assert 'complete scans: 1' in render_health_markdown(report)
+
+
+@pytest.mark.parametrize('rows', [
+    {'a': {'status': 'ok'}, 'b': {'status': 'failed'}},
+    {'a': {'status': 'ok'}},
+    {'a': {'status': 'ok'}, 'b': {'status': 'unknown'}},
+])
+def test_health_summary_does_not_contradict_source_breakdown(rows):
+    from src.health import health_report, render_health_markdown
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    heartbeat = {'adapters_attempted': 2, 'adapters_succeeded': 2, 'adapters_failed': 0,
+                 'per_adapter_breakdown': rows}
+    report = health_report({'last_heartbeat': heartbeat}, now)
+    assert report['source_fetch_status'] == 'unknown'
+    assert report['sources_succeeded'] is None
+    assert 'unknown of unknown succeeded' in render_health_markdown(report)
+
+
+def test_health_summary_accepts_consistent_populated_source_breakdown():
+    from src.health import health_report
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    heartbeat = {'adapters_attempted': 2, 'adapters_succeeded': 1, 'adapters_failed': 1,
+                 'per_adapter_breakdown': {'a': {'status': 'zero'}, 'b': {'status': 'failed'}}}
+    report = health_report({'last_heartbeat': heartbeat}, now)
+    assert report['source_fetch_status'] == 'degraded'
+    assert (report['sources_succeeded'], report['sources_failed']) == (1, 1)
+
+
 def test_failed_send_logs_neither_secret_url_nor_response_body(caplog):
     from unittest.mock import patch
     from src.notifier import Notifier
