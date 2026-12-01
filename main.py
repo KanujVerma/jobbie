@@ -968,7 +968,7 @@ def cmd_feed_check(args) -> int:
 
 def cmd_feed_search(args, *, database=None) -> int:
     """Search retained unverified feed leads without contacting providers."""
-    from src.public_feeds import candidate_boards, load_manifest, propose_candidate, search_cached_leads
+    from src.public_feeds import all_cached_leads_for_candidate, candidate_boards, load_manifest, propose_candidate, search_cached_leads
     try:
         with ExitStack() as resources:
             config=load_config(args.config)
@@ -980,7 +980,11 @@ def cmd_feed_search(args, *, database=None) -> int:
             else:
                 state,_=database.load()
             manifest=config.defaults.get('public_feeds_manifest','public-feeds.yaml')
-            rows=search_cached_leads(state.get('feed_health',{}),args.text,load_manifest(manifest),limit=args.limit)
+            sources=load_manifest(manifest)
+            if getattr(args, 'proposal_evidence', None):
+                rows=all_cached_leads_for_candidate(state.get('feed_health',{}),sources)
+            else:
+                rows=search_cached_leads(state.get('feed_health',{}),args.text,sources,limit=args.limit)
         if getattr(args, 'proposal_evidence', None):
             if getattr(args, 'boards', False):
                 raise ValueError('boards and proposal-evidence cannot be combined')

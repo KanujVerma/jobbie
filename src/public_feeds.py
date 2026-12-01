@@ -135,6 +135,28 @@ def search_cached_leads(state, text, sources, *, now=None, limit=100):
     return found
 
 
+def all_cached_leads_for_candidate(state, sources, *, now=None):
+    """Read every eligible bounded cache for conflict checks, without search limits."""
+    if not isinstance(state, dict):
+        raise ValueError('invalid feed health')
+    now = now or datetime.now(timezone.utc)
+    found = []
+    for source in sources:
+        if not isinstance(source, dict) or source.get('enabled') is not True or (source.get('rights') or {}).get('status') != 'permitted':
+            continue
+        _config(source, now)
+        previous = state.get(source.get('id'), {})
+        if not isinstance(previous, dict):
+            raise ValueError('invalid cached source')
+        if 'cached_leads' not in previous:
+            continue
+        cached = _restore_cache(source, previous)
+        if cached is None:
+            raise ValueError('invalid or stale candidate cache')
+        found.extend(_cache_rows(cached))
+    return found
+
+
 def candidate_boards(leads):
     """Group ATS board candidates; feed claims do not prove employer ownership."""
     result = {}

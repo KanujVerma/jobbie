@@ -231,6 +231,38 @@ def test_feed_search_reads_retained_leads_without_network(tmp_path):
     assert result['config_proposal'] is None and 'BLOCKED_SOURCE_RIGHTS' in result['gates']
 
 
+@pytest.mark.parametrize('search_options', [['--text', 'Example Labs'], ['--limit', '1']])
+def test_candidate_proposal_checks_conflicts_outside_search_subset(tmp_path, search_options):
+    import subprocess, sys, yaml
+    from src.storage import _empty_state
+    state = {}
+    fetch_feed(source(), state, http=http_for({'jobs': [
+        row('1', url='https://jobs.ashbyhq.com/example/first'),
+        row('2', company='Other Employer', url='https://jobs.ashbyhq.com/example/second'),
+    ]}), now=NOW)
+    ledger = _empty_state(); ledger['feed_health'] = state
+    state_file = tmp_path/'state.json'; state_file.write_text(json.dumps(ledger))
+    manifest = tmp_path/'feeds.yaml'; manifest.write_text(yaml.safe_dump({'schema_version': 1, 'feeds': [source()]}))
+    config = tmp_path/'config.yaml'; config.write_text(yaml.safe_dump({
+        'defaults': {'state_path': str(state_file), 'public_feeds_manifest': str(manifest)},
+        'companies': [], 'filters': {}}))
+    evidence = {'company_name': 'Example Labs', 'provider': 'ashby', 'board_id': 'example',
+                'board_url': 'https://jobs.ashbyhq.com/example', 'permission': {'status': 'unknown'}}
+    packet = tmp_path/'evidence.json'; packet.write_text(json.dumps(evidence))
+    result = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
+                             *search_options, '--proposal-evidence', str(packet)], capture_output=True, text=True)
+    assert result.returncode != 0
+
+
+def test_candidate_check_rejects_invalid_retained_cache():
+    from src.public_feeds import all_cached_leads_for_candidate
+    state = {}
+    fetch_feed(source(), state, http=http_for({'jobs': [row()]}), now=NOW)
+    state['fixture']['cached_leads'] = 'corrupt'
+    with pytest.raises(ValueError, match='cache'):
+        all_cached_leads_for_candidate(state, [source()], now=NOW)
+
+
 @pytest.mark.parametrize('endpoint', ['http://raw.githubusercontent.com/a/b/main/x.json',
     'https://127.0.0.1/x.json','https://evil.example/jobs.json',
     'https://user:secret@raw.githubusercontent.com/a/b/main/x.json',
