@@ -77,3 +77,65 @@ def prepare_empty_turso_state(url, token):
         if not started and isinstance(error, StateConflict):
             raise StateConflict('remote destination is not empty') from None
         raise StateOutcomeUnknown('remote preparation outcome unknown; preserve destination') from None
+
+
+def _empty_preparation_prefix(db):
+    """Accept only an exact, empty prefix of our creation sequence."""
+    from src.atomic_state_prototype import _SCHEMA_DDL
+    from src.remote_atomic_import import _SCHEMA_NAMES
+    from src.turso_atomic_lab import _sql_tokens
+
+    rows = db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'").fetchall()
+    n = len(rows)
+    if n > len(_SCHEMA_NAMES):
+        raise StateConflict('unexpected preparation schema')
+    expected = dict(zip(_SCHEMA_NAMES[:n], _SCHEMA_DDL[:n]))
+    tables = {'atomic_state', 'atomic_identity', 'atomic_history', 'atomic_delivery'}
+    if (len(expected) != n or {row[1] for row in rows} != set(expected)
+            or any(kind != ('table' if name in tables else 'trigger')
+                   or _sql_tokens(sql) != _sql_tokens(expected[name]) for kind, name, sql in rows)):
+        raise StateConflict('unexpected preparation schema')
+    for name in tables & set(expected):
+        if db.execute('SELECT 1 FROM ' + name + ' LIMIT 1').fetchone() is not None:
+            raise StateConflict('preparation destination is not empty')
+    return n
+
+
+def resume_empty_turso_preparation(url, token, *, writers_stopped=False):
+    """Resume only a verified empty schema prefix; never modify existing data.
+
+    A caller must independently stop all destination and legacy writers. Any
+    failure after a schema statement begins is uncertain; close and inspect
+    again with a new connection. This does not migrate an existing ledger.
+    """
+    _validate_url(url)
+    if (writers_stopped is not True or not isinstance(token, str) or not token
+            or metadata.version('libsql') != '0.1.11'):
+        raise ValueError('stopped writers, credential and supported driver required')
+    import libsql
+    from src.atomic_state_prototype import _SCHEMA_DDL
+    from src.remote_atomic_import import _require_empty_schema
+    from src.turso_atomic_lab import TursoLabState
+    db, started = None, False
+    try:
+        db = libsql.connect(database=url, auth_token=token, isolation_level=None)
+        store = TursoLabState(db)
+        index = _empty_preparation_prefix(db)
+        while index < len(_SCHEMA_DDL):
+            if _empty_preparation_prefix(db) != index:
+                raise StateConflict('preparation schema changed')
+            started = True
+            db.execute(_SCHEMA_DDL[index])
+            index += 1
+        _require_empty_schema(db)
+        if _empty_preparation_prefix(db) != len(_SCHEMA_DDL):
+            raise StateConflict('preparation schema changed')
+        return store
+    except BaseException as error:
+        if db is not None:
+            _close_unknown(db)
+        if _is_control_signal(error):
+            raise
+        if not started and isinstance(error, StateConflict):
+            raise StateConflict('destination is not a verified empty preparation') from None
+        raise StateOutcomeUnknown('preparation outcome unknown; preserve destination') from None

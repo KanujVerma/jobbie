@@ -30,10 +30,13 @@ def inspect_frozen_import(store, source_path, *, writers_stopped=False):
     return {'token': owner, 'revision': revision, 'digest': _digest(_wire(observed))}
 
 
+_SCHEMA_NAMES = ('atomic_state', 'atomic_identity', 'atomic_identity_insert', 'atomic_identity_update',
+                 'atomic_history', 'atomic_history_insert', 'atomic_history_update',
+                 'atomic_delivery', 'atomic_delivery_insert', 'atomic_delivery_update')
+
+
 def _require_schema(db):
-    names = ('atomic_state', 'atomic_identity', 'atomic_identity_insert', 'atomic_identity_update',
-             'atomic_history', 'atomic_history_insert', 'atomic_history_update',
-             'atomic_delivery', 'atomic_delivery_insert', 'atomic_delivery_update')
+    names = _SCHEMA_NAMES
     expected = dict(zip(names, _SCHEMA_DDL))
     rows = db.execute("SELECT name,sql FROM sqlite_master WHERE name IN (?,?,?,?,?,?,?,?,?,?)", names).fetchall()
     if len(rows) != len(names) or any(name not in expected or _sql_tokens(sql) != _sql_tokens(expected[name])
