@@ -616,7 +616,7 @@ def classify_jobs(
             else:
                 first_seen_dt = datetime.fromisoformat(entry["first_seen"])
                 age_hours = (now - first_seen_dt).total_seconds() / 3600
-                if age_hours > freshness_hours:
+                if age_hours >= freshness_hours:
                     entry["stale_suppressed"] = True
                     if verbose:
                         logger.debug(
