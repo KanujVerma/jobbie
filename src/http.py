@@ -4,6 +4,7 @@ from email.utils import parsedate_to_datetime
 import time
 import random
 import logging
+from urllib.parse import urlsplit
 
 import requests
 
@@ -22,6 +23,7 @@ class HTTPClient:
         self.session.headers["User-Agent"] = user_agent
         self.timeout = timeout
         self.max_retries = max_retries
+        self._workday_throttled: set[str] = set()
 
     def get(self, url: str, **kwargs) -> requests.Response:
         """GET with exponential backoff on 5xx and 429."""
@@ -49,6 +51,10 @@ class HTTPClient:
         return max(0.0, retry_at.timestamp() - time.time())
 
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
+        host = (urlsplit(url).hostname or '').lower()
+        workday = host.endswith('.myworkdayjobs.com')
+        if workday and host in self._workday_throttled:
+            raise requests.RequestException('Workday host stopped after a rate limit')
         kwargs.setdefault("timeout", self.timeout)
         last_exc: Exception | None = None
         last_resp: requests.Response | None = None
@@ -56,6 +62,10 @@ class HTTPClient:
         for attempt in range(self.max_retries + 1):
             try:
                 resp = self.session.request(method, url, **kwargs)
+                if workday and resp.status_code == 429:
+                    self._workday_throttled.add(host)
+                    logger.warning('Workday host %s rate limited; stopping requests for this scan', host)
+                    resp.raise_for_status()
                 if resp.status_code >= 500 or resp.status_code == 429:
                     last_resp = resp
                     if attempt < self.max_retries:
