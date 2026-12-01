@@ -196,10 +196,10 @@ def test_plaid_repair_preserves_production_roster_and_unconfirmed_referrals():
     from src.storage import ORIGINAL_NETWORK_COMPANIES
     config = load_config()
     enabled = [c for c in config.companies if c['enabled']]
-    assert len(config.companies) == 15
-    assert {c['name'] for c in enabled} == ORIGINAL_NETWORK_COMPANIES
-    assert len(enabled) == 13
-    assert all(c['network_priority'] is True and c['referral_status'] == 'unconfirmed' for c in enabled)
+    network = [c for c in enabled if c.get('network_priority') is True]
+    assert {c['name'] for c in network} == ORIGINAL_NETWORK_COMPANIES
+    assert all(c['referral_status'] == 'unconfirmed' for c in network)
+    assert {c['name'] for c in enabled if not c.get('network_priority')} >= {'Secureframe', 'Vertex Service Partners'}
     assert {c['name'] for c in config.companies if not c['enabled']} == {'Snowflake', 'Applied Digital'}
     plaid = next(c for c in enabled if c['name'] == 'Plaid')
     assert plaid['adapter'] == 'ashby'

@@ -362,7 +362,7 @@ def test_hourly_salary_not_annualized_and_bonus_equity_not_summed():
 
 def test_existing_config_and_network_cohort_unchanged():
     conf=load_config()
-    assert len(conf.companies)==15 and sum(c['enabled'] for c in conf.companies)==13
+    assert {'Secureframe','Vertex Service Partners'} <= {c['name'] for c in conf.companies if c['enabled']}
     assert {c['name'] for c in conf.companies if c.get('network_priority')} == {
         'Micron','Salesforce','CrowdStrike','Intel','Applied Materials','Western Digital',
         'SanDisk','Plaid','Oracle','Microsoft Research','Microsoft','Amazon','Apple'}

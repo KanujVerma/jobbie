@@ -319,6 +319,32 @@ companies:
         - kind: general
           require_early_career: true
 
+  # The employer careers pages link to these exact public ATS boards.
+  # Each new board starts with a silent baseline; these are not network leads.
+  - name: Secureframe
+    adapter: ashby
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: secureframe-ashby-2026-12-01
+    config:
+      board_name: secureframe
+      board_url: https://jobs.ashbyhq.com/secureframe
+      employer_careers_url: https://secureframe.com/careers
+
+  - name: Vertex Service Partners
+    adapter: greenhouse
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: vertex-greenhouse-2026-12-01
+    config:
+      board_token: vertexservicepartners
+      board_url: https://job-boards.greenhouse.io/vertexservicepartners
+      employer_careers_url: https://vertexservicepartners.com/careers/
+
   - name: Snowflake
     adapter: phenom_people
     # Disabled: searchJobs API requires authenticated browser session (session cookies).
