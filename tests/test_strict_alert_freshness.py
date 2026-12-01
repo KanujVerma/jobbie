@@ -8,6 +8,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+def test_freshness_module_imports_first_in_fresh_process():
+    import subprocess
+    import sys
+    result = subprocess.run([sys.executable, '-c', 'import src.freshness'], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_alert_freshness_requires_precise_first_publication_within_24_hours():
     now = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
     job = make_job(source_platform='greenhouse', posted_at_kind='first_published',

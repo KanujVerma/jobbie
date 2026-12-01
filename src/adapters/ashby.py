@@ -19,7 +19,6 @@ from src.adapters.public_board import (
     unique_parts, validate_public_board_config,
 )
 from src.models import Job
-from src.job_identity import canonical_job_url
 
 logger = logging.getLogger(__name__)
 _TYPES = {"FullTime": "full_time", "PartTime": "part_time", "Intern": "internship",
@@ -70,6 +69,7 @@ class AshbyAdapter(BaseAdapter):
         validate_public_board_config("ashby", config)
 
     def fetch(self) -> Iterator[Job]:
+        from src.job_identity import canonical_job_url
         self.complete_scan_evidence = False
         cfg = validate_public_board_config("ashby", self.config)
         endpoint = f"https://api.ashbyhq.com/posting-api/job-board/{cfg.slug}"
