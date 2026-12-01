@@ -1,5 +1,6 @@
 from __future__ import annotations
 from email.utils import parsedate_to_datetime
+from datetime import datetime
 import time
 import random
 import logging
@@ -12,6 +13,40 @@ import requests
 logger = logging.getLogger(__name__)
 
 _RETRY_DELAYS = [1, 2, 4]
+_WORKDAY_PROBE_INTERVAL = 3600
+_WORKDAY_HOST = re.compile(r"[a-z0-9][a-z0-9.-]*\.myworkdayjobs\.com")
+
+
+def recover_workday_probe_deadlines(state, companies, now):
+    """Schedule a cautious probe for recorded 429s, not uncertain requests."""
+    limits = state.get('provider_rate_limit_until', {})
+    pending = state.get('provider_requests_pending', {})
+    saved = state.get('companies', {})
+    if not isinstance(limits, dict) or not isinstance(pending, dict) or not isinstance(saved, dict):
+        return 0
+    candidates = {}
+    for company in companies:
+        if not isinstance(company, dict) or company.get('adapter') != 'workday':
+            continue
+        info = saved.get(company.get('name'), {})
+        config = company.get('config', {})
+        if (not isinstance(info, dict) or not isinstance(config, dict)
+                or info.get('last_error') not in ('HTTP 429', 'RequestException')):
+            continue
+        try:
+            parsed = urlsplit(config.get('base_url', ''))
+            host = parsed.hostname or ''
+            stamp = datetime.fromisoformat(info.get('last_error_at', ''))
+            if (parsed.scheme != 'https' or parsed.username or parsed.password or not _WORKDAY_HOST.fullmatch(host)
+                    or stamp.tzinfo is None or stamp.utcoffset() is None or stamp > now
+                    or limits.get(host) != 'unknown' or host in pending):
+                continue
+            deadline = stamp.timestamp() + _WORKDAY_PROBE_INTERVAL
+            candidates[host] = max(candidates.get(host, 0), deadline)
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+    limits.update(candidates)
+    return len(candidates)
 
 # If the provider asks for more time than the scan can spare, fail this request.
 # Retrying at the cap would send a request before the provider's deadline.
@@ -55,6 +90,10 @@ class HTTPClient:
         limits = self._rate_state.setdefault("provider_rate_limit_until", {})
         if not isinstance(limits, dict):
             raise requests.RequestException("Invalid provider cooldown state")
+        # A single cautious probe after an hour is our policy, not a claimed
+        # provider deadline; a new 429 starts another cooldown.
+        if delay is None and _WORKDAY_HOST.fullmatch(host):
+            delay = _WORKDAY_PROBE_INTERVAL
         deadline = time.time() + delay if delay is not None else None
         if deadline is None or not math.isfinite(deadline):
             limits[host] = "unknown"
@@ -115,7 +154,7 @@ class HTTPClient:
         if not host:
             raise requests.RequestException("Provider URL has no host")
         host = host.lower()
-        workday = bool(re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.myworkdayjobs\.com", host))
+        workday = bool(_WORKDAY_HOST.fullmatch(host))
         if workday and host in self._workday_stopped:
             raise requests.RequestException("Workday host stopped after a rate limit")
         self._check_provider_cooldown(host.lower())
