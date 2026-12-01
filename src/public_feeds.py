@@ -1,7 +1,10 @@
-"""Bounded optional JSON leads. Verified source rights precede every network read."""
+"""Bounded optional JSON and CSV leads with documented source rights."""
 from __future__ import annotations
 
 import hashlib
+import csv
+import io
+import itertools
 import json
 import re
 import unicodedata
@@ -91,12 +94,13 @@ def _config(source, now):
     endpoint=source.get('endpoint')
     p=urlsplit(endpoint) if isinstance(endpoint,str) else None
     if not public_https_url(endpoint) or not p or p.hostname!='raw.githubusercontent.com' or p.query or p.fragment or '%' in p.path:
-        raise ValueError('feed endpoint must be a fixed public raw.githubusercontent.com JSON URL')
+        raise ValueError('feed endpoint must be a fixed public raw.githubusercontent.com URL')
     parts=p.path.strip('/').split('/')
-    if len(parts)<4 or not p.path.endswith('.json') or any(x in ('.','..','') for x in parts):
-        raise ValueError('invalid public feed endpoint path')
-    if source.get('format')!='json':
+    fmt=source.get('format')
+    if fmt not in {'json','csv'}:
         raise ValueError('unsupported feed format')
+    if len(parts)<4 or not p.path.endswith('.'+fmt) or any(x in ('.','..','') for x in parts):
+        raise ValueError('invalid public feed endpoint path')
     cadence=source.get('refresh_seconds',3600)
     if type(cadence) is not int or not 3600<=cadence<=86400*7:
         raise ValueError('feed refresh must be 1 hour..7 days')
@@ -167,8 +171,18 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
             chunks.append(chunk)
         raw=b''.join(chunks)
         def reject_constant(_):raise ValueError('non-finite feed JSON')
-        payload=json.loads(raw,parse_constant=reject_constant)
-        rows=payload.get(key) if key is not None and isinstance(payload,dict) else payload if key is None else None
+        if source['format']=='csv':
+            reader=csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline=''))
+            names=reader.fieldnames
+            if (not names or len(names)>100 or any(not isinstance(n,str) or not n for n in names)
+                    or len(set(names))!=len(names)):
+                raise ValueError('invalid CSV columns')
+            rows=list(itertools.islice(reader,MAX_ITEMS+1))
+            if any(None in row for row in rows):raise ValueError('invalid CSV row')
+            payload=None
+        else:
+            payload=json.loads(raw,parse_constant=reject_constant)
+            rows=payload.get(key) if key is not None and isinstance(payload,dict) else payload if key is None else None
         if not isinstance(rows,list) or len(rows)>MAX_ITEMS:raise ValueError('invalid/bounded feed rows')
         updated=_time(payload.get('updated_at')) if isinstance(payload,dict) else None
         digest=hashlib.sha256(raw).hexdigest();leads=[];seen={}
@@ -176,7 +190,11 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
             if not isinstance(row,dict):raise ValueError('feed row must be an object')
             def field(name):return row.get(fields.get(name,name))
             url=public_https_url(field('url'))
-            if not url:raise ValueError('feed lead URL is unsafe or missing')
+            if not url:
+                if source['format']=='csv':
+                    report['invalid_count']+=1
+                    continue
+                raise ValueError('feed lead URL is unsafe or missing')
             canonical=canonical_job_url(url)
             identifier=field('id')
             if identifier is not None:
@@ -203,9 +221,9 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
                 rights_metadata={'status':rights['status'],'url':rights['url'],'basis':rights['basis'],
                     'checked_at':rights['checked_at'], **prior_approval,
                     'evidence_kind':'reviewed_configuration_claim'}))
-        report.update(status='ok' if leads else 'empty',returned_count=len(leads),blob_sha256=digest,
+        report.update(status='partial' if report['invalid_count'] else ('ok' if leads else 'empty'),returned_count=len(leads),blob_sha256=digest,
                       observed_at=now.isoformat(),feed_updated_at=updated.isoformat() if updated else None)
-        state[sid].update(last_success_at=now.isoformat(),blob_sha256=digest)
+        state[sid].update(**({'last_partial_at':now.isoformat()} if report['invalid_count'] else {'last_success_at':now.isoformat()}),blob_sha256=digest)
         return leads,report
     except StateOutcomeUnknown:
         raise

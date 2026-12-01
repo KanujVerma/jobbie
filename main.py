@@ -1007,7 +1007,7 @@ def main():
     proposal_parser.add_argument("--request", required=True, help="Portable request JSON file, or - for stdin")
     proposal_parser.add_argument("--evidence", help="Manually source-verified evidence JSON file")
     proposal_parser.add_argument("--live-check", action="store_true", help="Read the fixed public ATS endpoint after supplied permission/ownership checks")
-    feed_parser = subparsers.add_parser("feed-check", help="Inspect optional unverified feeds; OFF/rights/owner gates always apply")
+    feed_parser = subparsers.add_parser("feed-check", help="Inspect optional leads; disabled-source and rights checks apply")
     feed_parser.add_argument("--manifest", default="public-feeds.yaml")
     feed_parser.add_argument("--allow-network", action="store_true")
     add_catalogue_parser(subparsers)
