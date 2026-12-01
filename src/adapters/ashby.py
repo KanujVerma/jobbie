@@ -63,6 +63,7 @@ def _compensation(value: object) -> tuple:
 
 class AshbyAdapter(BaseAdapter):
     source_platform = "ashby"
+    complete_scan_evidence = False
 
     @staticmethod
     def validate_source_config(config: dict) -> None:
@@ -82,11 +83,10 @@ class AshbyAdapter(BaseAdapter):
         seen: set[str] = set()
         seen_urls: set[str] = set()
         bad = 0
-        scan_complete = True
         for row in rows:
             if row.get("isListed") is not True:
                 if row.get("isListed") is not False:
-                    scan_complete = False
+                    self.record_fetch_error("Ashby unknown listing visibility")
                 continue  # private-by-link/unlisted/unknown is never discovered publicly
             title = text(row.get("title"))
             job_url = public_https_url(row.get("jobUrl"), cfg.allowed_job_hosts)
@@ -94,7 +94,6 @@ class AshbyAdapter(BaseAdapter):
             url = apply_url or job_url
             if not title or len(title) > 4096 or not url or not job_url:
                 bad += 1
-                scan_complete = False
                 continue
             # Hosted URLs must identify this configured board. Custom employer
             # hosts, when explicitly approved in config, are display-only links.
@@ -102,16 +101,15 @@ class AshbyAdapter(BaseAdapter):
                    urlsplit(u).path.strip("/").split("/")[0] != cfg.slug
                    for u in (url, job_url)):
                 bad += 1
-                scan_complete = False
                 continue
             identity, source_id = _identity(row, job_url, cfg.slug)
             if identity in seen:
-                scan_complete = False
+                self.record_fetch_error("Ashby duplicate listing")
                 continue
             seen.add(identity)
             canonical = canonical_job_url(url)
             if canonical is None or canonical in seen_urls:
-                scan_complete = False
+                self.record_fetch_error('Ashby invalid or duplicate canonical URL')
             if canonical is not None:
                 seen_urls.add(canonical)
             plain = text(row.get("descriptionPlain"))
@@ -141,7 +139,8 @@ class AshbyAdapter(BaseAdapter):
             ))
         if bad:
             logger.warning("Ashby dropped %d records missing valid listed-post identity/title/URL", bad)
+            self.record_fetch_error("Ashby invalid listing records")
             if not jobs:
                 raise PublicBoardError("Ashby response contained invalid postings, not a healthy empty board")
-        self.complete_scan_evidence = scan_complete and not self.fetch_errors
+        self.complete_scan_evidence = not self.fetch_errors
         yield from jobs

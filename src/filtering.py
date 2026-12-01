@@ -501,6 +501,19 @@ def label_job(job: Job, filters: dict, location_ambiguous: bool) -> Job:
 # Pipeline
 # ---------------------------------------------------------------------------
 
+def apply_screening_prefilter(job: Job, filters: dict) -> tuple[Job | None, list[str]]:
+    """Keep only explicit source facts ahead of the semantic screening gate.
+
+    Keyword and inferred eligibility rules are intentionally absent: unknown
+    roles must reach the screener, which owns the semantic decision.
+    """
+    employment = (job.employment_type or "").strip().lower()
+    if employment in {"internship", "co_op", "part_time", "contract"}:
+        return None, [f"eligibility: excluded: source employment type {employment}"]
+    labelled = label_job(job, filters, location_ambiguous=True)
+    return labelled, ["eligibility: deferred to screening"]
+
+
 def _apply_new_grad_filter_pipeline(
     job: Job,
     filters: dict,

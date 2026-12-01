@@ -121,6 +121,7 @@ def compute_run_diagnostics(
         "adapters_succeeded": adapters_succeeded,
         "adapters_failed": adapters_failed,
         "adapters_zero_results": adapters_zero,
+        "complete_source_scans": sum(s.get("freshness_scan_complete") is True for s in company_stats.values()),
         "accepted_count": accepted,
         "review_count": review,
         "excluded_count": excluded,
@@ -152,10 +153,21 @@ def health_report(state: dict, now: datetime) -> dict:
     sources = {}
     fields = ("status", "fetched", "matched", "review", "excluded", "candidates",
               "alerted", "acknowledged", "cap_suppressed", "fetch_duration_seconds", "filter_reason_counts",
-              "source_revision", "source_baseline_pending", "source_baseline_scan", "baseline_suppressed")
+              "source_revision", "source_baseline_pending", "source_baseline_scan", "baseline_suppressed",
+              "freshness_scan_complete")
     for name, row in heartbeat.get("per_adapter_breakdown", {}).items():
         sources[name] = {key: row.get(key) for key in fields}
         sources[name]["has_error"] = bool(row.get("error"))
+    attempted, succeeded, failed = (heartbeat.get(key) for key in
+                                    ('adapters_attempted', 'adapters_succeeded', 'adapters_failed'))
+    valid_counts = (all(type(value) is int and value >= 0 for value in (attempted, succeeded, failed))
+                    and attempted > 0 and succeeded + failed == attempted)
+    if valid_counts and sources:
+        statuses = [row.get('status') for row in sources.values()]
+        valid_counts = (len(statuses) == attempted
+                        and sum(status in ('ok', 'zero') for status in statuses) == succeeded
+                        and sum(status == 'failed' for status in statuses) == failed)
+    fetch_status = ('degraded' if failed else 'all_reported_successful') if valid_counts else 'unknown'
     return {
         "snapshot_finished_at": finished,
         "snapshot_age_seconds": age,
@@ -164,6 +176,11 @@ def health_report(state: dict, now: datetime) -> dict:
         "gap_since_last_run_seconds": heartbeat.get("gap_since_last_run_seconds"),
         "alert_success_count": heartbeat.get("alert_success_count"),
         "alert_failure_count": heartbeat.get("alert_failure_count"),
+        "complete_source_scans": heartbeat.get("complete_source_scans"),
+        "sources_attempted": attempted if valid_counts else None,
+        "sources_succeeded": succeeded if valid_counts else None,
+        "sources_failed": failed if valid_counts else None,
+        "source_fetch_status": fetch_status,
         "sources": sources,
         "interpretation": "Empty is a source response, not proof of no employer openings. Missing counters are unknown. Inspect official careers pages for failed/empty sources. GitHub cron is best effort. Job ACK counts do not prove digest delivery.",
     }
@@ -178,6 +195,7 @@ def render_health_markdown(report: dict) -> str:
              f"Finished: {cell(report['snapshot_finished_at'])}. Stale: {report['snapshot_stale']}.",
              f"Scheduler gap: {cell(report['gap_since_last_run_seconds'])} seconds.",
              f"Job sends acknowledged: {cell(report['alert_success_count'])}; failed: {cell(report['alert_failure_count'])}.", "",
+             f"Last recorded source fetches: {cell(report['sources_succeeded'])} of {cell(report['sources_attempted'])} succeeded; {cell(report['sources_failed'])} failed; complete scans: {cell(report['complete_source_scans'])}.", "",
              "| Source | Scan | Fetched | Matched | Review | Excluded | Candidates | Sent | Seconds |",
              "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for name, row in report["sources"].items():

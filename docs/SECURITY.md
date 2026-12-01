@@ -10,7 +10,7 @@ Adversarial job descriptions/README content may contain prompt-injection instruc
 - Never commit private candidate data to `state/seen_jobs.json`; network flag/status can be public but real referral names cannot.
 - Sanitize untrusted job posting strings before Discord embeds; disable `@everyone`/role/user mentions; enforce field, title and total length limits, escape markdown where necessary, URL allowlist http(s).
 - Scrape only publicly and legitimately accessible endpoints, respect rate limits and robots/terms; no login automation, anti-bot bypass or proxy rotation to evade restrictions.
-- Require dry-run to be side-effect-free; verify state remains byte-identical and no webhook traffic during dry run.
+- Dry runs do not send webhooks or save job observations; they persist provider request and rate-limit safety state because source requests are real. See `RATE_LIMIT_RECOVERY.md`.
 - Detect stale/failed sources and scheduler gaps without leaking private state.
 
 ## Phase 3+ private candidate processing

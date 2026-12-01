@@ -49,30 +49,61 @@ def _page(postings: list[dict], total: int) -> dict:
     return {"total": total, "jobPostings": postings}
 
 
-@resp_lib.activate
-def test_single_page_baseline_proves_later_appearance_with_24_hour_limit():
-    from src.freshness import observe_scan, assess_freshness
-    now = datetime.now(timezone.utc)
-    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([], 0), status=200)
-    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(1)], 1), status=200)
-    first = _make_adapter(); first.config['fetch_details'] = False
-    baseline = list(first.fetch()); state = {}
-    observe_scan(state, 'workday', baseline, now, now, complete=first.complete_scan_evidence)
-    second = _make_adapter(); second.config['fetch_details'] = False
-    rows = list(second.fetch()); later = now + timedelta(minutes=15)
-    observe_scan(state, 'workday', rows, later, later, complete=second.complete_scan_evidence)
-    assert first.complete_scan_evidence and second.complete_scan_evidence
-    assert assess_freshness(state, rows[0], later).fresh
-    assert not assess_freshness(state, rows[0], now + timedelta(hours=24)).fresh
+@pytest.mark.parametrize('status', [429, 503])
+def test_real_workday_http_errors_do_not_log_urls(status, caplog, monkeypatch):
+    import requests
+    from unittest.mock import Mock
+    import src.http as http_module
+    monkeypatch.setattr(http_module.time, 'sleep', lambda _: None)
+    response = requests.Response()
+    response.status_code = status
+    response.url = _BASE_URL + '/private-path?token=synthetic-secret'
+    if status == 429:
+        response.headers['Retry-After'] = '2'
+    client = HTTPClient('test', max_retries=1)
+    client.session.request = Mock(return_value=response)
+    adapter = WorkdayAdapter('Micron', {'base_url': _BASE_URL, 'tenant': 'micron',
+                                        'site': 'External'}, client)
+    with caplog.at_level('DEBUG'):
+        assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors == [f'HTTP {status}']
+    assert 'private-path' not in caplog.text
+    assert 'synthetic-secret' not in caplog.text
+    assert '/wday/cxs/' not in caplog.text
+    if status == 429:
+        assert client.session.request.call_count == 1
 
 
-@resp_lib.activate
-def test_duplicate_workday_rows_never_form_a_baseline():
-    posting = _make_posting(1)
-    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting, posting], 2), status=200)
-    adapter = _make_adapter(); adapter.config['fetch_details'] = False
-    list(adapter.fetch())
-    assert adapter.complete_scan_evidence is False
+def test_workday_detail_failure_does_not_log_path_or_exception(caplog):
+    import requests
+    from unittest.mock import Mock
+    from src.adapters.workday import _fetch_workday_detail
+    http = Mock()
+    http.get.side_effect = requests.RequestException('synthetic-secret')
+    with caplog.at_level('DEBUG'):
+        assert _fetch_workday_detail(http, _BASE_URL, 'micron', 'External', '/private-path') is None
+    assert 'private-path' not in caplog.text
+    assert 'synthetic-secret' not in caplog.text
+
+
+@pytest.mark.parametrize('failure_at', [1, 3])
+def test_unknown_persistence_stops_workday_without_logging_details(failure_at, caplog):
+    from unittest.mock import MagicMock
+    from src.database_state import StateOutcomeUnknown
+    adapter = _make_adapter(); calls = []
+    response = MagicMock(status_code=200)
+    response.json.return_value = _page([_make_posting(1), _make_posting(2)], 2)
+    adapter.http.session.request = MagicMock(return_value=response)
+    def persist():
+        calls.append('persist')
+        if len(calls) == failure_at:
+            raise StateOutcomeUnknown('synthetic-private-marker')
+    adapter.http.configure_rate_limit({}, persist)
+    with caplog.at_level('DEBUG'):
+        with pytest.raises(StateOutcomeUnknown): list(adapter.fetch())
+    assert adapter.http.session.request.call_count == (0 if failure_at == 1 else 1)
+    assert len(calls) == failure_at
+    assert 'synthetic-private-marker' not in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +161,7 @@ def test_field_mapping():
     assert job.source_platform == "workday"
     assert job.company == "Micron"
     assert job.posted_at == datetime(2025, 1, 6, tzinfo=timezone.utc)
+    assert job.source_posted_text == "Posting Date 01/06/2025"
 
 
 # ---------------------------------------------------------------------------
@@ -182,8 +214,166 @@ def test_pagination_yields_all_25():
     resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page(page2_postings, 25), status=200)
 
     adapter = _make_adapter()
+    adapter.config['fetch_details'] = False
     jobs = list(adapter.fetch())
     assert len(jobs) == 25
+    assert adapter.complete_scan_evidence is False
+
+
+@resp_lib.activate
+def test_missing_total_is_not_reported_as_complete():
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json={"jobPostings": []}, status=200)
+    adapter = _make_adapter()
+    adapter.config["fetch_details"] = False
+
+    assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors
+
+
+@resp_lib.activate
+def test_single_page_workday_response_proves_absence_for_later_appearance():
+    from datetime import timedelta
+    from src.freshness import observe_scan, assess_freshness
+
+    now = datetime.now(timezone.utc)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([], 0), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(1)], 1), status=200)
+    first = _make_adapter()
+    first.config['fetch_details'] = False
+    baseline = list(first.fetch())
+    state = {}
+    observe_scan(state, 'workday', baseline, now, now, complete=first.complete_scan_evidence)
+    second = _make_adapter()
+    second.config['fetch_details'] = False
+    rows = list(second.fetch())
+    later = now + timedelta(minutes=15)
+    observe_scan(state, 'workday', rows, later, later, complete=second.complete_scan_evidence)
+    assert first.complete_scan_evidence is True
+    assert second.complete_scan_evidence is True
+    assert assess_freshness(state, rows[0], later).fresh
+    assert not assess_freshness(state, rows[0], now + timedelta(hours=24)).fresh
+
+
+@resp_lib.activate
+def test_workday_incomplete_or_duplicate_single_page_never_proves_absence():
+    posting = _make_posting(1)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting, posting], 2), status=200)
+    adapter = _make_adapter()
+    adapter.config['fetch_details'] = False
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.complete_scan_evidence is False
+
+
+@resp_lib.activate
+def test_workday_product_role_detail_is_loaded_for_screening_after_discovery():
+    posting = _make_posting(1)
+    posting['title'] = 'AI Product Manager'
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting], 1), status=200)
+    detail_url = f"{_BASE_URL}/wday/cxs/micron/External{posting['externalPath']}"
+    resp_lib.add(resp_lib.GET, detail_url, json={'jobPostingInfo': {
+        'jobDescription': '<p>Build AI products. 0-1 years.</p>',
+        'location': 'Boise, Idaho, United States'}}, status=200)
+    adapter = _make_adapter()
+    adapter.defer_screening_details = True
+    job = list(adapter.fetch())[0]
+    assert len(resp_lib.calls) == 1
+    enriched = adapter.enrich_for_screening(job)
+    assert 'build ai products' in enriched.raw_text
+    assert enriched.url == job.url and enriched.id == job.id
+    assert len(resp_lib.calls) == 2
+
+
+@resp_lib.activate
+def test_workday_screening_detail_failure_defers():
+    posting = _make_posting(1)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting], 1), status=200)
+    resp_lib.add(resp_lib.GET, f"{_BASE_URL}/wday/cxs/micron/External{posting['externalPath']}", status=429)
+    adapter = _make_adapter()
+    adapter.defer_screening_details = True
+    job = list(adapter.fetch())[0]
+    assert adapter.enrich_for_screening(job) is None
+    assert adapter.fetch_errors == ['HTTP 429']
+
+
+def test_workday_screening_detail_rejects_encoded_path_traversal():
+    from unittest.mock import MagicMock
+    from src.models import Job
+    adapter = _make_adapter()
+    job = Job(id='a', company='Micron', title='Engineer', location='US', department=None,
+              category=None, url=f'{_BASE_URL}/External/job/a/b', source_platform='workday',
+              posted_at=None, detected_at=datetime.now(timezone.utc), raw_text='',
+              role_type='unknown', priority='normal', matched_keywords=(),
+              source_job_id='/job/a/%252e%252e/private')
+    adapter.http.get = MagicMock()
+    assert adapter.enrich_for_screening(job) is None
+    adapter.http.get.assert_not_called()
+
+
+@resp_lib.activate
+def test_reused_workday_adapter_clears_prior_complete_evidence_on_failure():
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([], 0), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, status=429)
+    adapter = _make_adapter()
+    adapter.config['fetch_details'] = False
+    assert list(adapter.fetch()) == []
+    assert adapter.complete_scan_evidence is True
+    assert list(adapter.fetch()) == []
+    assert adapter.complete_scan_evidence is False
+
+
+@resp_lib.activate
+def test_old_absolute_workday_date_vetoes_new_observed_appearance():
+    from datetime import timedelta
+    from src.freshness import observe_scan, assess_freshness
+
+    now = datetime.now(timezone.utc)
+    posting = _make_posting(1)
+    posting['postedOn'] = 'Posting Date 01/06/2025'
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting], 1), status=200)
+    adapter = _make_adapter()
+    adapter.config['fetch_details'] = False
+    row = list(adapter.fetch())[0]
+    state = {}
+    before = now - timedelta(minutes=15)
+    observe_scan(state, 'workday', [], before, before, complete=True)
+    observe_scan(state, 'workday', [row], now, now, complete=adapter.complete_scan_evidence)
+    assert row.source_posted_date == '2025-01-06'
+    assert not assess_freshness(state, row, now).fresh
+
+
+@resp_lib.activate
+def test_truncated_page_keeps_rows_but_marks_scan_incomplete():
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(1)], 21), status=200)
+    adapter = _make_adapter()
+    adapter.config["fetch_details"] = False
+
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.fetch_errors
+    assert len(resp_lib.calls) == 1
+
+
+@resp_lib.activate
+def test_duplicate_posting_across_pages_marks_scan_incomplete():
+    postings = [_make_posting(i) for i in range(20)]
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page(postings, 21), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([postings[0]], 21), status=200)
+    adapter = _make_adapter()
+    adapter.config["fetch_details"] = False
+
+    jobs = list(adapter.fetch())
+    assert len(jobs) == 20
+    assert adapter.fetch_errors
+
+
+@resp_lib.activate
+def test_changed_total_across_pages_marks_scan_incomplete():
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(i) for i in range(20)], 21), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(20)], 20), status=200)
+    adapter = _make_adapter()
+    adapter.config["fetch_details"] = False
+
+    assert len(list(adapter.fetch())) == 21
+    assert adapter.fetch_errors
 
 
 # ---------------------------------------------------------------------------
@@ -436,3 +626,47 @@ def test_adapter_posted_days_ago_sets_posted_at():
     assert jobs[0].posted_at is not None
     expected = before - timedelta(days=2)
     assert jobs[0].posted_at == expected
+
+
+def test_workday_429_stops_without_retry_and_never_proves_absence(monkeypatch):
+    import requests
+    from unittest.mock import Mock
+    import src.http as http_module
+    sleeps = []
+    monkeypatch.setattr(http_module.time, 'sleep', sleeps.append)
+    def response(status, payload, headers=None):
+        result = requests.Response()
+        result.status_code = status
+        result.url = _ENDPOINT
+        result.headers.update(headers or {})
+        result._content = json.dumps(payload).encode()
+        return result
+    client = HTTPClient(user_agent='job-alert-bot/0.1', timeout=15, max_retries=1)
+    client.session.request = Mock(side_effect=[response(429, {}, {'Retry-After': '2'}),
+                                               response(200, _page([_make_posting(1)], 1))])
+    adapter = WorkdayAdapter('Micron', {'base_url': _BASE_URL, 'tenant': 'micron',
+                                        'site': 'External', 'fetch_details': False}, client)
+    assert list(adapter.fetch()) == []
+    assert sleeps == []
+    assert adapter.fetch_errors == ['HTTP 429']
+    assert adapter.complete_scan_evidence is False
+    assert client.session.request.call_count == 1
+
+
+def test_workday_429_with_zero_delay_still_stops_current_scan(monkeypatch):
+    import requests
+    from unittest.mock import Mock
+    import src.http as http_module
+    monkeypatch.setattr(http_module.time, 'sleep', lambda _: None)
+    result = requests.Response()
+    result.status_code = 429
+    result.url = _ENDPOINT
+    result.headers['Retry-After'] = '0'
+    client = HTTPClient(user_agent='job-alert-bot/0.1', timeout=15, max_retries=1)
+    client.session.request = Mock(return_value=result)
+    adapter = WorkdayAdapter('Micron', {'base_url': _BASE_URL, 'tenant': 'micron',
+                                        'site': 'External', 'fetch_details': False}, client)
+    assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors == ['HTTP 429']
+    assert adapter.complete_scan_evidence is False
+    assert client.session.request.call_count == 1

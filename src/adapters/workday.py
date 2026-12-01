@@ -13,15 +13,19 @@ import html
 import logging
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import requests
 
 from src.adapters.base import BaseAdapter
+from src.database_state import StateOutcomeUnknown
 from src.eligibility import _check_tech_role, _SENIOR_TITLE_PATTERN, _INTERN_TITLE_PATTERN
 from src.filtering import make_job_id, _check_single_location
 from src.models import Job
+from src.adapters.public_board import MAX_DESCRIPTION_CHARS, description
 
 logger = logging.getLogger(__name__)
 
@@ -112,15 +116,65 @@ def _fetch_workday_detail(
         resp = http.get(endpoint)
         if resp.status_code == 200:
             return resp.json().get("jobPostingInfo", {})
+    except StateOutcomeUnknown:
+        raise
     except Exception as exc:
         if isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 429:
             raise
-        logger.debug("Workday CXS detail fetch failed for %s: %s", external_path, exc)
+        logger.debug("Workday CXS detail fetch failed (%s)", type(exc).__name__)
     return None
 
 
 class WorkdayAdapter(BaseAdapter):
     source_platform = "workday"
+    # Only a validated, complete single response can establish prior absence.
+    complete_scan_evidence = False
+    defer_screening_details = False
+
+    def enrich_for_screening(self, job: Job) -> Job | None:
+        """Retrieve detail only after a job has passed freshness and deduplication."""
+        if job.description_complete is True:
+            return job
+        if not self.config.get('fetch_details', True):
+            return None
+        path = job.source_job_id
+        site = self.config['site'].strip('/')
+        if not isinstance(path, str):
+            return None
+        if path.startswith(f'/{site}/job/'):
+            path = path[len(site) + 1:]
+        try:
+            parsed = urlsplit(path)
+        except ValueError:
+            return None
+        decoded = unquote(parsed.path)
+        if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or not decoded.startswith('/job/')
+                or any(part in {'.', '..'} for part in decoded.split('/'))
+                or '%' in decoded
+                or any(ord(c) < 32 or c == '\\' for c in decoded)):
+            return None
+        try:
+            detail = _fetch_workday_detail(self.http, self.config['base_url'].rstrip('/'),
+                                          self.config['tenant'], site, path)
+        except requests.HTTPError as exc:
+            self.record_fetch_error(exc)
+            return None
+        if not isinstance(detail, dict):
+            return None
+        body, complete = description(detail.get('jobDescription'), is_html=True)
+        if not complete:
+            return None
+        time_type = detail.get('timeType')
+        raw = '\n'.join(part for part in (body, job.raw_text,
+                        time_type if isinstance(time_type, str) else '') if part).lower()
+        if len(raw) > MAX_DESCRIPTION_CHARS:
+            return None
+        locations = [detail.get('location')]
+        extra = detail.get('additionalLocations')
+        if isinstance(extra, list):
+            locations.extend(extra)
+        location = '; '.join(dict.fromkeys(v.strip() for v in locations if isinstance(v, str) and v.strip()))
+        return replace(job, raw_text=raw, location=location or job.location, description_complete=True)
 
     def fetch(self) -> Iterator[Job]:
         from src.job_identity import canonical_job_url
@@ -132,8 +186,9 @@ class WorkdayAdapter(BaseAdapter):
 
         offset = 0
         total: int | None = None
+        seen_paths: set[str] = set()
+        seen_urls: set[str] = set()
         detected_at = datetime.now(timezone.utc)
-        seen_urls = set()
 
         while True:
             payload = {
@@ -145,10 +200,12 @@ class WorkdayAdapter(BaseAdapter):
 
             try:
                 resp = self.http.post(endpoint, json=payload)
+            except StateOutcomeUnknown:
+                raise
             except Exception as exc:
                 logger.error(
-                    "WorkdayAdapter[%s]: request failed at offset=%d: %s",
-                    self.company, offset, exc,
+                    "WorkdayAdapter[%s]: request failed at offset=%d (%s)",
+                    self.company, offset, type(exc).__name__,
                 )
                 self.record_fetch_error(exc)
                 return
@@ -163,30 +220,44 @@ class WorkdayAdapter(BaseAdapter):
 
             try:
                 data = resp.json()
-                raw_total = data.get('total')
+                page_total = data["total"]
+                postings = data["jobPostings"]
+                if type(page_total) is not int or page_total < 0 or not isinstance(postings, list):
+                    raise ValueError("invalid Workday pagination metadata")
                 if total is None:
-                    total = int(data.get("total", 0))
-                postings = data.get("jobPostings", [])
+                    total = page_total
             except Exception as exc:
                 logger.error(
-                    "WorkdayAdapter[%s]: JSON parse error at offset=%d: %s",
-                    self.company, offset, exc,
+                    "WorkdayAdapter[%s]: JSON parse error at offset=%d (%s)",
+                    self.company, offset, type(exc).__name__,
                 )
                 self.record_fetch_error(exc)
                 return
 
-            single_page_complete = (offset == 0 and type(raw_total) is int and 0 <= raw_total <= _LIMIT
-                                    and isinstance(postings, list) and len(postings) == raw_total
-                                    and all(isinstance(row, dict) and isinstance(row.get('externalPath'), str)
-                                            and row['externalPath'] and row.get('title') for row in postings)
-                                    and len({row['externalPath'] for row in postings}) == raw_total)
+            # A changing total, short page or overlapping page cannot prove
+            # that every listing was observed. Retain usable rows as partial
+            # evidence but never use the scan to establish a job's absence.
+            invalid_page = page_total != total or len(postings) != min(_LIMIT, max(0, total - offset))
+            if invalid_page:
+                self.record_fetch_error("Workday incomplete pagination")
+
             detail_rate_limited = False
             for posting in postings:
+                if not isinstance(posting, dict):
+                    self.record_fetch_error("Workday invalid posting")
+                    continue
                 title = posting.get("title") or ""
                 external_path = posting.get("externalPath") or ""
-                if not external_path:
+                if not isinstance(external_path, str) or not external_path:
                     self.record_fetch_error("Workday posting missing externalPath")
                     continue
+                if not isinstance(title, str) or not title.strip():
+                    self.record_fetch_error("Workday posting missing title")
+                    continue
+                if external_path in seen_paths:
+                    self.record_fetch_error("Workday duplicate posting")
+                    continue
+                seen_paths.add(external_path)
                 locations_text = posting.get("locationsText") or ""
                 posted_on = posting.get("postedOn") or ""
                 bullet_fields = posting.get("bulletFields") or []
@@ -201,10 +272,10 @@ class WorkdayAdapter(BaseAdapter):
                 else:
                     url = f"{base_url.rstrip('/')}{external_path}"
                 canonical = canonical_job_url(url)
-                if canonical is None or canonical in seen_urls:
-                    single_page_complete = False
-                if canonical is not None:
-                    seen_urls.add(canonical)
+                if not canonical or canonical in seen_urls:
+                    self.record_fetch_error("Workday invalid or duplicate posting URL")
+                    continue
+                seen_urls.add(canonical)
                 official_id = _extract_official_id(bullet_fields)
                 posted_at = _parse_posted_on(posted_on, reference_dt=detected_at)
                 department = job_family_group if job_family_group else None
@@ -220,6 +291,7 @@ class WorkdayAdapter(BaseAdapter):
                 raw_text = " ".join(part for part in raw_parts if part)
 
                 role_type = "unknown"
+                description_complete = False
 
                 # Cheap filter check: only fetch CXS detail for promising candidates
                 is_tech, is_nontech, _ = _check_tech_role(title, department, category)
@@ -237,6 +309,7 @@ class WorkdayAdapter(BaseAdapter):
                     and not is_intern
                     and is_us is not False
                     and self.config.get("fetch_details", True)
+                    and not self.defer_screening_details
                 ):
                     try:
                         detail = _fetch_workday_detail(self.http, base_url, tenant, site, external_path)
@@ -249,6 +322,7 @@ class WorkdayAdapter(BaseAdapter):
                         time_type = detail.get("timeType")
                         if clean_desc:
                             raw_text = f"{clean_desc} {raw_text}"
+                            description_complete = True
                         if time_type:
                             raw_text = f"{raw_text} {str(time_type).lower()}"
                             if "intern" in str(time_type).lower():
@@ -287,15 +361,20 @@ class WorkdayAdapter(BaseAdapter):
                     role_type=role_type,
                     priority="normal",
                     matched_keywords=(),
+                    source_job_id=external_path,
+                    description_complete=description_complete,
                     source_posted_date=(posted_at.date().isoformat()
-                                        if posted_at and _POSTING_DATE_RE.fullmatch(posted_on.strip()) else None),
+                                        if posted_at and _POSTING_DATE_RE.fullmatch(posted_on.strip())
+                                        else None),
                     source_posted_text=posted_on or None,
                 )
 
             # Keep every usable row in this response, then stop calling the throttled tenant.
-            if detail_rate_limited:
+            if detail_rate_limited or invalid_page:
                 return
             offset += _LIMIT
             if total is not None and offset >= total:
-                self.complete_scan_evidence = bool(single_page_complete and not self.fetch_errors)
+                self.complete_scan_evidence = (
+                    total <= _LIMIT and len(seen_urls) == total and not self.fetch_errors
+                )
                 break

@@ -141,7 +141,7 @@ def test_raw_text_is_lowercased():
         assert job.raw_text == job.raw_text.lower()
 
 
-def test_raw_text_description_truncated_to_500():
+def test_complete_description_and_requirements_are_not_truncated():
     adapter = _make_adapter()
     long_text = "A" * 1000
     postings = [
@@ -150,16 +150,70 @@ def test_raw_text_description_truncated_to_500():
             "text": "Intern",
             "categories": {"department": "Eng", "location": "SF", "team": "T"},
             "description": f"<p>{long_text}</p>",
+            "lists": [{"text": "Requirements", "content": "<li>Required: 4 years of Python experience</li>"}],
             "hostedUrl": "https://jobs.lever.co/plaid/trunc001",
             "createdAt": 1715000000000,
         }
     ]
     adapter.http.get.return_value = _mock_response(postings)
     jobs = list(adapter.fetch())
-    # description portion is capped at 500; full raw_text may be longer due to other fields
-    # verify no more than 500 chars from the description "a"*500
     raw = jobs[0].raw_text
-    assert len([c for c in raw if c == "a"]) <= 500
+    assert "a" * 1000 in raw
+    assert "required: 4 years of python experience" in raw
+
+
+def _posting(n):
+    return {"id": f"job{n}", "text": f"Engineer {n}", "categories": {},
+            "description": "<p>Full-time engineering work.</p>",
+            "hostedUrl": f"https://jobs.lever.co/plaid/job{n}"}
+
+
+def test_pagination_continues_through_short_pages_until_empty():
+    adapter = _make_adapter()
+    adapter.http.get.side_effect = [_mock_response([_posting(1)]),
+                                    _mock_response([_posting(2)]), _mock_response([])]
+    jobs = list(adapter.fetch())
+    assert [job.id for job in jobs] == ['plaid::lever::job1', 'plaid::lever::job2']
+    # Offset pagination alone cannot prove a listing was absent while the
+    # board changed between requests.
+    assert adapter.complete_scan_evidence is False
+    assert not adapter.fetch_errors
+    assert [c.kwargs['params']['skip'] for c in adapter.http.get.call_args_list] == [0, 1, 2]
+
+
+def test_repeated_page_keeps_first_observation_but_marks_scan_incomplete():
+    adapter = _make_adapter()
+    adapter.http.get.side_effect = [_mock_response([_posting(1)]), _mock_response([_posting(1)])]
+    jobs = list(adapter.fetch())
+    assert len(jobs) == 1
+    assert adapter.fetch_errors
+
+
+@pytest.mark.parametrize('bad', [{}, {'error': 'not authorized'}, [None],
+                                  [{'id': '1', 'text': 'Engineer'}]])
+def test_invalid_response_or_missing_identity_cannot_establish_absence(bad):
+    adapter = _make_adapter()
+    adapter.http.get.side_effect = [_mock_response(bad), _mock_response([])]
+    assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors
+
+
+def test_invalid_creation_time_does_not_drop_posting_or_fabricate_date():
+    adapter = _make_adapter()
+    item = _posting(1)
+    item['createdAt'] = 'not a timestamp'
+    adapter.http.get.side_effect = [_mock_response([item]), _mock_response([])]
+    jobs = list(adapter.fetch())
+    assert len(jobs) == 1 and jobs[0].posted_at is None
+
+
+def test_unsafe_or_other_board_hosted_url_is_not_an_official_posting():
+    adapter = _make_adapter()
+    item = _posting(1)
+    item['hostedUrl'] = 'https://jobs.lever.co/other/job1'
+    adapter.http.get.side_effect = [_mock_response([item]), _mock_response([])]
+    assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors
 
 
 # ---------------------------------------------------------------------------

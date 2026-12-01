@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.notifier import TokenBucket, Notifier
+from src.notifier import TokenBucket, Notifier, DeliveryUncertain
 from src.models import Job
 
 _NOW = datetime(2026, 5, 6, 12, 0, 0, tzinfo=timezone.utc)
@@ -108,7 +108,8 @@ class TestNotifierSendJobAlert:
         thread.start()
         try:
             notifier = Notifier(f'http://127.0.0.1:{server.server_port}/webhook')
-            assert notifier.send_job_alert(make_job()) is False
+            with pytest.raises(DeliveryUncertain):
+                notifier.send_job_alert(make_job())
             assert paths == ['/webhook']
         finally:
             server.shutdown()
@@ -190,7 +191,7 @@ class TestNotifierSendJobAlert:
         embed = captured["payload"]["embeds"][0]
         assert "San Francisco, CA" in embed["description"]
 
-    def test_http_500_returns_false(self):
+    def test_http_500_is_delivery_uncertain(self):
         mock_resp = MagicMock()
         mock_resp.status_code = 500
         mock_resp.ok = False
@@ -199,9 +200,8 @@ class TestNotifierSendJobAlert:
         with patch("src.notifier.requests.post", return_value=mock_resp):
             notifier = Notifier("https://discord.com/api/webhooks/test/token")
             job = make_job()
-            result = notifier.send_job_alert(job)
-
-        assert result is False
+            with pytest.raises(DeliveryUncertain):
+                notifier.send_job_alert(job)
 
     def test_429_retries_once(self):
         """On 429, should sleep retry-after and retry once."""
@@ -231,15 +231,14 @@ class TestNotifierSendJobAlert:
         assert result is True
         assert call_count["n"] == 2
 
-    def test_request_exception_returns_false(self):
+    def test_request_exception_is_delivery_uncertain(self):
         import requests as req_lib
 
         with patch("src.notifier.requests.post", side_effect=req_lib.RequestException("conn failed")):
             notifier = Notifier("https://discord.com/api/webhooks/test/token")
             job = make_job()
-            result = notifier.send_job_alert(job)
-
-        assert result is False
+            with pytest.raises(DeliveryUncertain):
+                notifier.send_job_alert(job)
 
 
 class TestNotifierSendSummary:
@@ -351,3 +350,143 @@ class TestEmbedTitleLength:
         from src.notifier import build_job_embed
         embed = build_job_embed(make_job(location="Redmond, WA"))
         assert "Redmond, WA" in embed["description"]
+
+
+def test_discord_429_blocks_all_messages_across_runs_until_deadline(monkeypatch):
+    import copy
+    import src.notifier as module
+    now = [1_000_000.0]
+    monkeypatch.setattr(module.time, 'time', lambda: now[0])
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    limited = MagicMock(status_code=429, ok=False, headers={'retry-after': '3600'})
+    post = MagicMock(return_value=limited)
+    monkeypatch.setattr(module.requests, 'post', post)
+    state = {}
+    snapshots = []
+    first = Notifier('https://example.com/hook')
+    first.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
+    assert not first.send_summary('one', 'one')
+    assert snapshots
+    assert not first.send_summary('two', 'two')
+    later = Notifier('https://example.com/hook')
+    later.configure_rate_limit(copy.deepcopy(snapshots[-1]), lambda: None)
+    now[0] += 3599
+    assert not later.send_summary('three', 'three')
+    assert post.call_count == 1
+    now[0] += 1
+    post.return_value = MagicMock(status_code=200, ok=True)
+    assert later.send_summary('four', 'four')
+    assert post.call_count == 2
+
+
+def test_second_429_persists_new_deadline(monkeypatch):
+    import copy
+    import src.notifier as module
+    now = [1_000_000.0]
+    monkeypatch.setattr(module.time, 'time', lambda: now[0])
+    monkeypatch.setattr(module.time, 'sleep', lambda delay: now.__setitem__(0, now[0] + delay))
+    first = MagicMock(status_code=429, ok=False, headers={'retry-after': '1'})
+    second = MagicMock(status_code=429, ok=False, headers={'retry-after': '3600'})
+    post = MagicMock(side_effect=[first, second])
+    monkeypatch.setattr(module.requests, 'post', post)
+    saved = []
+    state = {}
+    notifier = Notifier('https://example.com/hook')
+    notifier.configure_rate_limit(state, lambda: saved.append(copy.deepcopy(state)))
+    assert not notifier.send_summary('test', 'test')
+    assert post.call_count == 2
+    assert saved[-1]['discord_rate_limit_until'] == now[0] + 3600
+    assert not notifier.send_summary('again', 'again')
+    assert post.call_count == 2
+
+
+def test_discord_429_without_valid_delay_fails_closed(monkeypatch):
+    import src.notifier as module
+    response = MagicMock(status_code=429, ok=False, headers={})
+    response.json.return_value = {'retry_after': 'invalid'}
+    post = MagicMock(return_value=response)
+    monkeypatch.setattr(module.requests, 'post', post)
+    state = {}
+    notifier = Notifier('https://example.com/hook')
+    notifier.configure_rate_limit(state, lambda: None)
+    assert not notifier.send_summary('test', 'test')
+    assert state['discord_rate_limit_until'] == 'unknown'
+    assert not notifier.send_summary('again', 'again')
+    post.assert_called_once()
+
+
+def test_discord_429_body_deadline_and_persistence_failure_stop_send(monkeypatch):
+    import pytest
+    import src.notifier as module
+    monkeypatch.setattr(module.time, 'time', lambda: 1000.0)
+    response = MagicMock(status_code=429, ok=False, headers={})
+    response.json.return_value = {'retry_after': 45.5}
+    post = MagicMock(return_value=response)
+    monkeypatch.setattr(module.requests, 'post', post)
+    state = {}
+    saves = []
+    def fail_save():
+        saves.append(dict(state))
+        if len(saves) == 2:
+            raise OSError('save failed')
+    notifier = Notifier('https://example.com/hook')
+    notifier.configure_rate_limit(state, fail_save)
+    with pytest.raises(OSError):
+        notifier.send_summary('test', 'test')
+    assert state['discord_rate_limit_until'] == 1045.5
+    assert saves[0]['discord_request_pending'] is True
+    assert not notifier.send_summary('again', 'again')
+    post.assert_called_once()
+
+
+def test_discord_crash_after_post_blocks_other_messages_after_restart(monkeypatch):
+    import copy
+    import pytest
+    import src.notifier as module
+    snapshots = []
+    state = {}
+    notifier = Notifier('https://example.com/hook')
+    notifier.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
+    post = MagicMock(side_effect=SystemExit('crash'))
+    monkeypatch.setattr(module.requests, 'post', post)
+    with pytest.raises(SystemExit):
+        notifier.send_summary('test', 'test')
+    assert snapshots
+    restored = Notifier('https://example.com/hook')
+    restored.configure_rate_limit(copy.deepcopy(snapshots[-1]), lambda: None)
+    assert not restored.send_summary('different', 'different')
+    assert post.call_count == 1
+
+
+def test_discord_failed_presend_persistence_blocks_post(monkeypatch):
+    import pytest
+    import src.notifier as module
+    post = MagicMock()
+    monkeypatch.setattr(module.requests, 'post', post)
+    notifier = Notifier('https://example.com/hook')
+    def fail_save(): raise OSError('save failed')
+    notifier.configure_rate_limit({}, fail_save)
+    with pytest.raises(OSError):
+        notifier.send_summary('test', 'test')
+    post.assert_not_called()
+
+
+def test_discord_test_command_obeys_existing_scanner_cooldown(tmp_path, monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace
+    import main
+    from src.config import Config
+    from src.storage import _empty_state
+    import src.notifier as module
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    state['discord_rate_limit_until'] = time.time() + 3600
+    path.write_text(json.dumps(state))
+    monkeypatch.setattr(main, 'load_dotenv', lambda: None)
+    monkeypatch.setattr(main, 'load_config', lambda _: Config(defaults={'state_path': str(path)}, filters={}, companies=[]))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/hook')
+    post = MagicMock()
+    monkeypatch.setattr(module.requests, 'post', post)
+    assert main.cmd_test_discord(SimpleNamespace(config='unused')) == 1
+    post.assert_not_called()

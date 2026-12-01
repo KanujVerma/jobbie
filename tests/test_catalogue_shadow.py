@@ -153,10 +153,12 @@ def test_real_receipts_require_contiguous_coverage_and_still_exact_cutover_appro
 @pytest.mark.parametrize('sent',[False,True])
 def test_shadow_poller_keeps_original_sends_and_failed_send_ack(tmp_path,monkeypatch,mode,sent):
     import main
-    monkeypatch.setattr(main, '_strict_alert_freshness', lambda *_: True)
     import src.filtering
     from src.config import Config
-    path=tmp_path/'seen.json';path.write_text(json.dumps(state()))
+    from src.freshness import observe_scan, source_key as freshness_source_key
+    initial = state(); baseline = datetime.now(timezone.utc) - timedelta(minutes=2)
+    observe_scan(initial, freshness_source_key(CFG), [], baseline, baseline, complete=True)
+    path=tmp_path/'seen.json';path.write_text(json.dumps(initial))
     db_path=tmp_path/'db.sqlite'
     with Catalogue(db_path,create=True):pass
     db_before=db_path.read_bytes()
@@ -193,9 +195,11 @@ def test_shadow_poller_keeps_original_sends_and_failed_send_ack(tmp_path,monkeyp
 
 def test_shadow_storage_failure_does_not_skip_original_delivery(tmp_path,monkeypatch):
     import main
-    monkeypatch.setattr(main, '_strict_alert_freshness', lambda *_: True)
     from src.config import Config
-    path=tmp_path/'seen.json';path.write_text(json.dumps(state()))
+    from src.freshness import observe_scan, source_key as freshness_source_key
+    initial = state(); baseline = datetime.now(timezone.utc) - timedelta(minutes=2)
+    observe_scan(initial, freshness_source_key(CFG), [], baseline, baseline, complete=True)
+    path=tmp_path/'seen.json';path.write_text(json.dumps(initial))
     db_path=tmp_path/'db.sqlite';db_path.write_bytes(b'retained corrupt database')
     class Adapter:
         def __init__(self,*a,**kw):pass

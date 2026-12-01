@@ -1,0 +1,76 @@
+"""Native Modal entry point; do not deploy until cutover gates are verified."""
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import modal
+
+ROOT = Path(__file__).resolve().parent
+PACKAGED_FILES = (
+    'requirements.txt', 'requirements-turso.txt',
+    'main.py', 'companies.yaml', 'public-feeds.yaml', 'modal-source-manifest.txt',
+)
+
+
+def _safe_source_root(root):
+    try:
+        return root.is_dir() and not root.is_symlink() and root.resolve() == root.absolute()
+    except (OSError, RuntimeError):
+        return False
+
+
+def _safe_project_file(root, relative):
+    path = root / relative
+    try:
+        return (not path.is_symlink() and path.is_file()
+                and path.resolve().is_relative_to(root.resolve()))
+    except (OSError, RuntimeError):
+        return False
+
+
+if (not _safe_source_root(ROOT / 'src') or
+        any(not _safe_project_file(ROOT, Path(name)) for name in PACKAGED_FILES)):
+    raise ValueError('unsafe Modal source path')
+
+SOURCE_FILES = frozenset((ROOT / 'modal-source-manifest.txt').read_text(encoding='utf-8').splitlines())
+if (not SOURCE_FILES or any(Path(name).is_absolute() or '..' in Path(name).parts or
+                            Path(name).suffix != '.py' for name in SOURCE_FILES)):
+    raise ValueError('invalid Modal source manifest')
+
+
+def _ignore_source(root, allowed, relative):
+    path = root / relative
+    return (not _safe_source_root(root) or relative.as_posix() not in allowed or path.is_symlink() or not path.is_file()
+            or not path.resolve().is_relative_to(root.resolve()))
+
+
+app = modal.App('jobbie')
+image = (modal.Image.debian_slim(python_version='3.12')
+         .pip_install_from_requirements(str(ROOT / 'requirements.txt'))
+         .pip_install_from_requirements(str(ROOT / 'requirements-turso.txt'))
+         .add_local_dir(str(ROOT / 'src'), '/root/src',
+                        ignore=lambda path: _ignore_source(ROOT / 'src', SOURCE_FILES, path)))
+for relative in PACKAGED_FILES:
+    image = image.add_local_file(str(ROOT / relative), '/root/' + relative)
+
+
+@app.function(image=image, schedule=modal.Cron('*/15 * * * *'),
+              secrets=[modal.Secret.from_name('jobbie-runtime')],
+              timeout=900, max_containers=1, retries=0)
+def run_jobbie():
+    if (os.getenv('JOBBIE_CUTOVER_READY') != 'true' or
+            os.getenv('JOBBIE_LEGACY_WRITERS_STOPPED') != 'true'):
+        raise RuntimeError('cutover and stopped legacy writers must be verified')
+    url = os.getenv('TURSO_DATABASE_URL', '')
+    if not url:
+        raise RuntimeError('Turso database URL is required')
+    if not os.getenv('DISCORD_WEBHOOK_URL', '').strip():
+        raise RuntimeError('Discord webhook is required')
+    import sys
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import main
+    args = SimpleNamespace(command='run', config='/root/companies.yaml', dry_run=False,
+                           database_turso_url=url, database_writers_stopped=True)
+    if main.do_run(args) != 0:
+        raise RuntimeError('Jobbie scan failed')

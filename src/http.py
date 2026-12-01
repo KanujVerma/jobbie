@@ -1,9 +1,10 @@
 from __future__ import annotations
-from datetime import timezone
 from email.utils import parsedate_to_datetime
 import time
 import random
 import logging
+import math
+import re
 from urllib.parse import urlsplit
 
 import requests
@@ -19,11 +20,68 @@ _MAX_RETRY_AFTER_SECONDS = 30.0
 
 class HTTPClient:
     def __init__(self, user_agent: str, timeout: int = 15, max_retries: int = 3):
+        # urllib3 DEBUG logs include request paths and query strings. Keep our
+        # sanitized source diagnostics even when the application is verbose.
+        pool_logger = logging.getLogger('urllib3.connectionpool')
+        pool_logger.setLevel(max(pool_logger.getEffectiveLevel(), logging.INFO))
         self.session = requests.Session()
         self.session.headers["User-Agent"] = user_agent
         self.timeout = timeout
         self.max_retries = max_retries
-        self._workday_throttled: set[str] = set()
+        self._rate_state = {}
+        self._persist_rate_state = lambda: None
+        self._workday_responses = {}
+        self._workday_stopped = set()
+
+    def configure_rate_limit(self, state: dict, persist) -> None:
+        self._rate_state = state
+        self._persist_rate_state = persist
+
+    def _check_provider_cooldown(self, host: str) -> None:
+        pending = self._rate_state.get("provider_requests_pending", {})
+        if not isinstance(pending, dict) or host in pending:
+            raise requests.RequestException("Provider request outcome is unknown")
+        limits = self._rate_state.get("provider_rate_limit_until", {})
+        if not isinstance(limits, dict):
+            raise requests.RequestException("Invalid provider cooldown state")
+        until = limits.get(host)
+        if until is None:
+            return
+        if (isinstance(until, bool) or not isinstance(until, (int, float)) or
+                not math.isfinite(until) or time.time() < until):
+            raise requests.RequestException("Provider rate limit is still active")
+
+    def _record_provider_cooldown(self, host: str, delay: float | None) -> None:
+        limits = self._rate_state.setdefault("provider_rate_limit_until", {})
+        if not isinstance(limits, dict):
+            raise requests.RequestException("Invalid provider cooldown state")
+        deadline = time.time() + delay if delay is not None else None
+        if deadline is None or not math.isfinite(deadline):
+            limits[host] = "unknown"
+        else:
+            prior = limits.get(host)
+            if isinstance(prior, (int, float)) and not isinstance(prior, bool) and math.isfinite(prior):
+                deadline = max(prior, deadline)
+            limits[host] = deadline
+        self._finish_provider_request(host)
+
+    def _begin_provider_request(self, host: str) -> None:
+        pending = self._rate_state.setdefault("provider_requests_pending", {})
+        if not isinstance(pending, dict):
+            raise requests.RequestException("Invalid provider request state")
+        pending[host] = True
+        self._persist_rate_state()
+
+    def _finish_provider_request(self, host: str) -> None:
+        pending = self._rate_state.get("provider_requests_pending", {})
+        pending.pop(host, None)
+        if not pending:
+            self._rate_state.pop("provider_requests_pending", None)
+        try:
+            self._persist_rate_state()
+        except Exception:
+            self._rate_state.setdefault("provider_requests_pending", {})[host] = True
+            raise
 
     def get(self, url: str, **kwargs) -> requests.Response:
         """GET with exponential backoff on 5xx and 429."""
@@ -34,66 +92,100 @@ class HTTPClient:
         return self._request("POST", url, **kwargs)
 
     @staticmethod
-    def _retry_after_delay(resp: requests.Response, fallback: float) -> float:
-        """Read the provider's delay-seconds or HTTP-date, falling back on invalid input."""
+    def _retry_after_delay(resp: requests.Response) -> float | None:
+        """Return a verified delay, or None when the provider's deadline is unknown."""
         raw = resp.headers.get("Retry-After")
-        if raw is None:
-            return fallback
+        if not isinstance(raw, str):
+            return None
         raw = raw.strip()
-        if raw.isascii() and raw.isdecimal():
-            return float(raw)
         try:
+            if raw.isascii() and raw.isdecimal():
+                delay = float(raw)
+                return delay if math.isfinite(delay) else None
             retry_at = parsedate_to_datetime(raw)
-        except (TypeError, ValueError, OverflowError):
-            return fallback
-        if retry_at.tzinfo is None:
-            retry_at = retry_at.replace(tzinfo=timezone.utc)
-        return max(0.0, retry_at.timestamp() - time.time())
+            if retry_at.tzinfo is None or retry_at.utcoffset() is None:
+                return None
+            return max(0.0, retry_at.timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
 
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
-        host = (urlsplit(url).hostname or '').lower()
-        workday = host.endswith('.myworkdayjobs.com')
-        if workday and host in self._workday_throttled:
-            raise requests.RequestException('Workday host stopped after a rate limit')
+        allow_not_modified = kwargs.pop('allow_not_modified', False) is True
+        host = urlsplit(url).hostname
+        if not host:
+            raise requests.RequestException("Provider URL has no host")
+        host = host.lower()
+        workday = bool(re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.myworkdayjobs\.com", host))
+        if workday and host in self._workday_stopped:
+            raise requests.RequestException("Workday host stopped after a rate limit")
+        self._check_provider_cooldown(host.lower())
         kwargs.setdefault("timeout", self.timeout)
+        # Automatic redirects bypass the destination host's persisted blocker.
+        # Fail closed instead of issuing an unchecked follow-up request.
+        kwargs["allow_redirects"] = False
         last_exc: Exception | None = None
         last_resp: requests.Response | None = None
 
         for attempt in range(self.max_retries + 1):
             try:
+                self._begin_provider_request(host.lower())
                 resp = self.session.request(method, url, **kwargs)
-                if workday and resp.status_code == 429:
-                    self._workday_throttled.add(host)
-                    logger.warning('Workday host %s rate limited; stopping requests for this scan', host)
-                    resp.raise_for_status()
+                if workday:
+                    self._workday_responses[host] = self._workday_responses.get(host, 0) + 1
+                    if resp.status_code != 429:
+                        logger.info('Workday response host=%s method=%s request=%d status=%d',
+                                    host, method, self._workday_responses[host], resp.status_code)
+                if resp.status_code == 304 and method == 'GET' and allow_not_modified:
+                    self._finish_provider_request(host.lower())
+                    return resp
+                if 300 <= resp.status_code < 400:
+                    self._finish_provider_request(host.lower())
+                    raise requests.HTTPError("Provider redirect requires explicit configuration", response=resp)
                 if resp.status_code >= 500 or resp.status_code == 429:
                     last_resp = resp
+                    delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
+                    if resp.status_code == 429:
+                        if workday:
+                            self._workday_stopped.add(host)
+                        delay = self._retry_after_delay(resp)
+                        self._record_provider_cooldown(host.lower(), delay)
+                        if workday:
+                            if delay is None:
+                                retry = 'missing' if resp.headers.get('Retry-After') is None else 'invalid'
+                            else:
+                                retry = f'seconds={delay}'
+                            logger.warning('Workday response host=%s method=%s request=%d status=429 retry_after=%s',
+                                           host, method, self._workday_responses[host], retry)
+                            resp.raise_for_status()
+                        if delay is None or delay > _MAX_RETRY_AFTER_SECONDS:
+                            logger.warning("Provider returned 429 without a usable bounded retry deadline")
+                            resp.raise_for_status()
+                    else:
+                        self._finish_provider_request(host.lower())
                     if attempt < self.max_retries:
-                        delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
-                        if resp.status_code == 429:
-                            delay = self._retry_after_delay(resp, delay)
-                            if delay > _MAX_RETRY_AFTER_SECONDS:
-                                logger.warning("%s %s returned 429 with Retry-After beyond the wait budget", method, url)
-                                resp.raise_for_status()
-                        logger.warning(
-                            f"{method} {url} → {resp.status_code}; "
-                            f"retrying in {delay}s (attempt {attempt + 1}/{self.max_retries})"
-                        )
+                        if workday:
+                            logger.warning('Workday host=%s method=%s status=%d retrying in %ss (attempt %d/%d)',
+                                           host, method, resp.status_code, delay, attempt + 1, self.max_retries)
+                        else:
+                            logger.warning(
+                                f"{method} {url} → {resp.status_code}; "
+                                f"retrying in {delay}s (attempt {attempt + 1}/{self.max_retries})"
+                            )
                         time.sleep(delay)
                         continue
                     # Final attempt still 5xx / 429
                     resp.raise_for_status()
                 else:
+                    self._finish_provider_request(host.lower())
                     resp.raise_for_status()
                     return resp
             except requests.HTTPError:
                 raise
             except requests.RequestException as e:
                 last_exc = e
-                if attempt < self.max_retries:
-                    delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
-                    logger.warning(f"{method} {url} failed: {e}; retrying in {delay}s")
-                    time.sleep(delay)
+                # The remote response may have been lost, including a 429.
+                # Leave the pre-request marker intact until reconciliation.
+                raise
 
         if last_resp is not None:
             last_resp.raise_for_status()

@@ -56,6 +56,46 @@ def first_job(platform, data=None, **config):
     return list(adapter(platform, **config).fetch())[0]
 
 
+@pytest.mark.parametrize('platform', ['greenhouse', 'ashby'])
+@responses.activate
+def test_partial_invalid_board_keeps_valid_jobs_but_marks_scan_incomplete(platform):
+    data = payload(platform)
+    invalid = copy.deepcopy(data['jobs'][0])
+    invalid['title'] = ''
+    data['jobs'].append(invalid)
+    if platform == 'greenhouse':
+        data['meta']['total'] = len(data['jobs'])
+    responses.add(responses.GET, GH_URL if platform == 'greenhouse' else AS_URL, json=data)
+    instance = adapter(platform)
+    assert list(instance.fetch())
+    assert instance.fetch_errors
+
+
+@pytest.mark.parametrize('platform', ['greenhouse', 'ashby'])
+@responses.activate
+def test_duplicate_board_rows_cannot_establish_absence(platform):
+    data = payload(platform)
+    data['jobs'].append(copy.deepcopy(data['jobs'][0]))
+    if platform == 'greenhouse':
+        data['meta']['total'] = len(data['jobs'])
+    responses.add(responses.GET, GH_URL if platform == 'greenhouse' else AS_URL, json=data)
+    instance = adapter(platform)
+    assert list(instance.fetch())
+    assert instance.fetch_errors
+
+
+@responses.activate
+def test_ashby_missing_visibility_cannot_establish_absence():
+    data = payload('ashby')
+    missing = copy.deepcopy(data['jobs'][0])
+    del missing['isListed']
+    data['jobs'].append(missing)
+    responses.add(responses.GET, AS_URL, json=data)
+    instance = adapter('ashby')
+    assert list(instance.fetch())
+    assert instance.fetch_errors
+
+
 @responses.activate
 @pytest.mark.parametrize('unknown_visibility', [False, True])
 def test_ashby_snapshot_requires_known_visibility_for_freshness(unknown_visibility):
@@ -334,7 +374,7 @@ def test_hourly_salary_not_annualized_and_bonus_equity_not_summed():
 
 def test_existing_config_and_network_cohort_unchanged():
     conf=load_config()
-    assert len(conf.companies)==15 and sum(c['enabled'] for c in conf.companies)==13
+    assert {'Secureframe','Vertex Service Partners'} <= {c['name'] for c in conf.companies if c['enabled']}
     assert {c['name'] for c in conf.companies if c.get('network_priority')} == {
         'Micron','Salesforce','CrowdStrike','Intel','Applied Materials','Western Digital',
         'SanDisk','Plaid','Oracle','Microsoft Research','Microsoft','Amazon','Apple'}
@@ -387,7 +427,7 @@ def test_new_adapters_do_run_dry_run_preserves_state_and_never_posts(tmp_path,mo
     with patch('src.notifier.Notifier.send_job_alert') as send, patch('src.notifier.Notifier.send_summary') as summary:
         assert do_run(args)==0
         send.assert_not_called();summary.assert_not_called()
-    assert state.read_bytes()==before
+    assert json.loads(state.read_bytes())==json.loads(before)
     assert {c.request.method for c in responses.calls}=={'GET'}
     assert len(responses.calls)==2
 
@@ -455,7 +495,7 @@ def test_api_timeout_failure_not_silently_empty():
     with patch('src.http.time.sleep'):
         with pytest.raises(PublicBoardError):
             list(adapter('ashby').fetch())
-    assert len(responses.calls)==2
+    assert len(responses.calls)==1  # a lost response may have been a 429
 
 
 @responses.activate
@@ -474,3 +514,47 @@ def test_greenhouse_mismatched_post_url_id_is_rejected():
     responses.add(responses.GET, GH_URL, json=data)
     with pytest.raises(PublicBoardError):
         list(adapter('greenhouse').fetch())
+
+
+@responses.activate
+def test_greenhouse_list_timestamp_without_detail_is_not_publication_proof():
+    data = payload('greenhouse')
+    data['jobs'][0]['first_published'] = '2026-11-01T09:15:00-05:00'
+    responses.add(responses.GET, GH_URL, json=data)
+    job = list(adapter('greenhouse').fetch())[0]
+    assert job.posted_at is None
+    assert job.posted_at_kind == 'unknown'
+
+
+@responses.activate
+def test_greenhouse_detail_without_timestamp_does_not_inherit_list_value():
+    data = payload('greenhouse')
+    data['jobs'][0]['content'] = ''
+    data['jobs'][0]['first_published'] = '2026-11-01T09:15:00-05:00'
+    detail = copy.deepcopy(data['jobs'][0])
+    detail.pop('first_published')
+    detail['content'] = '<p>Full-time. 0-2 years professional experience.</p>'
+    responses.add(responses.GET, GH_URL, json=data)
+    responses.add(responses.GET, GH_URL + '/101', json=detail)
+    job = list(adapter('greenhouse', detail_limit=1).fetch())[0]
+    assert job.posted_at is None
+    assert job.posted_at_kind == 'unknown'
+
+
+@responses.activate
+def test_greenhouse_detail_429_marks_scan_failed_and_stops_extra_details():
+    data = payload('greenhouse')
+    first = data['jobs'][0]
+    first['content'] = ''
+    second = copy.deepcopy(first)
+    second['id'] = 103
+    second['absolute_url'] = 'https://job-boards.greenhouse.io/example/jobs/103'
+    data['jobs'] = [first, second]
+    data['meta']['total'] = 2
+    responses.add(responses.GET, GH_URL, json=data)
+    responses.add(responses.GET, GH_URL + '/101', status=429, headers={'Retry-After': '3600'})
+    instance = adapter('greenhouse', detail_limit=2)
+    jobs = list(instance.fetch())
+    assert len(jobs) == 2
+    assert instance.fetch_errors
+    assert len(responses.calls) == 2

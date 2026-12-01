@@ -3,12 +3,17 @@ import re
 import time
 import threading
 import logging
+import math
 
 import requests
 
 from src.models import Job
 
 logger = logging.getLogger(__name__)
+
+
+class DeliveryUncertain(Exception):
+    """Discord may have accepted a request without returning an acknowledgement."""
 
 ROLE_TYPE_EMOJI = {
     "internship": "🎓",
@@ -148,7 +153,7 @@ def _display_url(value: object, limit: int) -> str | None:
     return url if len(url.encode("utf-16-le")) // 2 <= limit else None
 
 
-def build_job_embed(job: Job) -> dict:
+def build_job_embed(job: Job, freshness=None) -> dict:
     """Build a bounded source-grounded card without changing delivery behavior."""
     title = _safe_text(job.title or "Untitled job", 185)
     company = _safe_text(job.company or "Unknown company", 65)
@@ -197,7 +202,11 @@ def build_job_embed(job: Job) -> dict:
             source_date = date.fromisoformat(job.source_posted_date).isoformat()
         except (TypeError, ValueError):
             pass
-    if job.posted_at is None and source_date:
+    if freshness is not None and freshness.basis == "observed":
+        date_name, date_value = "First observed by Jobbie", _date_text(freshness.observed_at)
+    elif freshness is not None and freshness.basis == "publication":
+        date_name, date_value = "First published", _date_text(freshness.basis_at)
+    elif job.posted_at is None and source_date:
         date_name, date_value = "Source date (time unknown)", source_date
     elif job.posted_at is not None and job.posted_at_kind in ("first_published", "last_published"):
         date_name = "First published" if job.posted_at_kind == "first_published" else "Last published"
@@ -228,6 +237,24 @@ def build_job_embed(job: Job) -> dict:
     embed = {"title": title, "description": description, "fields": fields,
              "footer": {"text": footer or "Source unknown"},
              "color": 0xFEE75C if network else 0x5865F2}
+    role = {"priority": "Priority role", "other_software": "Software role"}.get(job.screening_role)
+    fit = {"strong": "Strong fit", "weak": "Weak fit", "unknown": None}.get(job.screening_fit)
+    if role:
+        parts = [badge, location, role]
+        if fit:
+            parts.append(fit)
+        embed["description"] = "\n".join(parts)
+        compact_fields = [{"name": date_name, "value": date_value, "inline": True}]
+        compensation = _base_compensation(job)
+        if compensation != "Not disclosed":
+            compact_fields.append({"name": "Base compensation", "value": _safe_text(compensation, 500), "inline": False})
+        if not trusted_board:
+            compact_fields.append({"name": "Employer posting", "value": link, "inline": False})
+        embed["fields"] = compact_fields
+        embed["footer"] = {"text": _safe_text(job.id, 100)}
+        if url and url.startswith("https://"):
+            embed["url"] = url
+        return embed
     if url and link.startswith("Open job title"):
         embed["url"] = url
     return embed
@@ -259,38 +286,114 @@ class Notifier:
     def __init__(self, webhook_url: str):
         self._url = webhook_url
         self._bucket = TokenBucket()
+        self._rate_state = {}
+        self._persist_rate_state = lambda: None
 
-    def send_job_alert(self, job: Job, *, guard=None) -> bool:
+    def configure_rate_limit(self, state: dict, persist) -> None:
+        """Share and durably persist a conservative webhook cooldown across runs."""
+        self._rate_state = state
+        self._persist_rate_state = persist
+
+    def _rate_limited(self) -> bool:
+        if "discord_request_pending" in self._rate_state:
+            return True
+        until = self._rate_state.get("discord_rate_limit_until")
+        if until is None:
+            return False
+        if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):
+            return True
+        return time.time() < until
+
+    def _record_rate_limit(self, response) -> float | None:
+        candidates = []
+        values = [response.headers.get("retry-after")]
+        try:
+            body = response.json()
+            if isinstance(body, dict):
+                values.append(body.get("retry_after"))
+        except (ValueError, TypeError):
+            pass
+        for value in values:
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                continue
+            try:
+                delay = float(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(delay) and delay >= 0:
+                candidates.append(delay)
+        delay = max(candidates) if candidates else None
+        until = time.time() + delay if delay is not None else None
+        old = self._rate_state.get("discord_rate_limit_until")
+        if until is None or not math.isfinite(until) or old == "unknown":
+            self._rate_state["discord_rate_limit_until"] = "unknown"
+        else:
+            if isinstance(old, (int, float)) and not isinstance(old, bool) and math.isfinite(old):
+                until = max(until, old)
+            self._rate_state["discord_rate_limit_until"] = until
+        self._finish_request()
+        return delay
+
+    def _begin_request(self) -> None:
+        # An interrupted request may have been rate limited even if no response
+        # reached us. Persist the blocker before the external side effect.
+        self._rate_state["discord_request_pending"] = True
+        self._persist_rate_state()
+
+    def _finish_request(self) -> None:
+        self._rate_state.pop("discord_request_pending", None)
+        try:
+            self._persist_rate_state()
+        except Exception:
+            # Also fail closed in this process; the last durable state remains
+            # pending if the response/deadline could not be persisted.
+            self._rate_state["discord_request_pending"] = True
+            raise
+
+    def send_job_alert(self, job: Job, *, guard=None, freshness=None) -> bool:
         """Send one Discord embed for a job. Returns True on success."""
-        embed = build_job_embed(job)
-        return self._send_embed(embed, guard=guard)
+        embed = build_job_embed(job, freshness=freshness)
+        return self._send_embed(embed, guard=guard, job_delivery=True)
 
     def send_summary(self, title: str, description: str) -> bool:
         """Send a plain text summary embed."""
         embed = {"title": title, "description": description, "color": 0x57F287}
         return self._send_embed(embed)
 
-    def _send_embed(self, embed: dict, *, guard=None) -> bool:
-        """POST the embed to Discord. Handle 429 with retry-after."""
+    def _send_embed(self, embed: dict, *, guard=None, job_delivery=False) -> bool:
+        """POST once, with one bounded retry and a persisted 429 cooldown."""
+        if self._rate_limited():
+            return False
         self._bucket.consume()
         payload = {"embeds": [embed]}
         try:
-            if guard is not None and not guard():
-                return False
-            resp = requests.post(self._url, json=payload, timeout=10, allow_redirects=False)
-            if resp.status_code == 429:
-                retry_after = float(resp.headers.get("retry-after", 5))
-                logger.warning(f"Discord 429 rate limit; sleeping {retry_after}s")
-                time.sleep(retry_after)
-                # Retry once
+            for attempt in range(2):
                 if guard is not None and not guard():
                     return False
+                self._begin_request()
+                if guard is not None and not guard():
+                    self._finish_request()
+                    return False
                 resp = requests.post(self._url, json=payload, timeout=10, allow_redirects=False)
-            if 200 <= resp.status_code < 300:
-                logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
-                return True
-            logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
-            return False
+                if resp.status_code == 429:
+                    retry_after = self._record_rate_limit(resp)
+                    if retry_after is None or retry_after > 30 or attempt:
+                        logger.warning("Discord rate limited; deferring delivery")
+                        return False
+                    logger.warning("Discord rate limited; waiting before one retry")
+                    time.sleep(retry_after)
+                    continue
+                self._finish_request()
+                if 200 <= resp.status_code < 300:
+                    logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
+                    return True
+                if job_delivery and (300 <= resp.status_code < 400 or resp.status_code == 408 or resp.status_code >= 500):
+                    raise DeliveryUncertain("Discord response does not establish delivery outcome")
+                logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
+                return False
         except requests.RequestException as e:
             logger.warning("Discord webhook request failed (%s)", type(e).__name__)
+            if job_delivery:
+                raise DeliveryUncertain("Discord delivery outcome unknown") from None
             return False
+        return False

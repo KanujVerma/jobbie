@@ -37,6 +37,9 @@ def retained_case(tmp_path, *, outcome="ack", ambiguous=False):
     a, b, old = (job(key, now) for key in ("A", "B", "OLD"))
     initial = _empty_state()
     initial.update(policy_version=POLICY_VERSION, first_run_completed_at=(now - timedelta(days=2)).isoformat())
+    from src.freshness import observe_scan, source_key as freshness_source_key
+    baseline = now - timedelta(minutes=20)
+    observe_scan(initial, freshness_source_key(SOURCE), [], baseline, baseline, complete=True)
     mark_backfill_completed(initial, now=now)
     initial["heartbeat_history"] = [{"example": "preserve"}]
     legacy = tmp_path / "retained.json"
@@ -63,13 +66,13 @@ def run_legacy(tmp_path, state_path, jobs, monkeypatch):
     args = SimpleNamespace(config=str(cfg), dry_run=False, verbose=False, company=SOURCE["name"],
                            firehose_first_run=False, summary_first_run=False, rerun_backfill=False)
     sends = []
-    def send(_notifier, posting, *, guard=None):
+    def send(_notifier, posting, **kwargs):
+        assert kwargs['guard']()
         sends.append(posting.source_job_id)
         return True
     def forbidden(*args, **kwargs):
         pytest.fail("rollback fixture attempted network access")
     monkeypatch.setattr("main.load_dotenv", lambda: None)
-    monkeypatch.setattr("main._strict_alert_freshness", lambda *_: True)
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://example.invalid/mock")
     monkeypatch.setenv("JOBBIE_CATALOGUE_MODE", "off")
     monkeypatch.setattr("src.adapters.workday.WorkdayAdapter.fetch", lambda *args, **kwargs: jobs)

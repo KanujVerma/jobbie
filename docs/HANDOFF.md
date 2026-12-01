@@ -1,5 +1,7 @@
 # Jobbie agent handoff
 
+> Historical phase handoff: the material below records earlier work and is not the active plan. `SPEC.md` and `AGENTS.md` supersede conflicting phase instructions and gates; inspect the current branch, runtime, and provider state before acting.
+
 Read AGENTS, STATUS, PHASES, exact specs/prompts, DECISIONS/CONTRACTS/SECURITY/OPERATIONS/EVALS and PHASE-2-ACCEPTANCE. Repository/GitHub is sufficient context; no private resume or prior chat is needed for Phase2.
 
 ## Active scope

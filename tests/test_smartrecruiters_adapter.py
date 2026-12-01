@@ -30,6 +30,33 @@ def _mock_response(data: dict) -> MagicMock:
     return resp
 
 
+def test_screening_detail_uses_matching_official_posting_and_preserves_requirements():
+    adapter = _make_adapter()
+    job = adapter._parse({'id': '123', 'name': 'AI Product Manager'}, datetime.now(timezone.utc))
+    adapter.http.get.return_value = _mock_response({
+        'id': '123', 'active': True, 'company': {'identifier': 'WesternDigital'},
+        'jobAd': {'sections': {'jobDescription': {'text': '<p>Build AI products</p>'},
+                               'qualifications': {'text': '<p>0-1 years</p>'}}}})
+    enriched = adapter.enrich_for_screening(job)
+    assert 'build ai products' in enriched.raw_text
+    assert '0-1 years' in enriched.raw_text
+    assert enriched.id == job.id and enriched.url == job.url
+    adapter.http.get.assert_called_once_with(
+        'https://api.smartrecruiters.com/v1/companies/WesternDigital/postings/123')
+
+
+@pytest.mark.parametrize('payload', [
+    {'id': 'wrong', 'active': True, 'jobAd': {'sections': {'jobDescription': {'text': 'Role'}}}},
+    {'id': '123', 'active': False, 'jobAd': {'sections': {'jobDescription': {'text': 'Role'}}}},
+    {'id': '123', 'active': True, 'jobAd': {'sections': {}}},
+])
+def test_screening_detail_rejects_wrong_inactive_or_missing_posting(payload):
+    adapter = _make_adapter()
+    job = adapter._parse({'id': '123', 'name': 'AI Product Manager'}, datetime.now(timezone.utc))
+    adapter.http.get.return_value = _mock_response(payload)
+    assert adapter.enrich_for_screening(job) is None
+
+
 # ---------------------------------------------------------------------------
 # Fixture
 # ---------------------------------------------------------------------------
@@ -148,6 +175,20 @@ def test_released_date_parsed():
     jobs = list(adapter.fetch())
     expected = datetime(2025, 1, 15, 0, 0, 0, tzinfo=timezone.utc)
     assert jobs[0].posted_at == expected
+    assert jobs[0].posted_at_kind == 'last_published'
+
+
+@pytest.mark.parametrize('value', ['2026-11-20', '2026-11-20T00:00:00', 'invalid'])
+def test_date_without_explicit_timezone_is_not_an_instant(value):
+    adapter = _make_adapter()
+    page = _make_page(1, 0, 1)
+    page['content'][0]['releasedDate'] = value
+    adapter.http.get.return_value = _mock_response(page)
+    item = next(adapter.fetch())
+    assert item.posted_at is None
+    assert item.posted_at_kind == 'unknown'
+    if value == '2026-11-20':
+        assert item.source_posted_date == value
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +241,42 @@ def test_pagination_two_pages():
     jobs = list(adapter.fetch())
     assert len(jobs) == 150
     assert adapter.http.get.call_count == 2
+    assert adapter.complete_scan_evidence is False
+    assert not adapter.fetch_errors
+
+
+@pytest.mark.parametrize('bad', [{}, {'totalFound': 0}, {'totalFound': -1, 'content': []},
+                                  {'totalFound': True, 'content': []}, {'totalFound': 1, 'content': {}}])
+def test_malformed_response_is_not_a_complete_empty_scan(bad):
+    adapter = _make_adapter()
+    adapter.http.get.return_value = _mock_response(bad)
+    assert list(adapter.fetch()) == []
+    assert adapter.fetch_errors
+
+
+def test_early_empty_page_does_not_establish_complete_scan():
+    adapter = _make_adapter()
+    adapter.http.get.side_effect = [_mock_response(_make_page(2, 0, 1)),
+                                    _mock_response(_make_page(2, 1, 0))]
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.fetch_errors
+
+
+def test_duplicate_and_changed_total_keep_valid_rows_but_mark_incomplete():
+    adapter = _make_adapter()
+    adapter.http.get.side_effect = [_mock_response(_make_page(2, 0, 1)),
+                                    _mock_response(_make_page(3, 1, 1))]
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.fetch_errors
+
+
+def test_invalid_row_does_not_hide_valid_rows_or_certify_scan():
+    adapter = _make_adapter()
+    page = _make_page(2, 0, 1)
+    page['content'].append({'name': 'No ID'})
+    adapter.http.get.return_value = _mock_response(page)
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.fetch_errors
 
 
 def test_pagination_page1_params():
@@ -243,3 +320,54 @@ def test_http_error_page1_yields_nothing():
 
     jobs = list(adapter.fetch())
     assert jobs == []
+
+
+def test_complete_single_page_and_empty_response_establish_absence():
+    for page in (_make_page(total=0, offset=0, count=0), _make_page(total=2, offset=0, count=2)):
+        adapter = _make_adapter()
+        adapter.http.get.return_value = _mock_response(page)
+        assert adapter.complete_scan_evidence is False
+        assert len(list(adapter.fetch())) == page['totalFound']
+        assert adapter.complete_scan_evidence is True
+        assert not adapter.fetch_errors
+
+
+def test_single_page_with_invalid_or_duplicate_postings_is_not_complete():
+    for invalid in ('missing', 'duplicate'):
+        adapter = _make_adapter()
+        page = _make_page(total=2, offset=0, count=2)
+        if invalid == 'missing':
+            page['content'][0]['name'] = ''
+        else:
+            page['content'][1]['id'] = page['content'][0]['id']
+        adapter.http.get.return_value = _mock_response(page)
+        list(adapter.fetch())
+        assert adapter.fetch_errors
+        assert adapter.complete_scan_evidence is False
+
+
+def test_partial_iteration_and_later_failed_fetch_never_keep_stale_complete_flag():
+    adapter = _make_adapter()
+    adapter.http.get.return_value = _mock_response(_make_page(total=2, offset=0, count=2))
+    list(adapter.fetch())
+    assert adapter.complete_scan_evidence is True
+    generator = adapter.fetch()
+    next(generator)
+    assert adapter.complete_scan_evidence is False
+    generator.close()
+    adapter.http.get.side_effect = requests.Timeout('synthetic')
+    assert list(adapter.fetch()) == []
+    assert adapter.complete_scan_evidence is False
+
+
+@pytest.mark.parametrize('overrides', [
+    {'offset': None}, {'offset': False}, {'limit': None}, {'limit': 0},
+    {'limit': True}, {'limit': 101}, {'limit': 1},
+])
+def test_unreliable_single_page_metadata_never_proves_absence(overrides):
+    adapter = _make_adapter()
+    page = _make_page(total=2, offset=0, count=2)
+    page.update(overrides)
+    adapter.http.get.return_value = _mock_response(page)
+    list(adapter.fetch())
+    assert adapter.complete_scan_evidence is False

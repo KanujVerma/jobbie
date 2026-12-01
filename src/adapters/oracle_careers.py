@@ -38,6 +38,9 @@ _DEFAULT_LIMIT = 25
 class OracleAdapter(BaseAdapter):
     source_platform = "oracle_careers"
 
+    # Offset pagination has no documented stable snapshot guarantee.
+    complete_scan_evidence = False
+
     @staticmethod
     def validate_source_config(config: dict) -> None:
         if config.get("site_number") is None:
@@ -80,6 +83,8 @@ class OracleAdapter(BaseAdapter):
             rows, total = envelope.get("requisitionList"), envelope.get("TotalJobsCount")
             if not isinstance(rows, list) or type(total) is not int or total < 0:
                 raise PublicBoardError("Oracle finder has invalid job list/total")
+            if len(rows) > limit or len(rows) > max(0, total - offset):
+                self.record_fetch_error("INCONSISTENT_PAGE_SIZE")
             if prior_total is not None and prior_total != total:
                 self.record_fetch_error("SEARCH_TOTAL_CHANGED")
             prior_total = total

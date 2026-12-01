@@ -1,0 +1,6 @@
+[
+  "CREATE TABLE atomic_state (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, revision INTEGER NOT NULL, snapshot TEXT NOT NULL, snapshot_digest TEXT NOT NULL, safety TEXT NOT NULL, safety_digest TEXT NOT NULL, identity_delta TEXT NOT NULL)",
+  "CREATE TABLE atomic_identity (url TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  "CREATE TRIGGER atomic_identity_insert AFTER INSERT ON atomic_state BEGIN\n        INSERT INTO atomic_identity(url,value) SELECT key,value FROM json_each(NEW.identity_delta);\n    END",
+  "CREATE TRIGGER atomic_identity_update AFTER UPDATE OF identity_delta ON atomic_state BEGIN\n        DELETE FROM atomic_identity WHERE url IN (SELECT key FROM json_each(NEW.identity_delta) WHERE type='null');\n        INSERT INTO atomic_identity(url,value) SELECT key,value FROM json_each(NEW.identity_delta) WHERE type!='null'\n        ON CONFLICT(url) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value;\n    END"
+]

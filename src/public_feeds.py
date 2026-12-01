@@ -1,11 +1,14 @@
-"""Bounded optional JSON leads. Rights/owner gates precede every network read."""
+"""Bounded optional JSON and CSV leads with documented source rights."""
 from __future__ import annotations
 
 import hashlib
+import csv
+import io
+import itertools
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,6 +17,7 @@ import requests
 import yaml
 
 from src.adapters.public_board import public_https_url
+from src.database_state import StateOutcomeUnknown
 from src.http import HTTPClient
 from src.job_identity import canonical_job_url
 
@@ -72,6 +76,103 @@ def _text(value, limit=512):
     return value.strip() or None
 
 
+def _cache_signature(source):
+    return hashlib.sha256(json.dumps(source,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def _cache_rows(leads):
+    result=[]
+    for lead in leads:
+        row=asdict(lead)
+        for key in ('observed_at','feed_updated_at','reported_posted_at'):
+            row[key]=row[key].isoformat() if row[key] is not None else None
+        result.append(row)
+    return result
+
+
+def _restore_cache(source, previous):
+    if previous.get('cache_signature') != _cache_signature(source):
+        return None
+    rows=previous.get('cached_leads')
+    if not isinstance(rows,list) or len(rows)>MAX_ITEMS:
+        return None
+    result=[]
+    try:
+        for original in rows:
+            row=dict(original)
+            for key in ('observed_at','feed_updated_at','reported_posted_at'):
+                if row.get(key) is not None:
+                    row[key]=_time(row[key])
+                    if row[key] is None:raise ValueError('invalid cached date')
+            lead=FeedLead(**row)
+            if (lead.source_id!=source['id'] or lead.source_url!=source['endpoint']
+                    or not public_https_url(lead.url) or lead.observed_at is None
+                    or lead.confirmation_status!='lead' or lead.employer_posted_at is not None):
+                raise ValueError('invalid cached lead')
+            result.append(lead)
+        return result
+    except (TypeError,ValueError,KeyError):
+        return None
+
+
+def search_cached_leads(state, text, sources, *, now=None, limit=100):
+    """Search retained, unverified leads without a network request."""
+    if not isinstance(state,dict) or not isinstance(text,str) or type(limit) is not int or not 1<=limit<=1000:
+        raise ValueError('invalid feed search')
+    now=now or datetime.now(timezone.utc)
+    query=text.casefold().strip(); found=[]
+    for source in sources:
+        if not isinstance(source,dict) or source.get('enabled') is not True or (source.get('rights') or {}).get('status')!='permitted':
+            continue
+        try:_config(source,now)
+        except (KeyError,TypeError,ValueError):continue
+        previous=state.get(source.get('id'),{})
+        if not isinstance(previous,dict):continue
+        for lead in _restore_cache(source,previous) or []:
+            if query and query not in ' '.join(x or '' for x in (lead.employer,lead.title,lead.location)).casefold():continue
+            found.append(_cache_rows([lead])[0])
+            if len(found)>=limit:return found
+    return found
+
+
+def candidate_boards(leads):
+    """Group ATS board candidates; feed claims do not prove employer ownership."""
+    result = {}
+    for lead in leads:
+        if not isinstance(lead, dict) or not isinstance(lead.get('employer'), str):
+            continue
+        url = public_https_url(lead.get('url'))
+        if not url:
+            continue
+        parsed = urlsplit(url)
+        parts = [part for part in parsed.path.split('/') if part]
+        if parsed.hostname in {'boards.greenhouse.io', 'job-boards.greenhouse.io'}:
+            if len(parts) != 3 or parts[1] != 'jobs' or not parts[2].isdigit():
+                continue
+            provider, host = 'greenhouse', 'job-boards.greenhouse.io'
+        elif parsed.hostname == 'jobs.ashbyhq.com':
+            if len(parts) != 2 or not re.fullmatch(r'[A-Za-z0-9-]{1,100}', parts[1]):
+                continue
+            provider, host = 'ashby', 'jobs.ashbyhq.com'
+        else:
+            continue
+        slug = parts[0]
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug):
+            continue
+        key = provider, slug.casefold()
+        group = result.setdefault(key, {'provider': provider, 'board_id': slug,
+            'board_url': f'https://{host}/{slug}', 'employers': [], 'source_ids': [],
+            'lead_count': 0, 'ownership': 'unverified'})
+        name = lead['employer'].strip()
+        if name and name not in group['employers']:
+            group['employers'].append(name)
+        source_id = lead.get('source_id')
+        if isinstance(source_id, str) and source_id not in group['source_ids']:
+            group['source_ids'].append(source_id)
+        group['lead_count'] += 1
+    return list(result.values())
+
+
 def load_manifest(path):
     with open(path,'rb') as file:
         raw=file.read(1024*1024+1)
@@ -90,12 +191,13 @@ def _config(source, now):
     endpoint=source.get('endpoint')
     p=urlsplit(endpoint) if isinstance(endpoint,str) else None
     if not public_https_url(endpoint) or not p or p.hostname!='raw.githubusercontent.com' or p.query or p.fragment or '%' in p.path:
-        raise ValueError('feed endpoint must be a fixed public raw.githubusercontent.com JSON URL')
+        raise ValueError('feed endpoint must be a fixed public raw.githubusercontent.com URL')
     parts=p.path.strip('/').split('/')
-    if len(parts)<4 or not p.path.endswith('.json') or any(x in ('.','..','') for x in parts):
-        raise ValueError('invalid public feed endpoint path')
-    if source.get('format')!='json':
+    fmt=source.get('format')
+    if fmt not in {'json','csv'}:
         raise ValueError('unsupported feed format')
+    if len(parts)<4 or not p.path.endswith('.'+fmt) or any(x in ('.','..','') for x in parts):
+        raise ValueError('invalid public feed endpoint path')
     cadence=source.get('refresh_seconds',3600)
     if type(cadence) is not int or not 3600<=cadence<=86400*7:
         raise ValueError('feed refresh must be 1 hour..7 days')
@@ -106,15 +208,12 @@ def _config(source, now):
     allowed={'id','company','title','location','url','posted_at','official_req_id'}
     if not isinstance(fields,dict) or set(fields)-allowed or any(not isinstance(v,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',v) for v in fields.values()):
         raise ValueError('invalid flat feed field mapping')
-    rights=source['rights'];approval=source['owner_approval']
+    rights=source['rights']
     if not public_https_url(rights.get('url')) or not _text(rights.get('basis'),600):
         raise ValueError('feed data permission evidence is required')
-    for value in [rights.get('checked_at'),approval.get('approved_at')]:
-        stamp=_time(value)
-        if stamp is None or stamp>now+timedelta(minutes=5):
-            raise ValueError('feed permission/approval timestamp invalid')
-    if not _text(approval.get('reference'),600):
-        raise ValueError('exact source approval reference required')
+    stamp=_time(rights.get('checked_at'))
+    if stamp is None or stamp>now+timedelta(minutes=5):
+        raise ValueError('feed permission timestamp invalid')
     return endpoint,cadence,key,fields
 
 
@@ -128,20 +227,30 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
     if not isinstance(rights,dict):
         report['status']='invalid_config';return [],report
     if rights.get('status')!='permitted':report['gates'].append('BLOCKED_SOURCE_RIGHTS')
-    if not isinstance(approval,dict) or approval.get('endpoint')!=source.get('endpoint'):
-        report['gates'].append('BLOCKED_APPROVAL')
     if source.get('enabled') is not True or report['gates']:
         return [],report
     try:
         if not isinstance(sid,str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}',sid):
             raise ValueError('invalid feed ID')
         endpoint,cadence,key,fields=_config(source,now)
+        prior_approval = {}
+        if isinstance(approval,dict) and approval.get('endpoint') == endpoint:
+            approved_at = _time(approval.get('approved_at'))
+            try:
+                reference = _text(approval.get('reference'),600)
+            except ValueError:
+                reference = None
+            if (approved_at is not None and approved_at <= now + timedelta(minutes=5)
+                    and reference):
+                prior_approval = {'owner_reference':reference,'owner_approved_at':approval['approved_at'],
+                                  'approved_endpoint':endpoint}
         previous=state.get(sid,{})
         if not isinstance(previous,dict):raise ValueError('corrupt feed health')
+        cached=_restore_cache(source,previous)
         last=previous.get('last_attempt_at')
         if last is not None and _time(last) is None:raise ValueError('corrupt feed health timestamp')
         if last and (now-_time(last)).total_seconds()<cadence:
-            report['status']='not_due';return [],report
+            report['status']='not_due';return cached or [],report
     except (TypeError,ValueError):
         report['status']='invalid_config';return [],report
     if not allow_network:
@@ -150,7 +259,20 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
     response=None
     state[sid]={**previous,'last_attempt_at':now.isoformat()}
     try:
-        response=client.get(endpoint,allow_redirects=False,stream=True)
+        options={'allow_redirects':False,'stream':True}
+        etag=previous.get('etag')
+        if (cached is not None and isinstance(etag,str) and 0<len(etag)<=512
+                and all(32<=ord(ch)<=126 for ch in etag)):
+            options.update(headers={'If-None-Match':etag},allow_not_modified=True)
+        response=client.get(endpoint,**options)
+        if response.status_code==304:
+            if cached is None or 'headers' not in options:raise ValueError('unexpected not-modified response')
+            invalid=previous.get('cached_invalid_count',0)
+            if type(invalid) is not int or invalid<0:raise ValueError('invalid cached source status')
+            report.update(status='partial' if invalid else 'not_modified',not_modified=True,
+                          returned_count=len(cached),invalid_count=invalid)
+            state[sid]['last_partial_at' if invalid else 'last_success_at']=now.isoformat()
+            return cached,report
         if response.status_code!=200:
             raise requests.HTTPError('feed HTTP failure',response=response)
         chunks=[];size=0
@@ -160,8 +282,18 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
             chunks.append(chunk)
         raw=b''.join(chunks)
         def reject_constant(_):raise ValueError('non-finite feed JSON')
-        payload=json.loads(raw,parse_constant=reject_constant)
-        rows=payload.get(key) if key is not None and isinstance(payload,dict) else payload if key is None else None
+        if source['format']=='csv':
+            reader=csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline=''))
+            names=reader.fieldnames
+            if (not names or len(names)>100 or any(not isinstance(n,str) or not n for n in names)
+                    or len(set(names))!=len(names)):
+                raise ValueError('invalid CSV columns')
+            rows=list(itertools.islice(reader,MAX_ITEMS+1))
+            if any(None in row for row in rows):raise ValueError('invalid CSV row')
+            payload=None
+        else:
+            payload=json.loads(raw,parse_constant=reject_constant)
+            rows=payload.get(key) if key is not None and isinstance(payload,dict) else payload if key is None else None
         if not isinstance(rows,list) or len(rows)>MAX_ITEMS:raise ValueError('invalid/bounded feed rows')
         updated=_time(payload.get('updated_at')) if isinstance(payload,dict) else None
         digest=hashlib.sha256(raw).hexdigest();leads=[];seen={}
@@ -169,7 +301,11 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
             if not isinstance(row,dict):raise ValueError('feed row must be an object')
             def field(name):return row.get(fields.get(name,name))
             url=public_https_url(field('url'))
-            if not url:raise ValueError('feed lead URL is unsafe or missing')
+            if not url:
+                if source['format']=='csv':
+                    report['invalid_count']+=1
+                    continue
+                raise ValueError('feed lead URL is unsafe or missing')
             canonical=canonical_job_url(url)
             identifier=field('id')
             if identifier is not None:
@@ -194,13 +330,21 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
                 location=location,url=url,observed_at=now,source_blob_sha256=digest,
                 feed_updated_at=updated,reported_posted_at=instant,reported_posted_date=calendar,official_req_id=req,
                 rights_metadata={'status':rights['status'],'url':rights['url'],'basis':rights['basis'],
-                    'checked_at':rights['checked_at'],'owner_reference':approval['reference'],
-                    'owner_approved_at':approval['approved_at'],'approved_endpoint':approval['endpoint'],
+                    'checked_at':rights['checked_at'], **prior_approval,
                     'evidence_kind':'reviewed_configuration_claim'}))
-        report.update(status='ok' if leads else 'empty',returned_count=len(leads),blob_sha256=digest,
+        report.update(status='partial' if report['invalid_count'] else ('ok' if leads else 'empty'),returned_count=len(leads),blob_sha256=digest,
                       observed_at=now.isoformat(),feed_updated_at=updated.isoformat() if updated else None)
-        state[sid].update(last_success_at=now.isoformat(),blob_sha256=digest)
+        state[sid].update(**({'last_partial_at':now.isoformat()} if report['invalid_count'] else {'last_success_at':now.isoformat()}),
+                          blob_sha256=digest,cache_signature=_cache_signature(source),cached_leads=_cache_rows(leads),
+                          cached_invalid_count=report['invalid_count'])
+        received_etag=response.headers.get('ETag')
+        if isinstance(received_etag,str) and 0<len(received_etag)<=512 and all(32<=ord(ch)<=126 for ch in received_etag):
+            state[sid]['etag']=received_etag
+        else:
+            state[sid].pop('etag',None)
         return leads,report
+    except StateOutcomeUnknown:
+        raise
     except Exception as error:
         status=getattr(getattr(error,'response',None),'status_code',None)
         report.update(status='failed',error_type=type(error).__name__,http_status=status if isinstance(status,int) else None)
@@ -223,6 +367,8 @@ def collect_feeds(manifest_path, state, *, http=None, now=None, allow_network=Tr
     for source in sources:
         try:
             found,report=fetch_feed(source,state,http=http,now=now,allow_network=allow_network)
+        except StateOutcomeUnknown:
+            raise
         except Exception as error:
             found=[];report={'source_id':source.get('id'),'status':'failed','returned_count':None,
                              'error_type':type(error).__name__,'gates':[]}

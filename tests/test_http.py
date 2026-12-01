@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+import responses
 
 from src.http import HTTPClient
 
@@ -33,6 +34,101 @@ def make_client(responses: list) -> tuple[HTTPClient, MagicMock]:
     return client, session
 
 
+def test_not_modified_is_allowed_only_for_explicit_conditional_get():
+    client,session=make_client([make_resp(304)])
+    assert client.get('https://example.com/feed',allow_not_modified=True).status_code==304
+    assert 'allow_not_modified' not in session.request.call_args.kwargs
+    client,_=make_client([make_resp(304)])
+    with pytest.raises(requests.HTTPError):client.get('https://example.com/feed')
+    client,_=make_client([make_resp(302)])
+    with pytest.raises(requests.HTTPError):client.get('https://example.com/feed',allow_not_modified=True)
+
+
+@pytest.mark.parametrize(('headers', 'classification'), [
+    ({}, 'missing'),
+    ({'Retry-After': 'secret-invalid-value'}, 'invalid'),
+    ({'Retry-After': '2'}, 'seconds=2.0'),
+])
+def test_workday_observation_stops_after_first_429_without_leaking_content(headers, classification, caplog):
+    client, session = make_client([make_resp(200), make_resp(429, headers), make_resp(200)])
+    state = {}
+    client.configure_rate_limit(state, lambda: None)
+    url = 'https://sample.wd1.myworkdayjobs.com/wday/cxs/private-path?token=synthetic-secret'
+    with caplog.at_level('INFO'), patch('src.http.time.sleep') as sleep:
+        client.post(url)
+        with pytest.raises(requests.HTTPError):
+            client.post(url)
+    assert session.request.call_count == 2
+    sleep.assert_not_called()
+    assert 'request=1 status=200' in caplog.text
+    assert 'request=2' in caplog.text and 'status=429' in caplog.text
+    assert classification in caplog.text
+    assert 'private-path' not in caplog.text
+    assert 'synthetic-secret' not in caplog.text
+    assert 'secret-invalid-value' not in caplog.text
+    assert state['provider_rate_limit_until']['sample.wd1.myworkdayjobs.com'] is not None
+
+
+def test_workday_zero_delay_does_not_reopen_host_during_same_run():
+    client, session = make_client([make_resp(429, {'Retry-After': '0'}), make_resp(200)])
+    with pytest.raises(requests.HTTPError):
+        client.post('https://sample.wd1.myworkdayjobs.com/jobs')
+    with pytest.raises(requests.RequestException):
+        client.get('https://sample.wd1.myworkdayjobs.com/another')
+    assert session.request.call_count == 1
+
+
+def test_workday_real_transport_verbose_logging_omits_url(caplog, monkeypatch):
+    import logging
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import urllib3.util.connection
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(429)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    pool_logger = logging.getLogger('urllib3.connectionpool')
+    monkeypatch.setattr(pool_logger, 'level', logging.DEBUG)
+    connect = urllib3.util.connection.create_connection
+    monkeypatch.setattr(urllib3.util.connection, 'create_connection',
+                        lambda addr, *a, **kw: connect(('127.0.0.1', server.server_port), *a, **kw))
+    try:
+        with caplog.at_level(logging.DEBUG):
+            client = HTTPClient('synthetic')
+            client.session.trust_env = False
+            try:
+                with pytest.raises(requests.HTTPError):
+                    client.get(f'http://sample.wd1.myworkdayjobs.com:{server.server_port}/private-path?token=synthetic-secret')
+            finally:
+                client.session.close()
+        assert 'status=429' in caplog.text
+        assert 'private-path' not in caplog.text
+        assert 'synthetic-secret' not in caplog.text
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+
+
+def test_http_client_keeps_a_stricter_transport_log_level(monkeypatch):
+    import logging
+    pool_logger = logging.getLogger('urllib3.connectionpool')
+    monkeypatch.setattr(pool_logger, 'level', logging.ERROR)
+    client = HTTPClient('synthetic')
+    try:
+        assert pool_logger.getEffectiveLevel() == logging.ERROR
+    finally:
+        client.session.close()
+
+
 class TestRateLimitRetry:
     def test_workday_stops_after_429_and_blocks_further_requests_to_same_host(self):
         throttled = make_resp(429, {'Retry-After': '2'})
@@ -54,7 +150,7 @@ class TestRateLimitRetry:
 
     def test_retries_429_then_returns_success(self):
         """A 429 is transient; the client must retry rather than give up on the company."""
-        client, session = make_client([make_resp(429), make_resp(200)])
+        client, session = make_client([make_resp(429, {'Retry-After': '0'}), make_resp(200)])
 
         with patch("src.http.time.sleep"):
             resp = client.get("https://example.com/jobs")
@@ -95,7 +191,7 @@ class TestRateLimitRetry:
 
     def test_429_on_every_attempt_finally_raises(self):
         """Exhausted retries must surface, not silently return a throttled response."""
-        client, session = make_client([make_resp(429) for _ in range(4)])
+        client, session = make_client([make_resp(429, {'Retry-After': '0'}) for _ in range(4)])
 
         with patch("src.http.time.sleep"):
             with pytest.raises(requests.HTTPError):
@@ -123,3 +219,99 @@ class TestExistingRetryBehaviourUnchanged:
                 client.get("https://example.com/jobs")
 
         assert session.request.call_count == 1
+
+
+def test_provider_429_cooldown_survives_new_client_and_blocks_same_host(monkeypatch):
+    import copy
+    import src.http as module
+    now = [1000.0]
+    monkeypatch.setattr(module.time, 'time', lambda: now[0])
+    limited = make_resp(429, {'Retry-After': '3600'})
+    first, session = make_client([limited])
+    first.max_retries = 0
+    state = {}
+    saved = []
+    first.configure_rate_limit(state, lambda: saved.append(copy.deepcopy(state)))
+    with pytest.raises(requests.HTTPError):
+        first.get('https://example.test/jobs')
+    assert saved
+    second, later_session = make_client([make_resp(200)])
+    second.configure_rate_limit(copy.deepcopy(saved[-1]), lambda: None)
+    now[0] += 3599
+    with pytest.raises(requests.RequestException):
+        second.get('https://example.test/other')
+    later_session.request.assert_not_called()
+    now[0] += 1
+    assert second.get('https://example.test/other').status_code == 200
+
+
+def test_provider_interruption_leaves_persisted_host_blocker():
+    import copy
+    state, snapshots = {}, []
+    client, session = make_client([])
+    client.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
+    session.request.side_effect = SystemExit('interrupted')
+    with pytest.raises(SystemExit):
+        client.get('https://example.test/jobs')
+    restarted, later = make_client([make_resp(200)])
+    restarted.configure_rate_limit(snapshots[-1], lambda: None)
+    with pytest.raises(requests.RequestException):
+        restarted.get('https://example.test/jobs')
+    later.request.assert_not_called()
+
+
+def test_provider_persist_failure_never_sends():
+    client, session = make_client([make_resp(200)])
+    def fail():
+        raise OSError('disk unavailable')
+    client.configure_rate_limit({}, fail)
+    with pytest.raises(OSError):
+        client.get('https://example.test/jobs')
+    session.request.assert_not_called()
+
+
+def test_crash_after_429_before_recording_deadline_remains_blocked(monkeypatch):
+    import copy
+    state, snapshots = {}, []
+    client, _ = make_client([make_resp(429, {'Retry-After': '3600'})])
+    client.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
+    monkeypatch.setattr(client, '_retry_after_delay', lambda *_: (_ for _ in ()).throw(SystemExit('crash')))
+    with pytest.raises(SystemExit):
+        client.get('https://example.test/jobs')
+    restarted, later = make_client([make_resp(200)])
+    restarted.configure_rate_limit(snapshots[-1], lambda: None)
+    with pytest.raises(requests.RequestException):
+        restarted.get('https://example.test/jobs')
+    later.request.assert_not_called()
+
+
+@responses.activate
+@pytest.mark.parametrize('explicit_redirects', [False, True])
+def test_redirect_never_reaches_blocked_destination(explicit_redirects):
+    responses.add(responses.GET, 'https://a.example/jobs', status=302,
+                  headers={'Location': 'https://b.example/jobs'})
+    responses.add(responses.GET, 'https://b.example/jobs', status=200)
+    client = HTTPClient('test')
+    client.configure_rate_limit({'provider_requests_pending': {'b.example': True}}, lambda: None)
+    kwargs = {'allow_redirects': True} if explicit_redirects else {}
+    with pytest.raises(requests.HTTPError):
+        client.get('https://a.example/jobs', **kwargs)
+    assert [call.request.url for call in responses.calls] == ['https://a.example/jobs']
+
+
+@pytest.mark.parametrize('headers', [{}, {'Retry-After': 'invalid'}, {'Retry-After': '-1'}])
+def test_unknown_429_deadline_blocks_restart_without_retry(headers):
+    import copy
+    state, saved = {}, []
+    client, session = make_client([make_resp(429, headers), make_resp(200)])
+    client.configure_rate_limit(state, lambda: saved.append(copy.deepcopy(state)))
+    with patch('src.http.time.sleep') as sleep, pytest.raises(requests.HTTPError):
+        client.get('https://example.test/jobs')
+    assert session.request.call_count == 1
+    sleep.assert_not_called()
+    assert saved[-1]['provider_rate_limit_until']['example.test'] == 'unknown'
+    restarted, later = make_client([make_resp(200)])
+    restarted.configure_rate_limit(saved[-1], lambda: None)
+    with pytest.raises(requests.RequestException):
+        restarted.get('https://example.test/jobs')
+    later.request.assert_not_called()

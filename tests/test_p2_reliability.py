@@ -88,6 +88,66 @@ def test_health_snapshot_has_unknowns_and_omits_raw_errors():
     assert health_report({}, now)['snapshot_stale'] is True
 
 
+def test_health_summary_exposes_partial_source_coverage_independently_of_run_status():
+    from src.health import health_report, render_health_markdown
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    state = {'last_heartbeat': {'finished_at': now.isoformat(), 'adapters_attempted': 13,
+                                'adapters_succeeded': 8, 'adapters_failed': 5,
+                                'complete_source_scans': 3, 'per_adapter_breakdown': {}}}
+    report = health_report(state, now)
+    assert report['source_fetch_status'] == 'degraded'
+    assert (report['sources_attempted'], report['sources_succeeded'], report['sources_failed']) == (13, 8, 5)
+    markdown = render_health_markdown(report)
+    assert '8 of 13' in markdown and '5 failed' in markdown and 'complete scans: 3' in markdown
+
+
+def test_health_summary_does_not_infer_success_from_missing_or_inconsistent_counts():
+    from src.health import health_report
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    assert health_report({}, now)['source_fetch_status'] == 'unknown'
+    for heartbeat in ({'adapters_attempted': 2, 'adapters_succeeded': 1, 'adapters_failed': 0},
+                      {'adapters_attempted': 0, 'adapters_succeeded': 0, 'adapters_failed': 0},
+                      {'adapters_attempted': True, 'adapters_succeeded': 1, 'adapters_failed': 0}):
+        assert health_report({'last_heartbeat': heartbeat}, now)['source_fetch_status'] == 'unknown'
+
+
+def test_successful_fetch_counts_do_not_claim_every_scan_was_complete():
+    from src.health import health_report, render_health_markdown
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    heartbeat = {'adapters_attempted': 2, 'adapters_succeeded': 2, 'adapters_failed': 0,
+                 'complete_source_scans': 1}
+    report = health_report({'last_heartbeat': heartbeat}, now)
+    assert report['source_fetch_status'] == 'all_reported_successful'
+    assert report['complete_source_scans'] == 1
+    assert 'complete scans: 1' in render_health_markdown(report)
+
+
+@pytest.mark.parametrize('rows', [
+    {'a': {'status': 'ok'}, 'b': {'status': 'failed'}},
+    {'a': {'status': 'ok'}},
+    {'a': {'status': 'ok'}, 'b': {'status': 'unknown'}},
+])
+def test_health_summary_does_not_contradict_source_breakdown(rows):
+    from src.health import health_report, render_health_markdown
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    heartbeat = {'adapters_attempted': 2, 'adapters_succeeded': 2, 'adapters_failed': 0,
+                 'per_adapter_breakdown': rows}
+    report = health_report({'last_heartbeat': heartbeat}, now)
+    assert report['source_fetch_status'] == 'unknown'
+    assert report['sources_succeeded'] is None
+    assert 'unknown of unknown succeeded' in render_health_markdown(report)
+
+
+def test_health_summary_accepts_consistent_populated_source_breakdown():
+    from src.health import health_report
+    now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    heartbeat = {'adapters_attempted': 2, 'adapters_succeeded': 1, 'adapters_failed': 1,
+                 'per_adapter_breakdown': {'a': {'status': 'zero'}, 'b': {'status': 'failed'}}}
+    report = health_report({'last_heartbeat': heartbeat}, now)
+    assert report['source_fetch_status'] == 'degraded'
+    assert (report['sources_succeeded'], report['sources_failed']) == (1, 1)
+
+
 def test_failed_send_logs_neither_secret_url_nor_response_body(caplog):
     from unittest.mock import patch
     from src.notifier import Notifier
@@ -207,11 +267,10 @@ def test_corrupt_later_source_health_aborts_before_any_sender(tmp_path, monkeypa
     assert path.read_bytes() == before
 
 
-def test_failed_partial_run_keeps_ack_and_workflow_commits_it(tmp_path, monkeypatch):
-    """A failed scan must keep its failed outcome and its successful-send ledger."""
+def test_failed_partial_run_keeps_existing_ack_without_sending_and_workflow_commits_it(tmp_path, monkeypatch):
+    """A failed scan retains previous acknowledgements without sending new alerts."""
     import dataclasses
     import main
-    monkeypatch.setattr(main, '_strict_alert_freshness', lambda *_: True)
     import yaml
     from pathlib import Path
     from src.adapters.base import BaseAdapter
@@ -229,10 +288,20 @@ def test_failed_partial_run_keeps_ack_and_workflow_commits_it(tmp_path, monkeypa
     state['first_run_completed_at'] = datetime.now(timezone.utc).isoformat()
     state['policy_version'] = POLICY_VERSION
     state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    ack_at = datetime.now(timezone.utc).isoformat()
+    state['companies']['Acme'] = {'seen_jobs': {'earlier-id': {
+        'first_seen': ack_at, 'last_seen': ack_at, 'alerted': True}}}
+    ack = {'alerted_at': ack_at, 'company': 'Acme', 'job_id': 'earlier-id'}
+    state['alerted_urls']['https://example.com/job/earlier'] = ack
     path = tmp_path / 'state.json'
     path.write_text(json.dumps(state))
     config = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
                     companies=[{'name': 'Acme', 'adapter': 'partial', 'config': {}}])
+    from src.freshness import observe_scan, source_key
+    from datetime import timedelta
+    baseline = datetime.now(timezone.utc) - timedelta(minutes=2)
+    observe_scan(state, source_key(config.companies[0]), [], baseline, baseline, complete=True)
+    path.write_text(json.dumps(state))
     sender = MagicMock()
     sender.send_job_alert.return_value = True
     monkeypatch.setattr(main, 'load_config', lambda _: config)
@@ -242,11 +311,12 @@ def test_failed_partial_run_keeps_ack_and_workflow_commits_it(tmp_path, monkeypa
     monkeypatch.setattr(main, 'apply_filter_pipeline', lambda job, *args: (job, []))
     monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://discord.com/api/webhooks/synthetic')
     assert main.do_run(SimpleNamespace(config='unused', dry_run=False)) == 1
-    sender.send_job_alert.assert_called_once()
+    sender.send_job_alert.assert_not_called()
     saved = json.loads(path.read_text())
-    assert saved['companies']['Acme']['seen_jobs']['health-test-1']['alerted'] is True
+    assert saved['companies']['Acme']['seen_jobs']['earlier-id']['alerted'] is True
+    assert saved['alerted_urls']['https://example.com/job/earlier'] == ack
     assert saved['last_heartbeat']['adapters_failed'] == 1
-    assert saved['last_heartbeat']['alert_success_count'] == 1
+    assert saved['last_heartbeat']['alert_success_count'] == 0
 
     steps = yaml.safe_load(Path('.github/workflows/job-alerts.yml').read_text())['jobs']['check']['steps']
     scan = next(step for step in steps if step.get('name') == 'Run job alerts')

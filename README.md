@@ -2,7 +2,7 @@
 
 **Personal, Discord-first new-grad job search assistant.** Canonical repository: [KanujVerma/jobbie](https://github.com/KanujVerma/jobbie).
 
-> **Requirements:** [SPEC.md](SPEC.md) · **Development:** [AGENTS.md](AGENTS.md). This README describes the current Python bot; the specification describes the intended product, not proof of deployment.
+> **Requirements:** [SPEC.md](SPEC.md) · **Development:** [AGENTS.md](AGENTS.md). The deployed bot remains the existing GitHub Actions scanner; changes on a development branch are not a production deployment.
 
 ## Working functionality
 - Python 3.12 job monitors for 15 configured employer sources, 13 enabled and 2 disabled; scheduled by best-effort GitHub Actions plus manual dispatch.
@@ -29,7 +29,7 @@ pytest -q
 python main.py run --company Microsoft --dry-run --verbose
 ```
 
-The dry run is read-only for the persisted state and does not send webhooks. Do not run a real alert scan with a new/empty state unless backfill and delivery are explicitly reviewed.
+The dry run does not send webhooks or persist job observations, but it persists provider request and rate-limit safety state because it makes real source requests. See [rate-limit recovery](docs/RATE_LIMIT_RECOVERY.md). Do not run a real alert scan with a new/empty state unless backfill and delivery are explicitly reviewed.
 
 Actual alerts require the existing `DISCORD_WEBHOOK_URL` secret configured in GitHub Actions. **Never expose webhook credentials** in public issues, commits or logs. `python main.py test-discord` sends a REAL message; use only with an owner-approved test destination.
 
@@ -42,11 +42,6 @@ Actual alerts require the existing `DISCORD_WEBHOOK_URL` secret configured in Gi
 
 ## Current development
 
-[SPEC.md](SPEC.md) defines the intended product and architecture. Earlier phase documents are historical. Changes on a development branch are not a production deployment.
+[SPEC.md](SPEC.md) defines the current product and architecture. Earlier phase plans in `docs/` are historical and do not override it. The candidate includes a guarded Turso ledger, model screening and a Modal entry point; they are not yet deployed. Safe migration of existing delivery history, live screening quality, billing controls and the hosted end-to-end path need verification before activation. The existing GitHub schedule remains in place until a replacement is verified.
 
-Existing public/third-party source access, license and data-rights constraints remain in force. No LinkedIn automation, unsupported resume claims, unpaid job applications or unapproved paid API activity.
-
-## Handoff to any new coding agent
-Start with [AGENTS.md](AGENTS.md) and [SPEC.md](SPEC.md). Earlier phase plans and handoffs provide historical context; verify the current code, GitHub state and live services before claiming implementation or deployment.
-
-The current product, future architecture, contracts, evaluation, privacy, open-source reuse and rollback instructions are linked from [docs/README.md](docs/README.md).
+Keep credentials, personal profile data and webhook URLs outside this public repository. Do not reset delivery history or send unapproved applications or outreach.

@@ -35,13 +35,139 @@ def http_for(payload, status=200):
     return http
 
 
-def test_disabled_rights_and_approval_gates_make_no_requests():
+def test_unknown_persistence_stops_feed_collection_before_next_source(monkeypatch):
+    from src.database_state import StateOutcomeUnknown
+    from src.http import HTTPClient
+    from src.public_feeds import collect_feeds
+    import src.public_feeds as module
+    client = HTTPClient('test', max_retries=0)
+    client.session.request = MagicMock()
+    def fail(): raise StateOutcomeUnknown('synthetic-private-marker')
+    client.configure_rate_limit({}, fail)
+    monkeypatch.setattr(module, 'load_manifest', lambda _: [source(), source(id='second')])
+    state = {}
+    with pytest.raises(StateOutcomeUnknown): collect_feeds('synthetic', state, http=client, now=NOW)
+    assert 'fixture' in state and 'second' not in state
+    client.session.request.assert_not_called()
+
+
+def test_discovered_boards_group_real_ats_links_without_asserting_ownership():
+    from src.public_feeds import candidate_boards
+    leads = [
+        {'employer': 'Example', 'url': 'https://boards.greenhouse.io/example/jobs/123', 'source_id': 'one'},
+        {'employer': 'Example', 'url': 'https://job-boards.greenhouse.io/example/jobs/456', 'source_id': 'two'},
+        {'employer': 'Other', 'url': 'https://jobs.ashbyhq.com/other/abc', 'source_id': 'one'},
+        {'employer': 'Fake', 'url': 'https://jobs.ashbyhq.com.attacker.test/fake/abc', 'source_id': 'one'},
+        {'employer': 'Unsafe', 'url': 'https://u:p@jobs.ashbyhq.com/unsafe/abc', 'source_id': 'one'},
+        {'employer': 'No job', 'url': 'https://boards.greenhouse.io/embed/job_app?for=foo', 'source_id': 'one'},
+    ]
+    result = candidate_boards(leads)
+    assert [(x['provider'], x['board_id']) for x in result] == [('greenhouse', 'example'), ('ashby', 'other')]
+    assert result[0]['lead_count'] == 2
+    assert result[0]['source_ids'] == ['one', 'two']
+    assert all(x['ownership'] == 'unverified' for x in result)
+
+
+def test_disabled_or_unpermitted_sources_make_no_requests():
     http=http_for({'jobs':[row()]})
     for cfg in [source(enabled=False),source(rights={'status':'unknown'}),
-                source(rights={'status':'prohibited'}),source(owner_approval=None)]:
+                source(rights={'status':'prohibited'})]:
         leads,report=fetch_feed(cfg,{},http=http,now=NOW)
         assert leads==[] and report['returned_count'] is None
     http.get.assert_not_called()
+
+
+def test_permitted_source_does_not_need_per_source_owner_approval():
+    http=http_for({'jobs':[row()]})
+    leads,report=fetch_feed(source(owner_approval=None),{},http=http,now=NOW)
+    assert report['status']=='ok' and len(leads)==1
+    assert leads[0].rights_metadata['status']=='permitted'
+    assert 'owner_reference' not in leads[0].rights_metadata
+    http.get.assert_called_once()
+
+
+def test_permitted_label_without_rights_evidence_cannot_enable_source():
+    http=http_for({'jobs':[row()]})
+    leads,report=fetch_feed(source(rights={'status':'permitted'},owner_approval=None),{},http=http,now=NOW)
+    assert not leads and report['status']=='invalid_config'
+    http.get.assert_not_called()
+
+
+def test_csv_source_preserves_unverified_posting_date_and_skips_bad_url():
+    data = ('job_id,company,title,locations,posted,apply_url\n'
+            '1,Example Labs,AI Engineer,United States,2026-11-10,https://example.com/jobs/1\n'
+            '2,Other,Engineer,US,2026-11-10,http://example.com/jobs/2\n').encode()
+    http=MagicMock()
+    http.get.return_value=MagicMock(status_code=200,headers={},iter_content=MagicMock(return_value=[data]))
+    cfg=source(endpoint='https://raw.githubusercontent.com/example/public-jobs/main/jobs.csv',
+               format='csv',rows_key=None,owner_approval=None,
+               field_map={'id':'job_id','location':'locations','posted_at':'posted','url':'apply_url'})
+    leads,report=fetch_feed(cfg,{},http=http,now=NOW)
+    assert report['status']=='partial' and report['invalid_count']==1
+    assert len(leads)==1 and leads[0].reported_posted_date=='2026-11-10'
+    assert leads[0].employer_posted_at is None and leads[0].confirmation_status=='lead'
+
+
+def test_csv_duplicate_header_is_rejected():
+    data=b'id,id,url\n1,2,https://example.com/jobs/1\n'
+    http=MagicMock()
+    http.get.return_value=MagicMock(status_code=200,headers={},iter_content=MagicMock(return_value=[data]))
+    cfg=source(endpoint='https://raw.githubusercontent.com/example/public-jobs/main/jobs.csv',
+               format='csv',rows_key=None,owner_approval=None)
+    leads,report=fetch_feed(cfg,{},http=http,now=NOW)
+    assert not leads and report['status']=='failed'
+
+
+def test_unchanged_feed_reuses_cached_unverified_leads_and_etag():
+    from src.public_feeds import search_cached_leads
+    state={}
+    http=http_for({'jobs':[row()]})
+    http.get.return_value.headers={'ETag':'"v1"'}
+    leads,report=fetch_feed(source(),state,http=http,now=NOW)
+    assert report['status']=='ok' and len(leads)==1
+    before=copy.deepcopy(state)
+    cached,report=fetch_feed(source(),state,http=http,now=NOW+timedelta(minutes=30))
+    assert report['status']=='not_due' and cached==leads and state==before
+    assert search_cached_leads(state,'example',[source()],now=NOW)[0]['confirmation_status']=='lead'
+    response=MagicMock(status_code=304,headers={})
+    http.get.return_value=response
+    cached,report=fetch_feed(source(),state,http=http,now=NOW+timedelta(hours=2))
+    assert report['status']=='not_modified' and report['not_modified'] is True and cached==leads
+    assert http.get.call_args.kwargs['headers']=={'If-None-Match':'"v1"'}
+    response.iter_content.assert_not_called()
+
+
+def test_revoked_rights_prevent_cached_leads_from_being_used():
+    state={}
+    fetch_feed(source(),state,http=http_for({'jobs':[row()]}),now=NOW)
+    leads,report=fetch_feed(source(rights={'status':'prohibited'}),state,http=MagicMock(),now=NOW+timedelta(minutes=1))
+    assert not leads and 'BLOCKED_SOURCE_RIGHTS' in report['gates']
+
+
+def test_feed_search_reads_retained_leads_without_network(tmp_path):
+    import subprocess,sys,yaml
+    state={}
+    fetch_feed(source(),state,http=http_for({'jobs':[row(url='https://boards.greenhouse.io/example/jobs/123')]}),now=NOW)
+    state_file=tmp_path/'state.json'
+    from src.storage import _empty_state
+    ledger=_empty_state();ledger['feed_health']=state
+    state_file.write_text(json.dumps(ledger))
+    manifest=tmp_path/'feeds.yaml'
+    manifest.write_text(yaml.safe_dump({'schema_version':1,'feeds':[source()]}))
+    config=tmp_path/'config.yaml'
+    config.write_text(yaml.safe_dump({'defaults':{'state_path':str(state_file),'public_feeds_manifest':str(manifest)},
+                                     'companies':[],'filters':{}}))
+    result=subprocess.run([sys.executable,'main.py','--config',str(config),'feed-search','--text','Example'],
+                          capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+    rows=json.loads(result.stdout)
+    assert len(rows)==1 and rows[0]['confirmation_status']=='lead'
+    boards=subprocess.run([sys.executable,'main.py','--config',str(config),'feed-search','--boards'],
+                          capture_output=True,text=True)
+    assert boards.returncode==0,boards.stderr
+    found=json.loads(boards.stdout)
+    assert len(found)==1 and found[0]['board_id']=='example'
+    assert found[0]['ownership']=='unverified'
 
 
 @pytest.mark.parametrize('endpoint', ['http://raw.githubusercontent.com/a/b/main/x.json',
@@ -108,7 +234,7 @@ def test_refresh_interval_uses_health_without_network():
     fetch_feed(source(),state,http=http_for({'jobs':[row()]}),now=NOW)
     http=http_for({'jobs':[row('2')]})
     leads,r=fetch_feed(source(),state,http=http,now=NOW+timedelta(minutes=30))
-    assert not leads and r['status']=='not_due'
+    assert [lead.source_record_id for lead in leads]==['1'] and r['status']=='not_due'
     http.get.assert_not_called()
 
 
@@ -135,8 +261,9 @@ def test_lead_requires_exact_approved_employer_job_confirmation():
     assert confirm_lead(leads[0],[official_job()],{'name':'Other','enabled':True},now=NOW) is None
 
 
-def test_default_manifest_is_off_and_has_explicit_rights_block():
+def test_unverified_default_feeds_remain_off_with_explicit_rights_block():
     feeds=load_manifest('public-feeds.yaml')
+    feeds=[f for f in feeds if f['id'] != 'headcount-entry-level']
     assert len(feeds)==3 and all(f['enabled'] is False for f in feeds)
     http=MagicMock()
     for f in feeds:
@@ -218,7 +345,6 @@ def test_corrupt_optional_health_is_reported_without_reset():
 
 def test_optional_feed_failure_does_not_drop_original_delivery(tmp_path,monkeypatch):
     import main
-    monkeypatch.setattr(main, '_strict_alert_freshness', lambda *_: True)
     from src.config import Config
     from src.storage import _empty_state,POLICY_VERSION
     from types import SimpleNamespace
@@ -231,6 +357,11 @@ def test_optional_feed_failure_does_not_drop_original_delivery(tmp_path,monkeypa
     cfg=Config(defaults={'state_path':str(path),'request_delay_seconds':[0,0],
                          'public_feeds_manifest':'fixture.yaml'},filters={},companies=[
                              {'name':'Example Labs','adapter':'official','config':{}}])
+    from src.freshness import observe_scan, source_key
+    from datetime import timedelta
+    baseline=datetime.now(timezone.utc)-timedelta(minutes=2)
+    observe_scan(state,source_key(cfg.companies[0]),[],baseline,baseline,complete=True)
+    path.write_text(json.dumps(state))
     sender=MagicMock();sender.send_job_alert.return_value=True
     monkeypatch.setattr(main,'load_config',lambda _:cfg)
     monkeypatch.setattr(main,'ADAPTER_REGISTRY',{'official':Official})
@@ -246,14 +377,16 @@ def test_optional_feed_failure_does_not_drop_original_delivery(tmp_path,monkeypa
     assert saved['last_heartbeat']['optional_feeds'][0]['status']=='failed'
 
 
-def test_feed_cli_defaults_to_off_without_production_mutation():
+def test_feed_cli_defaults_to_no_network_without_production_mutation():
     import subprocess,sys,hashlib
     from pathlib import Path
     before={p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in ['companies.yaml','state/seen_jobs.json']}
     r=subprocess.run([sys.executable,'main.py','feed-check','--manifest','public-feeds.yaml'],capture_output=True,text=True)
     assert r.returncode==0,r.stderr
     data=json.loads(r.stdout)
-    assert data['leads']==[] and all(x['status']=='disabled' for x in data['sources'])
+    assert data['leads']==[]
+    assert next(x for x in data['sources'] if x['source_id']=='headcount-entry-level')['status']=='network_not_allowed'
+    assert all(x['status']=='disabled' for x in data['sources'] if x['source_id']!='headcount-entry-level')
     assert before=={p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in before}
 
 

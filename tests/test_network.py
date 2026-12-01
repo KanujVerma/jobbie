@@ -64,20 +64,21 @@ def _make_sample_job(**kwargs) -> Job:
 
 
 class TestNetworkCohortConfig:
-    """Validate exact 13 enabled flagged and 2 disabled unflagged companies in companies.yaml."""
+    """Preserve the original network cohort as discovered employers are added."""
 
     def test_exact_13_enabled_and_2_disabled(self):
         config = load_config("companies.yaml")
         enabled_companies = [c for c in config.companies if c.get("enabled", True)]
         disabled_companies = [c for c in config.companies if not c.get("enabled", True)]
 
-        assert len(enabled_companies) == 13
         assert len(disabled_companies) == 2
 
         enabled_names = {c["name"] for c in enabled_companies}
         disabled_names = {c["name"] for c in disabled_companies}
 
-        assert enabled_names == ORIGINAL_13_COMPANIES
+        assert ORIGINAL_13_COMPANIES <= enabled_names
+        discovered = [c for c in enabled_companies if c['name'] not in ORIGINAL_13_COMPANIES]
+        assert all(not c.get('network_priority',False) for c in discovered)
         assert disabled_names == DISABLED_2_COMPANIES
 
     def test_original_13_have_network_priority_and_unconfirmed_referral(self):

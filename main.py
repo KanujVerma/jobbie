@@ -13,7 +13,6 @@ from dotenv import load_dotenv
 from src.config import load_config, validate_config
 from src.adapters import ADAPTER_REGISTRY, browser_required
 from src.storage import (
-    POLICY_VERSION,
     StateCorruptionError,
     load_state,
     save_state,
@@ -21,17 +20,13 @@ from src.storage import (
     mark_first_run_complete,
     classify_jobs,
     mark_alerted,
-    mark_cap_suppressed,
     update_last_checked,
     prune_seen_jobs,
-    normalize_url,
     is_url_alerted,
     record_alerted_url,
-    is_backfill_pending,
-    mark_backfill_completed,
-    get_backfill_candidates,
     record_review_job,
     remove_review_job,
+    normalize_url,
 )
 from src.health import (
     update_health,
@@ -45,15 +40,99 @@ from src.health import (
 from src.http import HTTPClient
 from src.browser import BrowserClient
 from src.notifier import Notifier
-from src.filtering import apply_filter_pipeline
+from src.filtering import apply_filter_pipeline, apply_screening_prefilter
 from src.scheduler import run_loop
 from src.source_migration import apply_source_baseline, validate_source_revision
-from src.freshness import assess_freshness, observe_scan, source_key
+from src.freshness import observe_scan, assess_freshness, source_key
+from src.job_identity import canonical_job_url
 from src.public_feeds import collect_feeds, confirm_lead, build_official_index
 from src.catalogue_cli import add_catalogue_parser, cmd_catalogue
 from src.catalogue_shadow import ShadowBridge
 from src.catalogue_operations import add_shadow_parser, cmd_shadow
 from contextlib import ExitStack
+
+
+def _register_database_close(resources, db):
+    """Close once without masking an in-flight interruption or driver error."""
+    from src.database_state import StateOutcomeUnknown
+    from src.turso_migration import _is_control_signal
+    def close(_type, original, _traceback):
+        try:
+            db.close()
+        except BaseException as error:
+            if original is not None:
+                if _is_control_signal(error) and not _is_control_signal(original):
+                    raise
+                return False
+            if _is_control_signal(error):
+                raise
+            raise StateOutcomeUnknown('database close outcome unknown') from None
+        return False
+    resources.push(close)
+
+
+def _register_database_release(resources, database):
+    """Retain an uncertain lock outcome without replacing cancellation."""
+    from src.database_state import StateOutcomeUnknown
+    from src.turso_migration import _is_control_signal
+    def release(_type, original, _traceback):
+        if database.unknown:
+            return False
+        try:
+            database.release()
+        except BaseException as error:
+            database.unknown = True
+            logging.getLogger(__name__).error('Database release outcome unknown; reconcile before restart')
+            if original is not None:
+                if _is_control_signal(error) and not _is_control_signal(original):
+                    raise
+                return False
+            if _is_control_signal(error):
+                raise
+            raise StateOutcomeUnknown('database release outcome unknown') from None
+        return False
+    resources.push(release)
+
+
+def _local_database(args, resources):
+    """Select an explicitly configured ledger."""
+    path = vars(args).get('database_sqlite')
+    atomic_path = vars(args).get('database_atomic_sqlite')
+    remote_url = vars(args).get('database_turso_url')
+    token_file = vars(args).get('database_token_file')
+    if sum((path is not None, atomic_path is not None, remote_url is not None)) > 1:
+        raise ValueError('select only one database')
+    if token_file is not None and remote_url is None:
+        raise ValueError('token file requires a Turso database')
+    if path is None and atomic_path is None and remote_url is None:
+        return None
+    if vars(args).get('database_writers_stopped') is not True:
+        raise ValueError('database selection requires independently stopped legacy writers')
+    if remote_url is not None:
+        from src.turso_runtime import open_turso_state
+        from src.private_files import _token_from_file
+        token = _token_from_file(token_file) if token_file else os.getenv('TURSO_AUTH_TOKEN', '')
+        if not token:
+            raise ValueError('Turso credential required')
+        store = open_turso_state(remote_url, token)
+        _register_database_close(resources, store.db)
+        return store
+    chosen = path if atomic_path is None else atomic_path
+    if not chosen:
+        raise ValueError('database path cannot be empty')
+    import sqlite3
+    from pathlib import Path
+    uri = Path(chosen).resolve().as_uri() + '?mode=rw'
+    db = sqlite3.connect(uri, uri=True, isolation_level=None if atomic_path is not None else '')
+    _register_database_close(resources, db)
+    if atomic_path is not None:
+        from src.atomic_state_prototype import AtomicState
+        store = AtomicState(db)
+    else:
+        from src.database_state import DatabaseState
+        store = DatabaseState(db)
+    store.load()  # Reject an uninitialized or corrupt ledger, never fall back.
+    return store
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -62,20 +141,6 @@ def setup_logging(verbose: bool = False) -> None:
         level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-
-
-def _strict_alert_freshness(job, now, state=None):
-    """Allow only a verifiable first-publication instant inside 24 hours."""
-    if state is not None:
-        return assess_freshness(state, job, now).fresh
-    value = job.posted_at
-    if (job.source_platform != 'greenhouse' or job.posted_at_kind != 'first_published'
-            or job.source_posted_date is not None or not isinstance(value, datetime)
-            or value.tzinfo is None or value.utcoffset() is None
-            or now.tzinfo is None or now.utcoffset() is None):
-        return False
-    age = (now - value).total_seconds()
-    return 0 <= age < 24 * 60 * 60
 
 
 def cmd_validate_config(args) -> int:
@@ -115,32 +180,96 @@ def cmd_needs_browser(args) -> int:
 
 
 def cmd_test_discord(args) -> int:
+    from src.database_state import StateOutcomeUnknown
+    try:
+        with ExitStack() as resources:
+            result = _cmd_test_discord(args, resources)
+        if result == 0:
+            print('Discord test message sent successfully.')
+        return result
+    except StateOutcomeUnknown:
+        print('ERROR: Database outcome unknown; reconcile before restart.', file=sys.stderr)
+        return 1
+
+
+def _cmd_test_discord(args, resources) -> int:
     load_dotenv()
     webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "")
     if not webhook_url:
         print("ERROR: DISCORD_WEBHOOK_URL is not set.")
         return 1
 
+    try:
+        config = load_config(args.config)
+        state_path = config.defaults.get("state_path", "state/seen_jobs.json")
+        database = _local_database(args, resources)
+        if database is None:
+            state = load_state(state_path, raise_on_corrupt=True, persist_migration=False)
+            persist = lambda: save_state(state, state_path)
+        else:
+            database.acquire()
+            _register_database_release(resources, database)
+            state, revision = database.load()
+            def persist():
+                nonlocal revision
+                revision = database.save_safety(state, revision)
+    except Exception as error:
+        print(f"ERROR: Cannot safely load delivery state ({type(error).__name__}).")
+        return 1
     notifier = Notifier(webhook_url)
+    notifier.configure_rate_limit(state, persist)
     ok = notifier.send_summary(
         title="🧪 Job Alert Bot — Test",
         description="Webhook is working correctly. Bot is configured.",
     )
     if ok:
-        print("Discord test message sent successfully.")
         return 0
     else:
         print("ERROR: Failed to send Discord test message.")
         return 1
 
 
-def do_run(args) -> int:
-    with ExitStack() as resources:
-        return _do_run(args, resources)
+def do_run(args, *, database=None, screening=None) -> int:
+    from src.database_state import StateOutcomeUnknown
+    try:
+        return _run_with_resources(args, database=database, screening=screening)
+    except StateOutcomeUnknown:
+        logging.getLogger(__name__).error('Database outcome unknown; stopping run')
+        return 1
 
 
-def _do_run(args, resources) -> int:
+def _run_with_resources(args, *, database=None, screening=None) -> int:
     load_dotenv()
+    with ExitStack() as resources:
+        if database is None:
+            try:
+                database = _local_database(args, resources)
+            except Exception as error:
+                logging.getLogger(__name__).error('Cannot select database (%s)', type(error).__name__)
+                return 1
+        if database is not None and screening is None and getattr(args, 'dry_run', False) is not True:
+            from src.turso_atomic_lab import TursoLabState
+            if isinstance(database, TursoLabState):
+                try:
+                    from src.screening_runtime import configured_screening
+                    screening = configured_screening()
+                except Exception as error:
+                    logging.getLogger(__name__).error('Screening unavailable (%s); refusing a live Turso run', type(error).__name__)
+                    return 1
+        try:
+            result = _do_run(args, resources, database=database, screening=screening)
+        except Exception:
+            if database is not None and database.unknown:
+                logging.getLogger(__name__).error('Database outcome unknown; stopping run')
+                return 1
+            raise
+        if database is not None and database.unknown:
+            logging.getLogger(__name__).error('Database outcome unknown; stopping run')
+            return 1
+        return result
+
+
+def _do_run(args, resources, *, database=None, screening=None) -> int:
     logger = logging.getLogger(__name__)
     run_start = datetime.now(timezone.utc)
 
@@ -158,55 +287,93 @@ def _do_run(args, resources) -> int:
         return 1
 
     state_path = config.defaults.get("state_path", "state/seen_jobs.json")
+    revision = None
+    if database is not None:
+        try:
+            database.acquire()
+        except Exception as error:
+            logger.error("Cannot acquire database writer (%s)", type(error).__name__)
+            return 1
+        _register_database_release(resources, database)
+
+    def read_state(*, raw=False):
+        nonlocal revision
+        if database is None:
+            if raw and os.path.exists(state_path):
+                with open(state_path, encoding="utf-8") as source:
+                    return json.load(source)
+            return load_state(state_path, raise_on_corrupt=True,
+                              persist_migration=not raw and not getattr(args, "dry_run", False))
+        value, revision = database.load()
+        if not raw:
+            from src.storage import migrate_state
+            migrate_state(value)
+        return value
+
+    def write_state(value):
+        nonlocal revision
+        if database is None:
+            save_state(value, state_path)
+        else:
+            revision = database.save(value, revision)
+
+    def write_safety():
+        nonlocal revision
+        if database is None:
+            write_state(state)
+        else:
+            revision = database.save_safety(state, revision)
+
     try:
-        state = load_state(state_path, raise_on_corrupt=True, persist_migration=not getattr(args, "dry_run", False))
-    except StateCorruptionError as e:
-        logger.error(f"Failed to load state: {e}. Aborting run to prevent alert storm.")
+        state = read_state()
+    except Exception as e:
+        logger.error("Failed to load state (%s); aborting run", type(e).__name__)
         return 1
 
     shadow = ShadowBridge(config, state, run_start, dry_run=getattr(args, "dry_run", False))
     resources.callback(shadow.close)
 
     first_run = is_first_run(state)
-    is_new_policy_migration = False
-    if getattr(args, "rerun_backfill", False):
-        is_new_policy_migration = True
-    elif not first_run and is_backfill_pending(state, POLICY_VERSION):
-        is_new_policy_migration = True
 
     ttl_days = int(config.defaults.get("first_seen_ttl_days", 180))
     prune_seen_jobs(state, ttl_days, datetime.now(timezone.utc))
 
-    # Determine notification mode
-    notify = False
-    summary_mode = False
-    if first_run:
-        if getattr(args, "firehose_first_run", False):
-            notify = True
-        elif getattr(args, "summary_first_run", False):
-            summary_mode = True
-        else:
-            notify = False  # silent backfill
-    else:
-        notify = True
+    # Initial imports are silent, including legacy first-run flags.
+    notify = not first_run
 
     # Set up notifier
     webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "")
     notifier = Notifier(webhook_url) if webhook_url else None
+    if notifier is not None:
+        notifier.configure_rate_limit(state, write_safety)
 
     http = HTTPClient(
         user_agent=config.user_agent,
         timeout=15,
         max_retries=3,
     )
+    def persist_provider_limits():
+        if database is not None:
+            write_safety()
+            return
+        if not getattr(args, "dry_run", False):
+            write_state(state)
+            return
+        # A dry run does not commit observations or acknowledgements, but its
+        # real network requests still need crash-safe provider rate protection.
+        # Preserve the original representation when saving only safety fields.
+        persisted = read_state(raw=True)
+        for key in ("provider_rate_limit_until", "provider_requests_pending"):
+            if key in state:
+                persisted[key] = state[key]
+            else:
+                persisted.pop(key, None)
+        write_state(persisted)
+    http.configure_rate_limit(state, persist_provider_limits)
 
-    max_alerts = config.defaults.get("max_alerts_per_run", 25)
     stale_after_hours = float(config.defaults.get("adapter_stale_after_hours", 24))
     alert_count = 0
     alert_failures = 0
-    cap_hit = False
-    summary_jobs = []
-    backfill_jobs: list[Job] = []
     any_company_succeeded = False
     companies_attempted = 0
     company_stats: dict[str, dict] = {}
@@ -216,11 +383,17 @@ def _do_run(args, resources) -> int:
     if feed_manifest:
         feed_state = state.get("feed_health", {})
         feed_leads, feed_reports = collect_feeds(feed_manifest, feed_state, http=http)
+        if database is not None and database.unknown:
+            logger.error('Database outcome unknown after feed collection; stopping run')
+            return 1
         if isinstance(feed_state, dict) and feed_state:
             state["feed_health"] = feed_state
     shadow.leads(feed_leads)
 
-    alerted_urls: set[str] = set()
+    alerted_urls: set[str] = {
+        canonical for key in state.get("alerted_urls", {})
+        if (canonical := canonical_job_url(key)) is not None
+    }
 
     # Determine which companies to process
     companies = config.companies
@@ -235,6 +408,9 @@ def _do_run(args, resources) -> int:
 
     try:
         for company_cfg in companies:
+            if database is not None and database.unknown:
+                logger.error('Database outcome unknown; stopping run')
+                return 1
             if not company_cfg.get("enabled", True):
                 continue
 
@@ -247,8 +423,11 @@ def _do_run(args, resources) -> int:
 
             adapter_cls = ADAPTER_REGISTRY[adapter_key]
             adapter = adapter_cls(cname, company_cfg.get("config", {}), http, browser=browser)
+            if screening is not None and getattr(adapter, 'defer_screening_details', None) is False:
+                adapter.defer_screening_details = True
 
             fetched = []
+            observation_times = {}
             companies_attempted += 1
             fetch_error: str | None = None
             adapter_succeeded = False
@@ -256,11 +435,24 @@ def _do_run(args, resources) -> int:
             scan_started_at = datetime.now(timezone.utc)
             try:
                 for job in adapter.fetch():
+                    if database is not None and database.unknown:
+                        logger.error('Database outcome unknown during source fetch; stopping run')
+                        return 1
                     fetched.append(job)
+                    url = canonical_job_url(job.url)
+                    if url:
+                        observation_times.setdefault(url, datetime.now(timezone.utc))
                 adapter_succeeded = True
             except Exception as e:
+                if database is not None and database.unknown:
+                    logger.error('Database outcome unknown after source fetch; stopping run')
+                    return 1
                 fetch_error = str(e)
                 logger.error(f"{cname}: fetch failed: {e}", exc_info=True)
+
+            if database is not None and database.unknown:
+                logger.error('Database outcome unknown after source fetch; stopping run')
+                return 1
 
             query_errors = getattr(adapter, "fetch_errors", [])
             if isinstance(query_errors, list) and query_errors:
@@ -268,9 +460,10 @@ def _do_run(args, resources) -> int:
                 fetch_error = ", ".join(query_errors)
             any_company_succeeded = any_company_succeeded or adapter_succeeded
             fetch_duration = round(time.monotonic() - fetch_start, 2)
-            observe_scan(state, source_key(company_cfg), fetched, scan_started_at, datetime.now(timezone.utc),
-                         complete=adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True,
-                         successful=adapter_succeeded)
+            freshness_scan_complete = adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True
+            observe_scan(state, source_key(company_cfg), fetched, scan_started_at,
+                         datetime.now(timezone.utc), complete=freshness_scan_complete,
+                         observation_times=observation_times, successful=adapter_succeeded)
             shadow.observe(company_cfg, fetched, adapter_succeeded)
             if feed_leads:
                 official_index = build_official_index(fetched, company_cfg)
@@ -321,29 +514,24 @@ def _do_run(args, resources) -> int:
                 fetch_succeeded=adapter_succeeded,
             )
             source_config = company_cfg.get("config", {})
+            # Date filtering belongs at delivery; keep older eligible jobs available
+            # for manual discovery and do not treat approximate dates as instants.
+            discovery_filters = dict(config.filters, freshness_hours=0)
             is_network = bool(company_cfg.get("network_priority", False))
             cohort = str(company_cfg.get("cohort", "discovered"))
             referral_status = str(company_cfg.get("referral_status", "unconfirmed" if is_network else "unavailable"))
 
-            # Keep individual alert candidate matching strictly bound to standard freshness (48h)
-            # Decouple widened 7-day backfill candidate set so historical postings (48-168h) do not enter alert_candidates
-            backfill_filters = None
-            if is_new_policy_migration:
-                backfill_filters = dict(config.filters)
-                backfill_filters["freshness_hours"] = max(
-                    float(config.filters.get("freshness_hours", 48)), 7 * 24.0
-                )
-
             matched = []
-            backfill_matched = []
             review_count = 0
             excluded_count = 0
             filter_reasons = {}
             reason_counts = Counter()
             loop_now = datetime.now(timezone.utc)
             for job in fetched:
-                # Normal pipeline evaluation (standard 48h freshness threshold for individual alerts)
-                filtered_job, reasons = apply_filter_pipeline(job, config.filters, source_config)
+                if screening is not None:
+                    filtered_job, reasons = apply_screening_prefilter(job, discovery_filters)
+                else:
+                    filtered_job, reasons = apply_filter_pipeline(job, discovery_filters, source_config)
                 if filtered_job is not None:
                     import dataclasses
                     filtered_job = dataclasses.replace(
@@ -353,24 +541,8 @@ def _do_run(args, resources) -> int:
                         referral_status=referral_status,
                     )
                     matched.append(filtered_job)
-                    if backfill_filters is not None:
-                        backfill_matched.append(filtered_job)
                     remove_review_job(state, job.id)
                 else:
-                    # If pending migration/backfill, check if eligible under widened 7-day backfill freshness
-                    if backfill_filters is not None:
-                        bf_job, _ = apply_filter_pipeline(job, backfill_filters, source_config)
-                        if bf_job is not None:
-                            import dataclasses
-                            bf_job = dataclasses.replace(
-                                bf_job,
-                                network_priority=is_network,
-                                cohort=cohort,
-                                referral_status=referral_status,
-                            )
-                            backfill_matched.append(bf_job)
-                            remove_review_job(state, job.id)
-
                     # Check why filtered_job was None
                     is_needs_review = any("needs_review" in r for r in reasons)
                     is_excluded = any("excluded" in r for r in reasons) or any("location: dropped" in r for r in reasons)
@@ -418,6 +590,7 @@ def _do_run(args, resources) -> int:
                 "review": review_count,
                 "excluded": excluded_count,
                 "fetch_duration_seconds": fetch_duration,
+                "freshness_scan_complete": freshness_scan_complete,
                 "filter_reason_counts": dict(reason_counts),
                 "source_revision": company_cfg.get("source_revision"),
                 "source_baseline_scan": source_baseline_pending,
@@ -431,7 +604,7 @@ def _do_run(args, resources) -> int:
             }
 
             # Classify against first_seen state for individual alerts
-            freshness_hours = float(config.filters.get("freshness_hours", 48))
+            freshness_hours = 24.0
             now = loop_now
             projection = shadow.project(company_cfg, fetched, matched, state, freshness_hours, now)
             alert_candidates = classify_jobs(
@@ -440,72 +613,102 @@ def _do_run(args, resources) -> int:
             )
             shadow.compare(company_cfg, matched, alert_candidates, projection, state)
 
+            for job in matched:
+                if not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
+                    record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
+
             actually_alerted: list = []
             cap_suppressed_jobs: list = []
             alerted = 0
 
             for job in alert_candidates:
                 delivery_outcome = "skipped"
-                if not _strict_alert_freshness(job, datetime.now(timezone.utc), state):
-                    record_review_job(state, job, ['freshness: unverified for alert'], now)
-                    shadow.delivery(company_cfg, job, delivery_outcome, now)
-                    continue
-                if notify and not getattr(args, "dry_run", False):
-                    if not cap_hit:
-                        if alert_count >= max_alerts:
-                            cap_hit = True
-                            cap_suppressed_jobs.append(job)
-                            delivery_outcome = "capped"
-                            if notifier:
-                                notifier.send_summary(
-                                    title="⚠️ Alert Cap Reached",
-                                    description=f"Max alerts per run ({max_alerts}) reached. Remaining jobs silenced.",
-                                )
-                        else:
-                            url_key = normalize_url(job.url)
-                            if url_key and (url_key in alerted_urls or is_url_alerted(job.url, state)):
-                                logger.info(
-                                    "%s: %r already alerted under another company or prior run (%s) — not sending twice.",
-                                    cname, job.title, job.url,
-                                )
-                                actually_alerted.append(job)
-                                delivery_outcome = "dedup"
-                            else:
-                                if notifier is None:
-                                    logger.warning(
-                                        "%s: %r alert not delivered (no DISCORD_WEBHOOK_URL set).",
-                                        cname, job.title,
-                                    )
-                                    sent = False
-                                else:
-                                    try:
-                                        sent = notifier.send_job_alert(
-                                            job, guard=lambda: _strict_alert_freshness(job, datetime.now(timezone.utc), state))
-                                    except Exception as exc:
-                                        logger.error("%s: %r alert exception: %s", cname, job.title, exc)
-                                        sent = False
-
-                                if sent:
-                                    delivery_outcome = "ack"
-                                    if url_key:
-                                        alerted_urls.add(url_key)
-                                        record_alerted_url(job.url, cname, job.id, state, now)
-                                    alert_count += 1
-                                    alerted += 1
-                                    actually_alerted.append(job)
-                                else:
-                                    delivery_outcome = "failed"
-                                    alert_failures += 1
+                evidence = assess_freshness(state, job, datetime.now(timezone.utc))
+                if notify and adapter_succeeded and not getattr(args, "dry_run", False) and evidence.fresh:
+                    url_key = canonical_job_url(job.url)
+                    indexed_alert = database.identity(normalize_url(job.url)) if database and url_key else None
+                    if url_key and (indexed_alert is not None or url_key in alerted_urls or is_url_alerted(job.url, state)):
+                        actually_alerted.append(job)
+                        delivery_outcome = "dedup"
+                    elif url_key in state.get("delivery_attempts", {}):
+                        logger.warning("%s: delivery outcome unknown; reconciliation required before retry", cname)
                     else:
-                        delivery_outcome = "capped"
-                        cap_suppressed_jobs.append(job)
-                elif summary_mode:
-                    summary_jobs.append(job)
+                        if screening is not None:
+                            if notifier is None:
+                                record_review_job(state, job, ["screening: delivery unavailable"], loop_now)
+                                shadow.delivery(company_cfg, job, "skipped", now)
+                                continue
+                            enrich = getattr(adapter, 'enrich_for_screening', None)
+                            if callable(enrich):
+                                detailed_job = enrich(job)
+                                if detailed_job is None:
+                                    company_stats[cname]['screening_detail_failures'] = (
+                                        company_stats[cname].get('screening_detail_failures', 0) + 1)
+                                    record_review_job(state, job, ["screening: employer detail unavailable"], loop_now)
+                                    shadow.delivery(company_cfg, job, "skipped", now)
+                                    continue
+                                job = detailed_job
+                                if not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
+                                    record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
+                                    shadow.delivery(company_cfg, job, "skipped", now)
+                                    continue
+                            decision = screening.evaluate(job, state, lambda: write_state(state))
+                            if decision.route != "alert":
+                                record_review_job(state, job, ["screening: retained for manual discovery"], loop_now)
+                                shadow.delivery(company_cfg, job, "skipped", now)
+                                continue
+                            # Model latency must never extend the freshness window.
+                            evidence = assess_freshness(state, job, datetime.now(timezone.utc))
+                            if not evidence.fresh:
+                                record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
+                                shadow.delivery(company_cfg, job, "skipped", now)
+                                continue
+                            job = dataclasses.replace(job, screening_role=decision.role_category,
+                                                      screening_fit=decision.profile_fit)
+                        sent = False
+                        uncertain = False
+                        if notifier is not None:
+                            # Persist the intent before the side effect. If the
+                            # process stops after POST, the next run must not
+                            # silently retry an unacknowledged delivery.
+                            attempts = state.setdefault("delivery_attempts", {})
+                            attempts[url_key] = {"status": "uncertain", "created_at": datetime.now(timezone.utc).isoformat()}
+                            try:
+                                write_state(state)
+                            except Exception as exc:
+                                logger.error("Cannot persist delivery intent (%s); refusing to send", type(exc).__name__)
+                                return 1
+                            try:
+                                guard = lambda: adapter_succeeded and assess_freshness(state, job, datetime.now(timezone.utc)).fresh
+                                sent = notifier.send_job_alert(job, guard=guard, freshness=evidence)
+                            except Exception as exc:
+                                uncertain = True
+                                logger.warning("%s: delivery outcome unknown (%s); reconciliation required", cname, type(exc).__name__)
+                        if sent:
+                            delivery_outcome = "ack"
+                            if url_key:
+                                alerted_urls.add(url_key)
+                                record_alerted_url(job.url, cname, job.id, state, datetime.now(timezone.utc))
+                            mark_alerted([job], cname, state)
+                            state.get("delivery_attempts", {}).pop(url_key, None)
+                            alert_count += 1
+                            alerted += 1
+                            actually_alerted.append(job)
+                        else:
+                            if not uncertain:
+                                state.get("delivery_attempts", {}).pop(url_key, None)
+                                delivery_outcome = "failed"
+                            alert_failures += 1
+                        if notifier is not None:
+                            try:
+                                write_state(state)
+                            except Exception as exc:
+                                logger.error("Cannot persist delivery result (%s); stopping", type(exc).__name__)
+                                return 1
                 shadow.delivery(company_cfg, job, delivery_outcome, now)
 
             # Persist first_seen state (always) and alert status (only when not dry-run)
             mark_alerted(actually_alerted, cname, state)
-            mark_cap_suppressed(cap_suppressed_jobs, cname, state)
             update_last_checked(cname, state, now)
             company_stats[cname].update({
                 "candidates": len(alert_candidates),
@@ -518,17 +721,6 @@ def _do_run(args, resources) -> int:
                 cname, company_stats[cname]["status"], len(fetched), len(matched),
                 review_count, excluded_count, len(alert_candidates), alerted, fetch_duration,
             )
-
-            # Collect bounded backfill candidates if pending migration
-            # Kept separate from alert_candidates: historical postings (48-168h) appear in backfill summary, not individual alerts
-            if is_new_policy_migration and not source_baseline_pending:
-                company_backfill_candidates = get_backfill_candidates(backfill_matched, state, loop_now, lookback_days=7)
-                alerted_urls_this_run = {normalize_url(j.url) for j in actually_alerted}
-                company_backfill_candidates = [
-                    j for j in company_backfill_candidates
-                    if normalize_url(j.url) not in alerted_urls_this_run
-                ]
-                backfill_jobs.extend(company_backfill_candidates)
 
             if getattr(args, "verbose", False):
                 if config.filters.get("mode") == "new_grad_full_time":
@@ -551,21 +743,8 @@ def _do_run(args, resources) -> int:
             browser.close()
 
     # Summary mode: send one embed (legacy first run)
-    summary_jobs = [job for job in summary_jobs if _strict_alert_freshness(job, datetime.now(timezone.utc), state)]
-    if summary_mode and summary_jobs and notifier and not getattr(args, "dry_run", False):
-        desc_lines = [f"Found {len(summary_jobs)} new jobs on first run:"]
-        for j in summary_jobs[:20]:
-            desc_lines.append(f"• {j.company}: {j.title}")
-        notifier.send_summary(
-            title="📋 First Run Summary",
-            description="\n".join(desc_lines),
-        )
-
-    # Historical backfill and review entries lack verified 24-hour freshness;
-    # retain them for local discovery instead of sending them to Discord.
+    # Historical jobs are retained for manual discovery, never sent as a backfill.
     summary_ack_count = set()
-    if is_new_policy_migration:
-        logger.info("Historical backfill retained for local discovery; no historical alerts sent")
 
     if first_run and any_company_succeeded:
         mark_first_run_complete(state)
@@ -609,11 +788,11 @@ def _do_run(args, resources) -> int:
 
     if not getattr(args, "dry_run", False):
         try:
-            save_state(state, state_path)
+            write_state(state)
             shadow.legacy_saved(True)
         except Exception as e:
             shadow.legacy_saved(False)
-            logger.error(f"Failed to save state: {e}")
+            logger.error("Failed to save state (%s)", type(e).__name__)
             return 1
 
     # Backstop against silent death.
@@ -636,18 +815,83 @@ def cmd_run(args) -> int:
     return do_run(args)
 
 
-def cmd_health(args) -> int:
+def cmd_health(args, *, database=None) -> int:
     """Read an existing snapshot without polling employers or constructing a sender."""
+    with ExitStack() as resources:
+        return _cmd_health(args, resources, database)
+
+
+def _cmd_health(args, resources, database):
     try:
-        config = load_config(args.config)
-        state = load_state(config.defaults.get("state_path", "state/seen_jobs.json"),
-                           raise_on_corrupt=True, persist_migration=False)
+        if database is None:
+            database = _local_database(args, resources)
+        if database is None:
+            config = load_config(args.config)
+            state = load_state(config.defaults.get("state_path", "state/seen_jobs.json"),
+                               raise_on_corrupt=True, persist_migration=False)
+        else:
+            state, _ = database.load()
         report = health_report(state, datetime.now(timezone.utc))
-    except (OSError, ValueError, StateCorruptionError) as error:
+    except Exception as error:
         print(f"ERROR: cannot read health snapshot ({type(error).__name__})", file=sys.stderr)
         return 1
     print(render_health_markdown(report) if args.format == "markdown" else json.dumps(report, indent=2))
     return 0
+
+
+def cmd_database_import(args):
+    """Import frozen history to an empty remote destination and retain its lock."""
+    try:
+        if vars(args).get('database_writers_stopped') is not True:
+            raise ValueError('independently stopped writers required')
+        from src.turso_migration import _read_source
+        from src.turso_runtime import prepare_empty_turso_state
+        from src.remote_atomic_import import import_frozen_history
+        from src.private_files import _token_from_file
+        source_before, _ = _read_source(args.source)
+        token_file = vars(args).get('database_token_file')
+        token = _token_from_file(token_file) if token_file else os.getenv('TURSO_AUTH_TOKEN', '')
+        if not token:
+            raise ValueError('Turso credential required')
+        with ExitStack() as resources:
+            database = prepare_empty_turso_state(args.database_turso_url, token)
+            _register_database_close(resources, database.db)
+            import_frozen_history(database, args.source, writers_stopped=True, expected_source=source_before)
+        print('History imported; writer lock retained for verification and guarded recovery.')
+        return 0
+    except Exception as error:
+        print(f'ERROR: cannot import history ({type(error).__name__}); preserve destination.', file=sys.stderr)
+        return 1
+
+
+def cmd_database_recovery(args):
+    """Inspect or release an exact stopped-writer checkpoint without state writes."""
+    try:
+        with ExitStack() as resources:
+            database = _local_database(args, resources)
+            if database is None:
+                raise ValueError('database required')
+            source = vars(args).get('source')
+            if source is not None:
+                from src.remote_atomic_import import inspect_frozen_import
+                if any(vars(args).get(key) is not None for key in ('token', 'revision', 'digest')):
+                    raise ValueError('source verification cannot use a supplied checkpoint')
+                checkpoint = inspect_frozen_import(database, source, writers_stopped=args.database_writers_stopped)
+                if args.apply:
+                    database.recover_lock(**checkpoint, writers_stopped=args.database_writers_stopped)
+                    message = 'History matches; lock released. Unresolved delivery outcomes remain blocked.'
+                else:
+                    message = 'History matches; writer lock retained.'
+            elif args.apply:
+                database.recover_lock(args.token, args.revision, args.digest, writers_stopped=args.database_writers_stopped)
+                message = 'Lock released; unresolved delivery and request outcomes remain blocked.'
+            else:
+                message = json.dumps(database.recovery_checkpoint(), sort_keys=True)
+        print(message)
+        return 0
+    except Exception as error:
+        print(f'ERROR: cannot recover database lock ({type(error).__name__})', file=sys.stderr)
+        return 1
 
 
 def _intake_file(path: str, *, issue_text=False):
@@ -708,12 +952,42 @@ def cmd_feed_check(args) -> int:
     return 0
 
 
+def cmd_feed_search(args, *, database=None) -> int:
+    """Search retained unverified feed leads without contacting providers."""
+    from src.public_feeds import candidate_boards, load_manifest, search_cached_leads
+    try:
+        with ExitStack() as resources:
+            config=load_config(args.config)
+            if database is None:
+                database=_local_database(args,resources)
+            if database is None:
+                state=load_state(config.defaults.get('state_path','state/seen_jobs.json'),
+                                 raise_on_corrupt=True,persist_migration=False)
+            else:
+                state,_=database.load()
+            manifest=config.defaults.get('public_feeds_manifest','public-feeds.yaml')
+            rows=search_cached_leads(state.get('feed_health',{}),args.text,load_manifest(manifest),limit=args.limit)
+        print(json.dumps(candidate_boards(rows) if getattr(args, 'boards', False) else rows,
+                         ensure_ascii=False,indent=2))
+        return 0
+    except Exception as error:
+        print(f'ERROR: cannot search retained leads ({type(error).__name__})',file=sys.stderr)
+        return 1
+
+
 def cmd_daemon(args) -> int:
     load_dotenv()
     try:
         config = load_config(args.config)
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to load config: {e}")
+        return 1
+
+    try:
+        with ExitStack() as resources:
+            _local_database(args, resources)
+    except Exception as error:
+        logging.getLogger(__name__).error('Cannot select database (%s)', type(error).__name__)
         return 1
 
     interval = config.defaults.get("schedule_minutes", 15)
@@ -756,9 +1030,13 @@ def main():
     proposal_parser.add_argument("--request", required=True, help="Portable request JSON file, or - for stdin")
     proposal_parser.add_argument("--evidence", help="Manually source-verified evidence JSON file")
     proposal_parser.add_argument("--live-check", action="store_true", help="Read the fixed public ATS endpoint after supplied permission/ownership checks")
-    feed_parser = subparsers.add_parser("feed-check", help="Inspect optional unverified feeds; OFF/rights/owner gates always apply")
+    feed_parser = subparsers.add_parser("feed-check", help="Inspect optional leads; disabled-source and rights checks apply")
     feed_parser.add_argument("--manifest", default="public-feeds.yaml")
     feed_parser.add_argument("--allow-network", action="store_true")
+    feed_search_parser = subparsers.add_parser("feed-search", help="Search retained, unverified feed leads")
+    feed_search_parser.add_argument("--text", default="")
+    feed_search_parser.add_argument("--limit", type=int, default=100)
+    feed_search_parser.add_argument("--boards", action="store_true", help="Group unverified employer board candidates")
     add_catalogue_parser(subparsers)
     add_shadow_parser(subparsers)
 
@@ -769,12 +1047,12 @@ def main():
     )
 
     # test-discord
-    subparsers.add_parser("test-discord", help="Send a test Discord webhook message")
+    discord_parser = subparsers.add_parser("test-discord", help="Send a test Discord webhook message")
 
     # run
     run_parser = subparsers.add_parser("run", help="Run one scrape cycle")
     run_parser.add_argument("--company", help="Only process this company by name")
-    run_parser.add_argument("--dry-run", action="store_true", help="Don't send alerts or save state")
+    run_parser.add_argument("--dry-run", action="store_true", help="Don't send alerts or save observations; provider safety state is saved")
     run_parser.add_argument("--verbose", action="store_true", help="Verbose output")
     run_parser.add_argument(
         "--firehose-first-run",
@@ -814,6 +1092,27 @@ def main():
         help="Force re-running the 7-day migration backfill summary without resetting seen state",
     )
 
+    import_parser = subparsers.add_parser('database-import', help='Import frozen history into an empty Turso database')
+    import_parser.add_argument('--source', required=True)
+    import_parser.add_argument('--database-turso-url', required=True)
+    import_parser.add_argument('--database-token-file')
+    import_parser.add_argument('--database-writers-stopped', action='store_true')
+
+    recovery_parser = subparsers.add_parser('database-recovery', help='Inspect or release a stopped database writer lock')
+    recovery_parser.add_argument('--apply', action='store_true')
+    recovery_parser.add_argument('--token')
+    recovery_parser.add_argument('--revision', type=int)
+    recovery_parser.add_argument('--digest')
+    recovery_parser.add_argument('--source', help='Compare an imported ledger to its frozen source before recovery')
+    for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser, feed_search_parser):
+        database_options = selected.add_mutually_exclusive_group()
+        database_options.add_argument('--database-sqlite', help='Existing local experimental SQLite ledger')
+        database_options.add_argument('--database-atomic-sqlite', help='Existing local atomic SQLite prototype ledger')
+        database_options.add_argument('--database-turso-url', help='Explicit existing Turso ledger URL')
+        selected.add_argument('--database-token-file', help='Owner-only Turso credential file; otherwise TURSO_AUTH_TOKEN')
+        selected.add_argument('--database-writers-stopped', action='store_true',
+                              help='Attest all legacy and previous database writers are stopped')
+
     args = parser.parse_args()
     setup_logging(verbose=getattr(args, "verbose", False))
 
@@ -825,12 +1124,18 @@ def main():
         sys.exit(cmd_test_discord(args))
     elif args.command == "health":
         sys.exit(cmd_health(args))
+    elif args.command == 'database-recovery':
+        sys.exit(cmd_database_recovery(args))
+    elif args.command == 'database-import':
+        sys.exit(cmd_database_import(args))
     elif args.command == "company-request":
         sys.exit(cmd_company_request(args))
     elif args.command == "company-proposal":
         sys.exit(cmd_company_proposal(args))
     elif args.command == "feed-check":
         sys.exit(cmd_feed_check(args))
+    elif args.command == "feed-search":
+        sys.exit(cmd_feed_search(args))
     elif args.command == "catalogue":
         sys.exit(cmd_catalogue(args))
     elif args.command == "catalogue-shadow":
