@@ -176,7 +176,7 @@ def test_reasoning_that_cannot_resolve_experience_retains_job_without_delivery(t
     main, source, original, item, sender, args, path, store, session, _ = prepare(tmp_path, monkeypatch)
     jev = jev_payload()
     jev['answers']['required_experience'].update(choice='unknown', confidence=0.7,
-        probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
+        probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7, 'not_stated': 0.0})
     unresolved = selected(); unresolved['required_experience'] = 'unknown'
     reasoning = {'status': 'completed', 'model': 'gpt-6.2-sol', 'output': [
         {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(unresolved)}]}]}
@@ -195,6 +195,26 @@ def test_reasoning_that_cannot_resolve_experience_retains_job_without_delivery(t
         state, _ = DatabaseState(connection).load()
     assert state['review_queue']
     assert state['companies']['Acme']['seen_jobs']['a']['alerted'] is False
+    assert source.read_bytes() == original
+
+
+def test_complete_posting_with_unstated_experience_and_graduation_can_alert_once(tmp_path, monkeypatch):
+    body = jev_payload()
+    for field in ('required_experience', 'graduation'):
+        body['answers'][field].update(choice='not_stated', confidence=1.0,
+            probabilities={'compatible': 0.0, 'incompatible': 0.0, 'unknown': 0.0, 'not_stated': 1.0})
+    main, source, original, item, sender, args, path, store, session, gate = prepare(
+        tmp_path, monkeypatch, response=Response(200, body))
+    object.__setattr__(item, 'raw_text', 'Full-time software engineer in the United States')
+    object.__setattr__(item, 'description_complete', True)
+    sender.send_job_alert.return_value = True
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert sender.send_job_alert.call_count == 1
+    assert session.post.call_count == 1
+    with sqlite3.connect(path) as connection:
+        state, _ = DatabaseState(connection).load()
+    assert state['companies']['Acme']['seen_jobs']['a']['alerted'] is True
     assert source.read_bytes() == original
 
 

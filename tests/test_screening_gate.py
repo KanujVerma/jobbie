@@ -735,6 +735,43 @@ def test_unknown_eligibility_is_retained_for_review_including_cached_result(fiel
     assert screener.screen.call_count == 1
 
 
+@pytest.mark.parametrize('field', ['required_experience', 'graduation'])
+@pytest.mark.parametrize(('complete', 'route'), [(True, 'alert'), (False, 'defer'), (None, 'defer')])
+def test_absent_requirement_needs_complete_description_including_cached_result(field, complete, route):
+    from dataclasses import replace
+    c = choices(); c[field] = 'not_stated'
+    screener = MagicMock()
+    screener.screen.return_value = ScreeningResult('screened', 'typesafe', 'jev-latest', 'jev-1.14.0', c)
+    screening = gate(screener); state = {}
+    opportunity = replace(job(), description_complete=complete)
+    assert screening.evaluate(opportunity, state, lambda: None).route == route
+    assert screening.evaluate(opportunity, state, lambda: None).route == route
+    assert screener.screen.call_count == 1
+
+
+def test_description_completeness_change_invalidates_cached_decision():
+    from dataclasses import replace
+    c = choices(); c['graduation'] = 'not_stated'
+    screener = MagicMock()
+    screener.screen.return_value = ScreeningResult('screened', 'typesafe', 'jev-latest', 'jev-1.14.0', c)
+    screening = gate(screener); state = {}
+    assert screening.evaluate(replace(job(), description_complete=True), state, lambda: None).route == 'alert'
+    assert screening.evaluate(replace(job(), description_complete=False), state, lambda: None).route == 'defer'
+    assert screener.screen.call_count == 2
+
+
+def test_changed_screening_policy_reassesses_cached_results(monkeypatch):
+    import src.screening_gate as screening_gate
+    screener = MagicMock()
+    screener.screen.return_value = ScreeningResult('screened', 'typesafe', 'jev-latest', 'jev-1.14.0', choices())
+    screening = gate(screener); state = {}
+    monkeypatch.setattr(screening_gate, 'POLICY', 'old-policy')
+    assert screening.evaluate(job(), state, lambda: None).route == 'alert'
+    monkeypatch.setattr(screening_gate, 'POLICY', 'new-policy')
+    assert screening.evaluate(job(), state, lambda: None).route == 'alert'
+    assert screener.screen.call_count == 2
+
+
 def test_screened_alert_is_concise_and_does_not_include_private_profile():
     from dataclasses import replace
     from src.notifier import build_job_embed
