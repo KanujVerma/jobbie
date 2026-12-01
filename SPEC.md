@@ -10,7 +10,7 @@ Optimize for:
 - Reducing application time and effort.
 - Minimal maintenance and infrastructure complexity.
 - Rapid development and iteration.
-- Strictly zero additional out-of-pocket expenditure.
+- No added out-of-pocket infrastructure expenditure; existing Jev API charges are authorized.
 
 Evolve the existing `KanujVerma/jobbie` repository. The project is called Jobbie. Do not rebrand it, create a replacement repository or maintain parallel implementations.
 
@@ -445,12 +445,12 @@ Prevent overlapping production executions and duplicate deliveries using the sim
 
 ## 11. Cost
 
-Strictly zero additional out-of-pocket expenditure.
+No added out-of-pocket infrastructure expenditure. Existing Jev API charges are authorized and are outside the zero-infrastructure-spend requirement. Other paid services remain limited to confirmed existing credits unless separately approved.
 
 Use:
 - Modal's included compute allowance, subject to verified enforceable spending restrictions.
 - Turso's free plan.
-- Existing prepaid Jev credits.
+- The existing Jev API account and authorized charges.
 - Confirmed promotional OpenAI API credits.
 - Free Discord webhooks.
 - Existing ChatGPT subscription authentication for development agents.
@@ -461,9 +461,9 @@ Do not purchase credits, upgrade plans, activate paid features or consume newly 
 
 Do not assume provider budget notifications are hard spending limits.
 
-Verify actual billing behavior, available credits and applicable account settings.
+Verify actual billing behavior, available credits and applicable account settings for services subject to the zero-spend constraint.
 
-If a service cannot be configured to honor the zero-cost requirement, do not deploy that configuration.
+If infrastructure cannot be configured to honor the zero-spend requirement, do not deploy that configuration. The authorized Jev charges are an exception.
 
 When resources are exhausted, defer affected processing safely and report the problem through the operational channel.
 
@@ -667,6 +667,6 @@ Never interpret failed or incomplete scans as evidence that no new jobs exist.
 
 Verify resource consumption using representative successful scans and projected source expansion. Target normal monthly Modal consumption below $15, retaining at least 50% of the included compute allowance as headroom.
 
-Require enforceable zero out-of-pocket spending before production activation.
+Require enforceable zero out-of-pocket infrastructure spending before production activation; authorized Jev API charges are excluded.
 
 Conduct operational verification asynchronously without blocking unrelated implementation work. Do not introduce additional monitoring infrastructure solely to satisfy these requirements.
