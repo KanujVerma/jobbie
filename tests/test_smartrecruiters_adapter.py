@@ -30,6 +30,33 @@ def _mock_response(data: dict) -> MagicMock:
     return resp
 
 
+def test_screening_detail_uses_matching_official_posting_and_preserves_requirements():
+    adapter = _make_adapter()
+    job = adapter._parse({'id': '123', 'name': 'AI Product Manager'}, datetime.now(timezone.utc))
+    adapter.http.get.return_value = _mock_response({
+        'id': '123', 'active': True, 'company': {'identifier': 'WesternDigital'},
+        'jobAd': {'sections': {'jobDescription': {'text': '<p>Build AI products</p>'},
+                               'qualifications': {'text': '<p>0-1 years</p>'}}}})
+    enriched = adapter.enrich_for_screening(job)
+    assert 'build ai products' in enriched.raw_text
+    assert '0-1 years' in enriched.raw_text
+    assert enriched.id == job.id and enriched.url == job.url
+    adapter.http.get.assert_called_once_with(
+        'https://api.smartrecruiters.com/v1/companies/WesternDigital/postings/123')
+
+
+@pytest.mark.parametrize('payload', [
+    {'id': 'wrong', 'active': True, 'jobAd': {'sections': {'jobDescription': {'text': 'Role'}}}},
+    {'id': '123', 'active': False, 'jobAd': {'sections': {'jobDescription': {'text': 'Role'}}}},
+    {'id': '123', 'active': True, 'jobAd': {'sections': {}}},
+])
+def test_screening_detail_rejects_wrong_inactive_or_missing_posting(payload):
+    adapter = _make_adapter()
+    job = adapter._parse({'id': '123', 'name': 'AI Product Manager'}, datetime.now(timezone.utc))
+    adapter.http.get.return_value = _mock_response(payload)
+    assert adapter.enrich_for_screening(job) is None
+
+
 # ---------------------------------------------------------------------------
 # Fixture
 # ---------------------------------------------------------------------------

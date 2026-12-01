@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
 from collections.abc import Iterator
 from datetime import date, datetime, timezone
 
@@ -11,7 +12,8 @@ import requests
 from src.adapters.base import BaseAdapter
 from src.filtering import make_job_id
 from src.models import Job
-from src.adapters.public_board import timestamp
+from src.adapters.public_board import MAX_DESCRIPTION_CHARS, description, timestamp
+from src.database_state import StateOutcomeUnknown
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,48 @@ class SmartRecruitersAdapter(BaseAdapter):
     source_platform = "smartrecruiters"
     # Multi-page offset scans cannot establish a consistent snapshot.
     complete_scan_evidence = False
+
+    def enrich_for_screening(self, job: Job) -> Job | None:
+        """Read the official detail only for a fresh, undelivered candidate."""
+        slug, identity = self.config.get('slug'), job.source_job_id
+        if (not isinstance(slug, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', slug)
+                or not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', identity)):
+            return None
+        try:
+            body = self.http.get(f'https://api.smartrecruiters.com/v1/companies/{slug}/postings/{identity}').json()
+            if not isinstance(body, dict) or body.get('id') != identity or body.get('active') is not True:
+                return None
+            company = body.get('company')
+            if company is not None and (not isinstance(company, dict)
+                    or not isinstance(company.get('identifier'), str)
+                    or company['identifier'].casefold() != slug.casefold()):
+                return None
+            sections = body['jobAd']['sections']
+            if not isinstance(sections, dict):
+                return None
+            parts = []
+            for name in ('companyDescription', 'jobDescription', 'qualifications', 'additionalInformation'):
+                section = sections.get(name)
+                if section is None:
+                    continue
+                if not isinstance(section, dict):
+                    return None
+                if name != 'jobDescription' and section.get('text') in (None, ''):
+                    continue
+                value, complete = description(section.get('text'), is_html=True)
+                if not complete:
+                    return None
+                parts.append(value)
+            if not parts or not isinstance(sections.get('jobDescription'), dict):
+                return None
+            raw = '\n'.join([job.raw_text, *parts]).lower()
+            if len(raw) > MAX_DESCRIPTION_CHARS:
+                return None
+            return replace(job, raw_text=raw, description_complete=True)
+        except StateOutcomeUnknown:
+            raise
+        except (requests.RequestException, ValueError, TypeError, KeyError):
+            return None
 
     def fetch(self) -> Iterator[Job]:
         self.complete_scan_evidence = False
@@ -161,4 +205,6 @@ class SmartRecruitersAdapter(BaseAdapter):
             posted_at_kind="last_published" if posted_at else "unknown",
             source_posted_date=posted_date,
             source_posted_text=released if isinstance(released, str) and not posted_at else None,
+            source_job_id=official_id,
+            description_complete=False,
         )

@@ -13,8 +13,10 @@ import html
 import logging
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import requests
 
@@ -22,8 +24,8 @@ from src.adapters.base import BaseAdapter
 from src.database_state import StateOutcomeUnknown
 from src.eligibility import _check_tech_role, _SENIOR_TITLE_PATTERN, _INTERN_TITLE_PATTERN
 from src.filtering import make_job_id, _check_single_location
-from src.job_identity import canonical_job_url
 from src.models import Job
+from src.adapters.public_board import MAX_DESCRIPTION_CHARS, description
 
 logger = logging.getLogger(__name__)
 
@@ -127,8 +129,55 @@ class WorkdayAdapter(BaseAdapter):
     source_platform = "workday"
     # Only a validated, complete single response can establish prior absence.
     complete_scan_evidence = False
+    defer_screening_details = False
+
+    def enrich_for_screening(self, job: Job) -> Job | None:
+        """Retrieve detail only after a job has passed freshness and deduplication."""
+        if job.description_complete is True:
+            return job
+        if not self.config.get('fetch_details', True):
+            return None
+        path = job.source_job_id
+        site = self.config['site'].strip('/')
+        if not isinstance(path, str):
+            return None
+        if path.startswith(f'/{site}/job/'):
+            path = path[len(site) + 1:]
+        try:
+            parsed = urlsplit(path)
+        except ValueError:
+            return None
+        decoded = unquote(parsed.path)
+        if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or not decoded.startswith('/job/')
+                or any(part in {'.', '..'} for part in decoded.split('/'))
+                or '%' in decoded
+                or any(ord(c) < 32 or c == '\\' for c in decoded)):
+            return None
+        try:
+            detail = _fetch_workday_detail(self.http, self.config['base_url'].rstrip('/'),
+                                          self.config['tenant'], site, path)
+        except requests.HTTPError as exc:
+            self.record_fetch_error(exc)
+            return None
+        if not isinstance(detail, dict):
+            return None
+        body, complete = description(detail.get('jobDescription'), is_html=True)
+        if not complete:
+            return None
+        time_type = detail.get('timeType')
+        raw = '\n'.join(part for part in (body, job.raw_text,
+                        time_type if isinstance(time_type, str) else '') if part).lower()
+        if len(raw) > MAX_DESCRIPTION_CHARS:
+            return None
+        locations = [detail.get('location')]
+        extra = detail.get('additionalLocations')
+        if isinstance(extra, list):
+            locations.extend(extra)
+        location = '; '.join(dict.fromkeys(v.strip() for v in locations if isinstance(v, str) and v.strip()))
+        return replace(job, raw_text=raw, location=location or job.location, description_complete=True)
 
     def fetch(self) -> Iterator[Job]:
+        from src.job_identity import canonical_job_url
         self.complete_scan_evidence = False
         base_url = self.config["base_url"].rstrip("/")
         tenant = self.config["tenant"]
@@ -242,6 +291,7 @@ class WorkdayAdapter(BaseAdapter):
                 raw_text = " ".join(part for part in raw_parts if part)
 
                 role_type = "unknown"
+                description_complete = False
 
                 # Cheap filter check: only fetch CXS detail for promising candidates
                 is_tech, is_nontech, _ = _check_tech_role(title, department, category)
@@ -259,6 +309,7 @@ class WorkdayAdapter(BaseAdapter):
                     and not is_intern
                     and is_us is not False
                     and self.config.get("fetch_details", True)
+                    and not self.defer_screening_details
                 ):
                     try:
                         detail = _fetch_workday_detail(self.http, base_url, tenant, site, external_path)
@@ -271,6 +322,7 @@ class WorkdayAdapter(BaseAdapter):
                         time_type = detail.get("timeType")
                         if clean_desc:
                             raw_text = f"{clean_desc} {raw_text}"
+                            description_complete = True
                         if time_type:
                             raw_text = f"{raw_text} {str(time_type).lower()}"
                             if "intern" in str(time_type).lower():
@@ -309,6 +361,8 @@ class WorkdayAdapter(BaseAdapter):
                     role_type=role_type,
                     priority="normal",
                     matched_keywords=(),
+                    source_job_id=external_path,
+                    description_complete=description_complete,
                     source_posted_date=(posted_at.date().isoformat()
                                         if posted_at and _POSTING_DATE_RE.fullmatch(posted_on.strip())
                                         else None),

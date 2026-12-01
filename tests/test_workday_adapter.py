@@ -265,6 +265,51 @@ def test_workday_incomplete_or_duplicate_single_page_never_proves_absence():
 
 
 @resp_lib.activate
+def test_workday_product_role_detail_is_loaded_for_screening_after_discovery():
+    posting = _make_posting(1)
+    posting['title'] = 'AI Product Manager'
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting], 1), status=200)
+    detail_url = f"{_BASE_URL}/wday/cxs/micron/External{posting['externalPath']}"
+    resp_lib.add(resp_lib.GET, detail_url, json={'jobPostingInfo': {
+        'jobDescription': '<p>Build AI products. 0-1 years.</p>',
+        'location': 'Boise, Idaho, United States'}}, status=200)
+    adapter = _make_adapter()
+    adapter.defer_screening_details = True
+    job = list(adapter.fetch())[0]
+    assert len(resp_lib.calls) == 1
+    enriched = adapter.enrich_for_screening(job)
+    assert 'build ai products' in enriched.raw_text
+    assert enriched.url == job.url and enriched.id == job.id
+    assert len(resp_lib.calls) == 2
+
+
+@resp_lib.activate
+def test_workday_screening_detail_failure_defers():
+    posting = _make_posting(1)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting], 1), status=200)
+    resp_lib.add(resp_lib.GET, f"{_BASE_URL}/wday/cxs/micron/External{posting['externalPath']}", status=429)
+    adapter = _make_adapter()
+    adapter.defer_screening_details = True
+    job = list(adapter.fetch())[0]
+    assert adapter.enrich_for_screening(job) is None
+    assert adapter.fetch_errors == ['HTTP 429']
+
+
+def test_workday_screening_detail_rejects_encoded_path_traversal():
+    from unittest.mock import MagicMock
+    from src.models import Job
+    adapter = _make_adapter()
+    job = Job(id='a', company='Micron', title='Engineer', location='US', department=None,
+              category=None, url=f'{_BASE_URL}/External/job/a/b', source_platform='workday',
+              posted_at=None, detected_at=datetime.now(timezone.utc), raw_text='',
+              role_type='unknown', priority='normal', matched_keywords=(),
+              source_job_id='/job/a/%252e%252e/private')
+    adapter.http.get = MagicMock()
+    assert adapter.enrich_for_screening(job) is None
+    adapter.http.get.assert_not_called()
+
+
+@resp_lib.activate
 def test_reused_workday_adapter_clears_prior_complete_evidence_on_failure():
     resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([], 0), status=200)
     resp_lib.add(resp_lib.POST, _ENDPOINT, status=429)

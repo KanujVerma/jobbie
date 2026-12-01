@@ -89,6 +89,59 @@ def test_jev_incompatible_result_is_not_delivered(tmp_path, monkeypatch):
     sender.send_job_alert.assert_not_called()
 
 
+def test_fresh_job_detail_is_retrieved_before_jev_screening(tmp_path, monkeypatch):
+    from dataclasses import replace
+    main, source, original, item, sender, args, path, store, session, gate = prepare(tmp_path, monkeypatch)
+    enriched = []
+    class Adapter:
+        complete_scan_evidence = True
+        def __init__(self, *args, **kwargs): self.fetch_errors = []
+        def fetch(self): yield item
+        def enrich_for_screening(self, job):
+            enriched.append(job.id)
+            return replace(job, raw_text='actual employer role and qualifications')
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
+    sender.send_job_alert.return_value = True
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert enriched == [item.id]
+    payload = session.post.call_args.kwargs['json']
+    assert 'actual employer role and qualifications' in json.dumps(payload)
+    assert sender.send_job_alert.call_count == 1
+
+
+def test_missing_detail_defers_without_screening_or_delivery(tmp_path, monkeypatch):
+    main, source, original, item, sender, args, path, store, session, gate = prepare(tmp_path, monkeypatch)
+    class Adapter:
+        complete_scan_evidence = True
+        def __init__(self, *args, **kwargs): self.fetch_errors = []
+        def fetch(self): yield item
+        def enrich_for_screening(self, job): return None
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    session.post.assert_not_called()
+    sender.send_job_alert.assert_not_called()
+
+
+def test_freshness_expiring_during_detail_fetch_skips_screening(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    main, source, original, item, sender, args, path, store, session, gate = prepare(tmp_path, monkeypatch)
+    original_assess = main.assess_freshness
+    finished = [False]
+    class Adapter:
+        complete_scan_evidence = True
+        def __init__(self, *args, **kwargs): self.fetch_errors = []
+        def fetch(self): yield item
+        def enrich_for_screening(self, job):
+            finished[0] = True
+            return job
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
+    monkeypatch.setattr(main, 'assess_freshness',
+                        lambda *a: SimpleNamespace(fresh=False) if finished[0] else original_assess(*a))
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    session.post.assert_not_called()
+    sender.send_job_alert.assert_not_called()
+
+
 def test_ambiguous_job_uses_reasoning_once_before_alert(tmp_path, monkeypatch):
     from tests.test_screening_providers import selected
     main, source, original, item, sender, args, path, store, session, _ = prepare(tmp_path, monkeypatch)

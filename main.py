@@ -423,6 +423,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
 
             adapter_cls = ADAPTER_REGISTRY[adapter_key]
             adapter = adapter_cls(cname, company_cfg.get("config", {}), http, browser=browser)
+            if screening is not None and getattr(adapter, 'defer_screening_details', None) is False:
+                adapter.defer_screening_details = True
 
             fetched = []
             observation_times = {}
@@ -636,6 +638,20 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                 record_review_job(state, job, ["screening: delivery unavailable"], loop_now)
                                 shadow.delivery(company_cfg, job, "skipped", now)
                                 continue
+                            enrich = getattr(adapter, 'enrich_for_screening', None)
+                            if callable(enrich):
+                                detailed_job = enrich(job)
+                                if detailed_job is None:
+                                    company_stats[cname]['screening_detail_failures'] = (
+                                        company_stats[cname].get('screening_detail_failures', 0) + 1)
+                                    record_review_job(state, job, ["screening: employer detail unavailable"], loop_now)
+                                    shadow.delivery(company_cfg, job, "skipped", now)
+                                    continue
+                                job = detailed_job
+                                if not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
+                                    record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
+                                    shadow.delivery(company_cfg, job, "skipped", now)
+                                    continue
                             decision = screening.evaluate(job, state, lambda: write_state(state))
                             if decision.route != "alert":
                                 record_review_job(state, job, ["screening: retained for manual discovery"], loop_now)
