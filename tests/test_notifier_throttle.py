@@ -85,6 +85,44 @@ class TestTokenBucket:
 # ---------------------------------------------------------------------------
 
 class TestNotifierSendJobAlert:
+    def test_redirect_is_neither_followed_nor_acknowledged(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+
+        paths = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                paths.append(self.path)
+                self.send_response(307 if self.path == '/webhook' else 204)
+                if self.path == '/webhook':
+                    self.send_header('Location', '/other')
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            notifier = Notifier(f'http://127.0.0.1:{server.server_port}/webhook')
+            assert notifier.send_job_alert(make_job()) is False
+            assert paths == ['/webhook']
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_redirect_after_rate_limit_is_not_acknowledged(self):
+        limited = MagicMock(status_code=429, headers={'retry-after': '0'})
+        redirect = MagicMock(status_code=307, ok=True)
+        with patch('src.notifier.requests.post', side_effect=[limited, redirect]) as post:
+            with patch('src.notifier.time.sleep'):
+                assert Notifier('https://example.test/webhook').send_summary('t', 'd') is False
+        assert all(call.kwargs['allow_redirects'] is False for call in post.call_args_list)
+
     def test_success_returns_true(self):
         mock_resp = MagicMock()
         mock_resp.status_code = 204

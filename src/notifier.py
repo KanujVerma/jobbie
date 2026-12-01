@@ -275,14 +275,14 @@ class Notifier:
         self._bucket.consume()
         payload = {"embeds": [embed]}
         try:
-            resp = requests.post(self._url, json=payload, timeout=10)
+            resp = requests.post(self._url, json=payload, timeout=10, allow_redirects=False)
             if resp.status_code == 429:
                 retry_after = float(resp.headers.get("retry-after", 5))
                 logger.warning(f"Discord 429 rate limit; sleeping {retry_after}s")
                 time.sleep(retry_after)
                 # Retry once
-                resp = requests.post(self._url, json=payload, timeout=10)
-            if resp.ok:
+                resp = requests.post(self._url, json=payload, timeout=10, allow_redirects=False)
+            if 200 <= resp.status_code < 300:
                 logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
                 return True
             logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
