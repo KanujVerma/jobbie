@@ -218,6 +218,7 @@ def test_corrupt_optional_health_is_reported_without_reset():
 
 def test_optional_feed_failure_does_not_drop_original_delivery(tmp_path,monkeypatch):
     import main
+    monkeypatch.setattr(main, '_strict_alert_freshness', lambda *_: True)
     from src.config import Config
     from src.storage import _empty_state,POLICY_VERSION
     from types import SimpleNamespace

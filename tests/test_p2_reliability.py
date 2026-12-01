@@ -211,6 +211,7 @@ def test_failed_partial_run_keeps_ack_and_workflow_commits_it(tmp_path, monkeypa
     """A failed scan must keep its failed outcome and its successful-send ledger."""
     import dataclasses
     import main
+    monkeypatch.setattr(main, '_strict_alert_freshness', lambda *_: True)
     import yaml
     from pathlib import Path
     from src.adapters.base import BaseAdapter

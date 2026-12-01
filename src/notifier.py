@@ -260,27 +260,31 @@ class Notifier:
         self._url = webhook_url
         self._bucket = TokenBucket()
 
-    def send_job_alert(self, job: Job) -> bool:
+    def send_job_alert(self, job: Job, *, guard=None) -> bool:
         """Send one Discord embed for a job. Returns True on success."""
         embed = build_job_embed(job)
-        return self._send_embed(embed)
+        return self._send_embed(embed, guard=guard)
 
     def send_summary(self, title: str, description: str) -> bool:
         """Send a plain text summary embed."""
         embed = {"title": title, "description": description, "color": 0x57F287}
         return self._send_embed(embed)
 
-    def _send_embed(self, embed: dict) -> bool:
+    def _send_embed(self, embed: dict, *, guard=None) -> bool:
         """POST the embed to Discord. Handle 429 with retry-after."""
         self._bucket.consume()
         payload = {"embeds": [embed]}
         try:
+            if guard is not None and not guard():
+                return False
             resp = requests.post(self._url, json=payload, timeout=10, allow_redirects=False)
             if resp.status_code == 429:
                 retry_after = float(resp.headers.get("retry-after", 5))
                 logger.warning(f"Discord 429 rate limit; sleeping {retry_after}s")
                 time.sleep(retry_after)
                 # Retry once
+                if guard is not None and not guard():
+                    return False
                 resp = requests.post(self._url, json=payload, timeout=10, allow_redirects=False)
             if 200 <= resp.status_code < 300:
                 logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)

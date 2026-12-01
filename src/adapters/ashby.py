@@ -19,6 +19,7 @@ from src.adapters.public_board import (
     unique_parts, validate_public_board_config,
 )
 from src.models import Job
+from src.job_identity import canonical_job_url
 
 logger = logging.getLogger(__name__)
 _TYPES = {"FullTime": "full_time", "PartTime": "part_time", "Intern": "internship",
@@ -69,6 +70,7 @@ class AshbyAdapter(BaseAdapter):
         validate_public_board_config("ashby", config)
 
     def fetch(self) -> Iterator[Job]:
+        self.complete_scan_evidence = False
         cfg = validate_public_board_config("ashby", self.config)
         endpoint = f"https://api.ashbyhq.com/posting-api/job-board/{cfg.slug}"
         payload = read_public_json(self.http, endpoint, {"includeCompensation": "true"})
@@ -78,9 +80,13 @@ class AshbyAdapter(BaseAdapter):
         now = datetime.now(timezone.utc)
         jobs: list[Job] = []
         seen: set[str] = set()
+        seen_urls: set[str] = set()
         bad = 0
+        scan_complete = True
         for row in rows:
             if row.get("isListed") is not True:
+                if row.get("isListed") is not False:
+                    scan_complete = False
                 continue  # private-by-link/unlisted/unknown is never discovered publicly
             title = text(row.get("title"))
             job_url = public_https_url(row.get("jobUrl"), cfg.allowed_job_hosts)
@@ -88,6 +94,7 @@ class AshbyAdapter(BaseAdapter):
             url = apply_url or job_url
             if not title or len(title) > 4096 or not url or not job_url:
                 bad += 1
+                scan_complete = False
                 continue
             # Hosted URLs must identify this configured board. Custom employer
             # hosts, when explicitly approved in config, are display-only links.
@@ -95,11 +102,18 @@ class AshbyAdapter(BaseAdapter):
                    urlsplit(u).path.strip("/").split("/")[0] != cfg.slug
                    for u in (url, job_url)):
                 bad += 1
+                scan_complete = False
                 continue
             identity, source_id = _identity(row, job_url, cfg.slug)
             if identity in seen:
+                scan_complete = False
                 continue
             seen.add(identity)
+            canonical = canonical_job_url(url)
+            if canonical is None or canonical in seen_urls:
+                scan_complete = False
+            if canonical is not None:
+                seen_urls.add(canonical)
             plain = text(row.get("descriptionPlain"))
             desc, complete = description(plain if plain else row.get("descriptionHtml"), is_html=not bool(plain))
             locations = [text(row.get("location")), postal_address(row.get("address"))]
@@ -129,4 +143,5 @@ class AshbyAdapter(BaseAdapter):
             logger.warning("Ashby dropped %d records missing valid listed-post identity/title/URL", bad)
             if not jobs:
                 raise PublicBoardError("Ashby response contained invalid postings, not a healthy empty board")
+        self.complete_scan_evidence = scan_complete and not self.fetch_errors
         yield from jobs

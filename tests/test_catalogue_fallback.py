@@ -63,12 +63,13 @@ def run_legacy(tmp_path, state_path, jobs, monkeypatch):
     args = SimpleNamespace(config=str(cfg), dry_run=False, verbose=False, company=SOURCE["name"],
                            firehose_first_run=False, summary_first_run=False, rerun_backfill=False)
     sends = []
-    def send(_notifier, posting):
+    def send(_notifier, posting, *, guard=None):
         sends.append(posting.source_job_id)
         return True
     def forbidden(*args, **kwargs):
         pytest.fail("rollback fixture attempted network access")
     monkeypatch.setattr("main.load_dotenv", lambda: None)
+    monkeypatch.setattr("main._strict_alert_freshness", lambda *_: True)
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://example.invalid/mock")
     monkeypatch.setenv("JOBBIE_CATALOGUE_MODE", "off")
     monkeypatch.setattr("src.adapters.workday.WorkdayAdapter.fetch", lambda *args, **kwargs: jobs)

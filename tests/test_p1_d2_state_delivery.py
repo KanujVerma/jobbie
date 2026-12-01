@@ -294,9 +294,9 @@ companies:
             assert rc == 0
 
         reloaded = json.loads(state_file.read_text())
-        # Backfill completed!
-        assert is_backfill_pending(reloaded, POLICY_VERSION) is False
-        assert is_url_alerted(mock_job.url, reloaded) is True
+        # Historical data remains pending; no stale posting was acknowledged.
+        assert is_backfill_pending(reloaded, POLICY_VERSION) is True
+        assert is_url_alerted(mock_job.url, reloaded) is False
 
     def test_rerun_backfill_flag_re_triggers_backfill(self, tmp_path):
         import json
@@ -344,8 +344,8 @@ companies:
              patch("src.notifier.Notifier.send_summary", return_value=True) as mock_send_summary:
             rc = do_run(args)
             assert rc == 0
-            # Summary was sent
-            assert mock_send_summary.called
+            # Even an explicit rerun cannot send an unverified old posting.
+            assert not mock_send_summary.called
 
 
 class TestPlaidLeverErrorClassification:
@@ -479,6 +479,8 @@ companies:
         state_file.write_text(json.dumps(state))
 
         job_fresh = _make_dummy_job("fresh_role", posted_days_ago=0.5, company="Salesforce", now=now)
+        from dataclasses import replace
+        job_fresh = replace(job_fresh, source_platform='greenhouse', posted_at_kind='first_published')
         job_historical = _make_dummy_job("hist_role", posted_days_ago=4.5, company="Salesforce", now=now)
 
         args = MagicMock(
@@ -493,6 +495,7 @@ companies:
 
         with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/mock"}), \
              patch("src.adapters.workday.WorkdayAdapter.fetch", return_value=[job_fresh, job_historical]), \
+             patch("main._strict_alert_freshness", return_value=True), \
              patch("src.notifier.Notifier.send_job_alert", return_value=True) as mock_send_alert, \
              patch("src.notifier.Notifier.send_summary", return_value=True) as mock_send_summary:
             rc = do_run(args)
@@ -503,11 +506,8 @@ companies:
             alerted_job = mock_send_alert.call_args[0][0]
             assert alerted_job.id == job_fresh.id
 
-            # The backfill summary receives the historical role
-            assert mock_send_summary.called
-            summary_kwargs = mock_send_summary.call_args[1]
-            assert "Phase 1 Policy Backfill" in summary_kwargs.get("title", "")
-            assert "hist_role" in summary_kwargs.get("description", "")
+            # Historical roles remain discoverable locally; no backfill is sent.
+            assert not mock_send_summary.called
 
 
 class TestReviewQueuePreservation:
@@ -663,11 +663,8 @@ companies:
              patch("src.notifier.Notifier.send_summary", return_value=True) as mock_send_summary:
             rc = do_run(args)
             assert rc == 0
-            # Summary delivery must be invoked for the daily review digest
-            assert mock_send_summary.called
-            summary_kwargs = mock_send_summary.call_args[1]
-            assert "Daily Review Digest" in summary_kwargs.get("title", "")
-            assert "Software Engineer II" in summary_kwargs.get("description", "")
+            # The stale review item stays local rather than entering a digest.
+            assert not mock_send_summary.called
 
         # Reload state: the review job must STILL be present in review_queue!
         reloaded = json.loads(state_file.read_text())

@@ -49,6 +49,32 @@ def _page(postings: list[dict], total: int) -> dict:
     return {"total": total, "jobPostings": postings}
 
 
+@resp_lib.activate
+def test_single_page_baseline_proves_later_appearance_with_24_hour_limit():
+    from src.freshness import observe_scan, assess_freshness
+    now = datetime.now(timezone.utc)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([], 0), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(1)], 1), status=200)
+    first = _make_adapter(); first.config['fetch_details'] = False
+    baseline = list(first.fetch()); state = {}
+    observe_scan(state, 'workday', baseline, now, now, complete=first.complete_scan_evidence)
+    second = _make_adapter(); second.config['fetch_details'] = False
+    rows = list(second.fetch()); later = now + timedelta(minutes=15)
+    observe_scan(state, 'workday', rows, later, later, complete=second.complete_scan_evidence)
+    assert first.complete_scan_evidence and second.complete_scan_evidence
+    assert assess_freshness(state, rows[0], later).fresh
+    assert not assess_freshness(state, rows[0], now + timedelta(hours=24)).fresh
+
+
+@resp_lib.activate
+def test_duplicate_workday_rows_never_form_a_baseline():
+    posting = _make_posting(1)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting, posting], 2), status=200)
+    adapter = _make_adapter(); adapter.config['fetch_details'] = False
+    list(adapter.fetch())
+    assert adapter.complete_scan_evidence is False
+
+
 # ---------------------------------------------------------------------------
 # Test: yields at least one Job from live fixture
 # ---------------------------------------------------------------------------
