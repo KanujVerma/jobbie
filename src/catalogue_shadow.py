@@ -168,7 +168,7 @@ class Shadow:
             if entry:
                 if entry.get('alerted') or entry.get('baseline_suppressed'):continue
                 first=datetime.fromisoformat(entry['first_seen'])
-                if (now-first).total_seconds()>freshness_hours*3600:continue
+                if (now-first).total_seconds()>=freshness_hours*3600:continue
             result.add(identity)
         if digest(snapshot)!=before:raise CatalogueError('shadow mutated its private legacy copy')
         self._retain_legacy(snapshot,now);return result

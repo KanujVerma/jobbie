@@ -22,6 +22,24 @@ from src.filtering import (
 _NOW = datetime(2026, 5, 6, 12, 0, 0, tzinfo=timezone.utc)
 
 
+def test_posting_at_exact_24_hour_boundary_is_stale(monkeypatch):
+    from dataclasses import replace
+    from datetime import timedelta
+    import src.filtering as filtering
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None): return _NOW
+    monkeypatch.setattr(filtering, 'datetime', Clock)
+    job=replace(make_job(), posted_at=_NOW-timedelta(hours=24))
+    assert not filtering.filter_freshness(job, {'freshness_hours':24}).passes
+
+
+def test_configured_freshness_window_is_24_hours():
+    import yaml
+    from pathlib import Path
+    assert yaml.safe_load(Path('companies.yaml').read_text())['filters']['freshness_hours']==24
+
+
 def make_job(
     title: str = "Intern",
     location: str = "San Francisco, CA",

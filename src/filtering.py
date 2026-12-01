@@ -158,7 +158,7 @@ def _phrase_in_text(phrase: str, text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def filter_freshness(job: Job, filters: dict) -> FilterResult:
-    """Step 0: Drop jobs older than freshness_hours when posted_at is known."""
+    """Drop jobs at or beyond freshness_hours when posted_at is known."""
     freshness_hours = filters.get("freshness_hours")
     if not freshness_hours:
         return FilterResult(True, "not configured")
@@ -166,7 +166,7 @@ def filter_freshness(job: Job, filters: dict) -> FilterResult:
         return FilterResult(True, "posted_at unknown, allowing")
     now = datetime.now(timezone.utc)
     age_hours = (now - job.posted_at).total_seconds() / 3600
-    if age_hours > float(freshness_hours):
+    if age_hours >= float(freshness_hours):
         return FilterResult(False, f"stale: {age_hours:.0f}h old (limit {freshness_hours}h)")
     return FilterResult(True, f"fresh: {age_hours:.0f}h old")
 
