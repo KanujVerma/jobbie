@@ -118,3 +118,45 @@ def test_long_discord_limit_survives_scanner_restart(tmp_path, monkeypatch):
     assert not saved['companies']['Acme']['seen_jobs']['a']['alerted']
     assert main.do_run(args) == 0
     post.assert_called_once()
+
+
+@pytest.mark.parametrize('status', [304, 307])
+def test_redirect_does_not_forward_alert_or_acknowledge_it(tmp_path, monkeypatch, status):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    requests_seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            requests_seen.append(self.path)
+            if self.path == '/webhook':
+                self.send_response(status)
+                if status == 307:
+                    self.send_header('Location', '/redirected')
+            else:
+                self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        main, path, item, _, args = setup_run(tmp_path, monkeypatch)
+        monkeypatch.setattr(main, 'Notifier', Notifier)
+        monkeypatch.setenv('DISCORD_WEBHOOK_URL', f'http://127.0.0.1:{server.server_port}/webhook')
+        assert main.do_run(args) == 0
+        saved = json.loads(path.read_text())
+        assert requests_seen == ['/webhook']
+        assert saved['delivery_attempts'][item.url]['status'] == 'uncertain'
+        assert not saved['companies']['Acme']['seen_jobs']['a']['alerted']
+        assert main.do_run(args) == 0
+        assert requests_seen == ['/webhook']
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

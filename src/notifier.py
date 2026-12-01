@@ -374,7 +374,7 @@ class Notifier:
                 if guard is not None and not guard():
                     self._finish_request()
                     return False
-                resp = requests.post(self._url, json=payload, timeout=10)
+                resp = requests.post(self._url, json=payload, timeout=10, allow_redirects=False)
                 if resp.status_code == 429:
                     retry_after = self._record_rate_limit(resp)
                     if retry_after is None or retry_after > 30 or attempt:
@@ -384,10 +384,10 @@ class Notifier:
                     time.sleep(retry_after)
                     continue
                 self._finish_request()
-                if resp.ok:
+                if 200 <= resp.status_code < 300:
                     logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
                     return True
-                if job_delivery and (resp.status_code == 408 or resp.status_code >= 500):
+                if job_delivery and (300 <= resp.status_code < 400 or resp.status_code == 408 or resp.status_code >= 500):
                     raise DeliveryUncertain("Discord response does not establish delivery outcome")
                 logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
                 return False
