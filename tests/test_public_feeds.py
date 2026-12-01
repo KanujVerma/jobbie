@@ -128,6 +128,21 @@ def test_employer_observation_accepts_board_tracking_links(provider, board_url, 
     assert observe_employer_links({**observation, 'links': [board_url+'?redirect=elsewhere']}, evidence)['status'] == 'unresolved'
 
 
+@pytest.mark.parametrize('link', [
+    'https://jobs.ashbyhq.com/example?utm_source=%ZZ',
+    'https://jobs.ashbyhq.com/example?utm_source=%FF',
+    'https://jobs.ashbyhq.com/example/abc-123?redirect=elsewhere',
+    'https://jobs.ashbyhq.com/example/abc-123?utm_source=%ZZ',
+])
+def test_employer_observation_rejects_invalid_posting_and_board_queries(link):
+    from src.public_feeds import observe_employer_links
+    evidence = {'provider': 'ashby', 'board_id': 'example',
+                'board_url': 'https://jobs.ashbyhq.com/example',
+                'employer_careers_url': 'https://example.com/careers'}
+    observation = {'page_url': 'https://example.com/careers', 'links': [link]}
+    assert observe_employer_links(observation, evidence)['status'] == 'unresolved'
+
+
 def test_discovered_lever_boards_are_grouped_but_not_verified():
     from src.public_feeds import candidate_boards
     leads = [

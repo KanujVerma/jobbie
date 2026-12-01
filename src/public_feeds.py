@@ -229,15 +229,20 @@ def observe_employer_links(observation, evidence):
         if not url:
             continue
         parsed = urlsplit(url)
+        if re.search(r'%(?![0-9A-Fa-f]{2})', parsed.query):
+            continue
         try:
-            query = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=20)
+            query = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True,
+                              max_num_fields=20, errors='strict')
         except ValueError:
             continue
         tracking_only = all(k.casefold() in {'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gh_src'}
                             for k, _ in query)
+        if not tracking_only:
+            continue
         # Exact board URLs and individual hosted posting URLs are both useful.
         if (parsed.hostname in ({'boards.greenhouse.io', 'job-boards.greenhouse.io'} if provider == 'greenhouse' else {'jobs.ashbyhq.com'})
-                and parsed.path.strip('/').casefold() == board.slug.casefold() and tracking_only):
+                and parsed.path.strip('/').casefold() == board.slug.casefold()):
             matching = True
             break
         groups = candidate_boards([{'employer': 'observation', 'url': url}])
