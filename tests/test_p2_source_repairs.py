@@ -106,7 +106,7 @@ def test_source_without_revision_is_unchanged():
 
 
 def _run_source(tmp_path, monkeypatch, jobs, *, revision='ashby-v1', state=None, send_success=True, pipeline=None,
-                complete_scan=True):
+                complete_scan=True, cohort='discovered'):
     import main
     from src.config import Config
     from src.storage import POLICY_VERSION
@@ -129,7 +129,8 @@ def _run_source(tmp_path, monkeypatch, jobs, *, revision='ashby-v1', state=None,
     path.write_text(json.dumps(state))
     config = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]},
                     filters={'freshness_hours': 48}, companies=[{
-                        'name': 'Plaid', 'adapter': 'stub', 'config': {}, 'source_revision': revision}])
+                        'name': 'Plaid', 'adapter': 'stub', 'config': {}, 'source_revision': revision,
+                        'cohort': cohort}])
     sender = MagicMock()
     sender.send_job_alert.return_value = send_success
     factory = MagicMock(return_value=sender)
@@ -164,7 +165,6 @@ def test_runtime_incomplete_observation_cannot_finish_silent_baseline(tmp_path, 
     sender.send_job_alert.assert_not_called()
     assert state['companies']['Plaid']['source_revision'] == 'ashby-v1'
     assert not state['alerted_urls']
-
     rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a'), _job('b'), _job('c')], state=state)
     assert rc == 0
     sender.send_job_alert.assert_called_once()
@@ -172,6 +172,25 @@ def test_runtime_incomplete_observation_cannot_finish_silent_baseline(tmp_path, 
     assert sender.send_job_alert.call_args.kwargs['guard']()
     assert state['companies']['Plaid']['seen_jobs']['a']['alerted'] is False
     assert state['companies']['Plaid']['seen_jobs']['b']['alerted'] is False
+
+
+def test_existing_source_without_snapshot_guarantee_keeps_legacy_baseline_behavior(tmp_path, monkeypatch):
+    from src.adapters.oracle_careers import OracleAdapter
+    from src.config import load_config
+    oracle = next(c for c in load_config().companies if c['name'] == 'Oracle')
+    assert oracle['cohort'] == 'original_2026_11_04'
+    assert OracleAdapter.complete_scan_evidence is False
+    rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a')],
+                                       complete_scan=False, cohort='original_2026_11_04')
+    assert rc == 0
+    sender.send_job_alert.assert_not_called()
+    assert state['companies']['Plaid']['source_revision'] == 'ashby-v1'
+    assert not state['alerted_urls']
+    rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a'), _job('b')], state=state,
+                                       complete_scan=False, cohort='original_2026_11_04')
+    assert rc == 0
+    sender.send_job_alert.assert_not_called()
+    assert not state['alerted_urls']
 
 
 def test_runtime_subsequent_new_job_uses_existing_ack_path(tmp_path, monkeypatch):

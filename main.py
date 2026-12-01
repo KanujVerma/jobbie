@@ -513,9 +513,13 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     )
 
             # Apply filter pipeline
+            # Preserve the original monitors' transition behavior. Newly
+            # discovered sources must first establish a complete snapshot.
+            baseline_complete = (adapter_succeeded if company_cfg.get('cohort') == 'original_2026_11_04'
+                                 else freshness_scan_complete)
             source_baseline_pending = apply_source_baseline(
                 fetched, cname, company_cfg, state, datetime.now(timezone.utc),
-                fetch_succeeded=freshness_scan_complete,
+                fetch_succeeded=baseline_complete,
             )
             source_config = company_cfg.get("config", {})
             # Date filtering belongs at delivery; keep older eligible jobs available
