@@ -94,6 +94,24 @@ def test_delivery_corruption_blocks_reads_writes_and_recovery(tmp_path, state):
     db.close()
 
 
+def test_identity_update_does_not_rewrite_job_history(tmp_path, state):
+    state['alerted_urls'].update({f'https://example.test/{i}': {'job_id': str(i)} for i in range(2000)})
+    db = connection(tmp_path / 'db'); AtomicState.initialize(db, state)
+    writer = AtomicState(db); writer.acquire(); updated, revision = writer.load()
+    before = db.execute('SELECT snapshot,snapshot_digest FROM atomic_state').fetchone()
+    updated['alerted_urls']['https://example.test/new'] = {'job_id': 'new'}
+    assert writer.save(updated, revision) == 1
+    assert db.execute('SELECT snapshot,snapshot_digest FROM atomic_state').fetchone() == before
+    assert writer.identity('https://example.test/new') == {'job_id': 'new'}
+    assert writer.load() == (updated, 1)
+    del updated['alerted_urls']['https://example.test/new']
+    assert writer.save(updated, 1) == 2
+    assert writer.identity('https://example.test/new') is None
+    assert writer.load() == (updated, 2)
+    assert db.execute('SELECT snapshot,snapshot_digest FROM atomic_state').fetchone() == before
+    writer.release(); db.close()
+
+
 def test_competing_writers_stale_revision_and_recovery(tmp_path, state):
     path = tmp_path / 'db'; db = connection(path); AtomicState.initialize(db, state); db.close()
     barrier = Barrier(2, timeout=3)
@@ -123,14 +141,15 @@ def test_corrupt_identity_is_rejected_before_further_writes(tmp_path, state):
     db.close()
 
 
-def test_identity_lookup_verifies_requested_entry_without_scanning_whole_index(tmp_path, state):
+def test_identity_lookup_checks_index_and_full_digest(tmp_path, state):
     db = connection(tmp_path / 'db'); AtomicState.initialize(db, state)
     store = AtomicState(db); store.acquire()
     statements = []; db.set_trace_callback(statements.append)
     assert store.identity('https://example.test/x') == state['alerted_urls']['https://example.test/x']
     assert store.identity('https://example.test/missing') is None
     db.set_trace_callback(None)
-    assert not any('SELECT url,value FROM atomic_identity' in sql for sql in statements)
+    assert any('LEFT JOIN atomic_identity i ON i.url=' in sql for sql in statements)
+    assert any('SELECT url,value FROM atomic_identity' in sql for sql in statements)
     db.execute('UPDATE atomic_state SET revision=-1 WHERE id=1')
     with pytest.raises(StateConflict): store.identity('https://example.test/x')
     db.execute('UPDATE atomic_state SET revision=0 WHERE id=1')
@@ -155,7 +174,8 @@ def test_other_index_corruption_is_caught_before_any_safety_save(tmp_path, state
     db = connection(tmp_path / 'db'); AtomicState.initialize(db, state)
     store = AtomicState(db); store.acquire(); current, revision = store.load()
     db.execute('DELETE FROM atomic_identity WHERE url=?', ('https://example.test/other',))
-    assert store.identity('https://example.test/x') == state['alerted_urls']['https://example.test/x']
+    with pytest.raises(StateConflict):
+        store.identity('https://example.test/x')
     current['provider_requests_pending'] = {'example.test': True}
     with pytest.raises(StateConflict): store.save_safety(current, revision)
     assert db.execute('SELECT revision FROM atomic_state WHERE id=1').fetchone() == (revision,)

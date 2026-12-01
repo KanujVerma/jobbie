@@ -101,7 +101,8 @@ def test_actual_cli_database_selection_runs_health_with_explicit_remote(tmp_path
     assert isinstance(json.loads(capsys.readouterr().out), dict)
     assert len(requests) == 1
     with sqlite3.connect(path) as db:
-        assert json.loads(db.execute('SELECT snapshot FROM atomic_state').fetchone()[0])['alerted_urls'] == state['alerted_urls']
+        entries = {key: json.loads(value) for key, value in db.execute('SELECT url,value FROM atomic_identity')}
+        assert entries == state['alerted_urls']
 
 
 def test_remote_selection_never_falls_back_when_credential_or_stop_attestation_missing(monkeypatch):

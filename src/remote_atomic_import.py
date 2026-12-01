@@ -71,9 +71,9 @@ def import_frozen_history(store, source_path, *, writers_stopped=False, expected
     deliveries = _wire(state.get('delivery_attempts', {}))
     _require_empty_schema(store.db)
     token = uuid.uuid4().hex
-    rows = store._change('INSERT INTO atomic_state VALUES (1,?,0,?,?,?,?,?,?,?) '
+    rows = store._change('INSERT INTO atomic_state VALUES (1,?,0,?,?,?,?,?,?,?,?) '
                          'ON CONFLICT(id) DO NOTHING RETURNING id',
-                         (token, snapshot, _digest(snapshot), safety, _digest(safety), delta,
+                         (token, snapshot, _digest(snapshot), safety, _digest(safety), delta, _digest(delta),
                           _digest(deliveries), deliveries))
     if rows != [(1,)]:
         store.unknown = True

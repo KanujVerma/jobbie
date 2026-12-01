@@ -85,7 +85,8 @@ def test_native_adapter_lost_safety_reply_poisoned_and_lock_retained(tmp_path, m
     wrapper.close(); check_db.close()
 
 
-def test_native_adapter_lost_delivery_reply_retains_attempt_and_lock(tmp_path, monkeypatch):
+@pytest.mark.parametrize('kind', ['delivery', 'identity'])
+def test_native_adapter_lost_incremental_reply_retains_state_and_lock(tmp_path, monkeypatch, kind):
     path, _ = prepare(tmp_path)
     native = libsql.connect(str(path), isolation_level=None); native_type = libsql.Connection
     class LostReply:
@@ -101,8 +102,11 @@ def test_native_adapter_lost_delivery_reply_retains_attempt_and_lock(tmp_path, m
     monkeypatch.setattr(libsql, 'Connection', LostReply)
     wrapper = LostReply(); writer = TursoLabState(wrapper); writer.acquire()
     saved, revision = writer.load()
-    saved['delivery_attempts']['https://example.test/new'] = {
-        'status': 'uncertain', 'created_at': '2026-01-02T00:00:00+00:00'}
+    if kind == 'delivery':
+        saved['delivery_attempts']['https://example.test/new'] = {
+            'status': 'uncertain', 'created_at': '2026-01-02T00:00:00+00:00'}
+    else:
+        saved['alerted_urls']['https://example.test/new'] = {'job_id': 'new'}
     wrapper.lose = True
     with pytest.raises(StateOutcomeUnknown): writer.save(saved, revision)
     with pytest.raises(StateOutcomeUnknown): writer.release()
