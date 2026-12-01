@@ -7,7 +7,7 @@ locked and requires independent reconciliation; never blindly retry.
 from pathlib import Path
 import uuid
 
-from src.atomic_state_prototype import _SCHEMA_DDL, _copy_state, _digest, _identities, _split
+from src.atomic_state_prototype import _SCHEMA_DDL, _copy_state, _digest, _history, _identities, _split
 from src.database_state import StateConflict, StateOutcomeUnknown
 from src.turso_atomic_lab import TursoLabState, _sql_tokens
 from src.turso_migration import _is_control_signal, _read_source, _wire
@@ -30,18 +30,23 @@ def inspect_frozen_import(store, source_path, *, writers_stopped=False):
     return {'token': owner, 'revision': revision, 'digest': _digest(_wire(observed))}
 
 
+_SCHEMA_NAMES = ('atomic_state', 'atomic_identity', 'atomic_identity_insert', 'atomic_identity_update',
+                 'atomic_history', 'atomic_history_insert', 'atomic_history_update',
+                 'atomic_delivery', 'atomic_delivery_insert', 'atomic_delivery_update')
+
+
 def _require_schema(db):
-    names = ('atomic_state', 'atomic_identity', 'atomic_identity_insert', 'atomic_identity_update',
-             'atomic_delivery', 'atomic_delivery_insert', 'atomic_delivery_update')
+    names = _SCHEMA_NAMES
     expected = dict(zip(names, _SCHEMA_DDL))
-    rows = db.execute("SELECT name,sql FROM sqlite_master WHERE name IN (?,?,?,?,?,?,?)", names).fetchall()
+    rows = db.execute("SELECT name,sql FROM sqlite_master WHERE name IN (?,?,?,?,?,?,?,?,?,?)", names).fetchall()
     if len(rows) != len(names) or any(name not in expected or _sql_tokens(sql) != _sql_tokens(expected[name])
                                       for name, sql in rows):
         raise StateConflict('destination schema differs')
-    triggers = db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN (?,?,?)",
-                          ('atomic_state', 'atomic_identity', 'atomic_delivery')).fetchall()
+    triggers = db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN (?,?,?,?)",
+                          ('atomic_state', 'atomic_identity', 'atomic_history', 'atomic_delivery')).fetchall()
     if {row[0] for row in triggers} != {'atomic_identity_insert', 'atomic_identity_update',
-                                       'atomic_delivery_insert', 'atomic_delivery_update'}:
+                                       'atomic_delivery_insert', 'atomic_delivery_update',
+                                       'atomic_history_insert', 'atomic_history_update'}:
         raise StateConflict('destination triggers differ')
 
 
@@ -49,6 +54,7 @@ def _require_empty_schema(db):
     _require_schema(db)
     if (db.execute('SELECT 1 FROM atomic_state LIMIT 1').fetchone() is not None or
             db.execute('SELECT 1 FROM atomic_identity LIMIT 1').fetchone() is not None or
+            db.execute('SELECT 1 FROM atomic_history LIMIT 1').fetchone() is not None or
             db.execute('SELECT 1 FROM atomic_delivery LIMIT 1').fetchone() is not None):
         raise StateConflict('destination is not empty')
 
@@ -69,12 +75,13 @@ def import_frozen_history(store, source_path, *, writers_stopped=False, expected
     snapshot, safety = _split(state)
     delta = _wire(_identities(state))
     deliveries = _wire(state.get('delivery_attempts', {}))
+    history = _wire(_history(state))
     _require_empty_schema(store.db)
     token = uuid.uuid4().hex
-    rows = store._change('INSERT INTO atomic_state VALUES (1,?,0,?,?,?,?,?,?,?,?) '
+    rows = store._change('INSERT INTO atomic_state VALUES (1,?,0,?,?,?,?,?,?,?,?,?,?) '
                          'ON CONFLICT(id) DO NOTHING RETURNING id',
                          (token, snapshot, _digest(snapshot), safety, _digest(safety), delta, _digest(delta),
-                          _digest(deliveries), deliveries))
+                          _digest(deliveries), deliveries, _digest(history), history))
     if rows != [(1,)]:
         store.unknown = True
         raise StateOutcomeUnknown('unexpected import response; preserve destination')

@@ -849,7 +849,7 @@ def cmd_database_import(args):
         if vars(args).get('database_writers_stopped') is not True:
             raise ValueError('independently stopped writers required')
         from src.turso_migration import _read_source
-        from src.turso_runtime import prepare_empty_turso_state
+        from src.turso_runtime import prepare_empty_turso_state, resume_empty_turso_preparation
         from src.remote_atomic_import import import_frozen_history
         from src.private_files import _token_from_file
         source_before, _ = _read_source(args.source)
@@ -858,7 +858,10 @@ def cmd_database_import(args):
         if not token:
             raise ValueError('Turso credential required')
         with ExitStack() as resources:
-            database = prepare_empty_turso_state(args.database_turso_url, token)
+            if vars(args).get('resume_empty_preparation') is True:
+                database = resume_empty_turso_preparation(args.database_turso_url, token, writers_stopped=True)
+            else:
+                database = prepare_empty_turso_state(args.database_turso_url, token)
             _register_database_close(resources, database.db)
             import_frozen_history(database, args.source, writers_stopped=True, expected_source=source_before)
         print('History imported; writer lock retained for verification and guarded recovery.')
@@ -1148,6 +1151,8 @@ def main():
     import_parser.add_argument('--database-turso-url', required=True)
     import_parser.add_argument('--database-token-file')
     import_parser.add_argument('--database-writers-stopped', action='store_true')
+    import_parser.add_argument('--resume-empty-preparation', action='store_true',
+                               help='Resume an exact empty schema prefix after independent inspection')
 
     recovery_parser = subparsers.add_parser('database-recovery', help='Inspect or release a stopped database writer lock')
     recovery_parser.add_argument('--apply', action='store_true')
