@@ -5,3 +5,5 @@
 Update documentation when a change makes it inaccurate or when a durable decision or operational procedure needs to be recorded. Do not require three handoff edits on every functional change. The existing `scripts/check_handoff_docs.py` and its tests are historical; `.github/workflows/test.yml` does not invoke the script.
 
 Run relevant local checks and the applicable CI for the exact revision. Record meaningful results, risks, and remaining blockers in the pull request. Preserve delivery history, privacy, and existing runtime safeguards during migration. A synthetic test does not establish live deployment or production behavior.
+
+Merge only with applicable CI passing and major review findings resolved; never merge unresolved P0 privacy, consent, or data-loss issues.

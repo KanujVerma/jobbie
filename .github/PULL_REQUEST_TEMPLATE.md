@@ -9,3 +9,5 @@ List relevant tests and their results. Distinguish local, remote, and live evide
 ## Safety and compatibility
 
 Identify material privacy, data preservation, source-access, cost, or delivery risks and how they were addressed.
+
+Do not merge with unresolved P0 privacy, consent, or data-loss issues.

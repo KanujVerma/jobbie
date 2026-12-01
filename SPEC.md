@@ -463,7 +463,7 @@ Do not assume provider budget notifications are hard spending limits.
 
 Verify actual billing behavior, available credits and applicable account settings for services subject to the zero-spend constraint.
 
-If infrastructure cannot be configured to honor the zero-spend requirement, do not deploy that configuration. The authorized Jev charges are an exception.
+Do not deploy infrastructure or other services, except Jev, unless enforceable settings prevent out-of-pocket charges, including after credits are exhausted. The existing authorized Jev charges are an exception.
 
 When resources are exhausted, defer affected processing safely and report the problem through the operational channel.
 
