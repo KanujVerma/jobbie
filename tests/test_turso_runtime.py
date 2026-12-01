@@ -60,6 +60,37 @@ def test_runtime_refuses_corrupt_destination_without_reset(target):
         assert db.execute('SELECT count(*) FROM atomic_identity').fetchone() == (1,)
 
 
+def test_previous_schema_is_refused_without_changing_existing_history(tmp_path, monkeypatch):
+    from pathlib import Path
+    from src.atomic_state_prototype import _digest
+    from src.turso_migration import _wire
+
+    ddl = json.loads((Path(__file__).parent / 'fixtures' / 'atomic-state-v1-schema.json').read_text())
+    path = tmp_path / 'old-schema.db'
+    state = {'version': 2, 'companies': {},
+             'alerted_urls': {'https://example.test/old': {'job_id': 'old'}},
+             'delivery_attempts': {'https://example.test/pending': {
+                 'status': 'uncertain', 'created_at': '2026-01-01T00:00:00+00:00'}}}
+    snapshot, safety = _wire(state), _wire({})
+    db = sqlite3.connect(path, isolation_level=None)
+    for statement in ddl:
+        db.execute(statement)
+    db.execute('INSERT INTO atomic_state VALUES (1,NULL,0,?,?,?,?,?)',
+               (snapshot, _digest(snapshot), safety, _digest(safety), _wire(state['alerted_urls'])))
+    before = tuple(db.iterdump()); db.close()
+    connect = libsql.connect
+    monkeypatch.setattr(libsql, 'connect', lambda **_: connect(str(path), isolation_level=None))
+
+    with pytest.raises(StateConflict):
+        open_turso_state('libsql://example.turso.io', 'synthetic-secret')
+    with pytest.raises(StateConflict):
+        prepare_empty_turso_state('libsql://example.turso.io', 'synthetic-secret')
+
+    db = sqlite3.connect(path, isolation_level=None)
+    assert tuple(db.iterdump()) == before
+    db.close()
+
+
 def test_actual_cli_database_selection_runs_health_with_explicit_remote(tmp_path, monkeypatch, capsys, target):
     import main
     path, state, requests = target
