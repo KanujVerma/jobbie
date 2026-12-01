@@ -51,12 +51,28 @@ def test_unknown_persistence_stops_feed_collection_before_next_source(monkeypatc
     client.session.request.assert_not_called()
 
 
-def test_disabled_rights_and_approval_gates_make_no_requests():
+def test_disabled_or_unpermitted_sources_make_no_requests():
     http=http_for({'jobs':[row()]})
     for cfg in [source(enabled=False),source(rights={'status':'unknown'}),
-                source(rights={'status':'prohibited'}),source(owner_approval=None)]:
+                source(rights={'status':'prohibited'})]:
         leads,report=fetch_feed(cfg,{},http=http,now=NOW)
         assert leads==[] and report['returned_count'] is None
+    http.get.assert_not_called()
+
+
+def test_permitted_source_does_not_need_per_source_owner_approval():
+    http=http_for({'jobs':[row()]})
+    leads,report=fetch_feed(source(owner_approval=None),{},http=http,now=NOW)
+    assert report['status']=='ok' and len(leads)==1
+    assert leads[0].rights_metadata['status']=='permitted'
+    assert 'owner_reference' not in leads[0].rights_metadata
+    http.get.assert_called_once()
+
+
+def test_permitted_label_without_rights_evidence_cannot_enable_source():
+    http=http_for({'jobs':[row()]})
+    leads,report=fetch_feed(source(rights={'status':'permitted'},owner_approval=None),{},http=http,now=NOW)
+    assert not leads and report['status']=='invalid_config'
     http.get.assert_not_called()
 
 

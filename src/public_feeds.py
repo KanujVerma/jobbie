@@ -1,4 +1,4 @@
-"""Bounded optional JSON leads. Rights/owner gates precede every network read."""
+"""Bounded optional JSON leads. Verified source rights precede every network read."""
 from __future__ import annotations
 
 import hashlib
@@ -107,15 +107,12 @@ def _config(source, now):
     allowed={'id','company','title','location','url','posted_at','official_req_id'}
     if not isinstance(fields,dict) or set(fields)-allowed or any(not isinstance(v,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',v) for v in fields.values()):
         raise ValueError('invalid flat feed field mapping')
-    rights=source['rights'];approval=source['owner_approval']
+    rights=source['rights']
     if not public_https_url(rights.get('url')) or not _text(rights.get('basis'),600):
         raise ValueError('feed data permission evidence is required')
-    for value in [rights.get('checked_at'),approval.get('approved_at')]:
-        stamp=_time(value)
-        if stamp is None or stamp>now+timedelta(minutes=5):
-            raise ValueError('feed permission/approval timestamp invalid')
-    if not _text(approval.get('reference'),600):
-        raise ValueError('exact source approval reference required')
+    stamp=_time(rights.get('checked_at'))
+    if stamp is None or stamp>now+timedelta(minutes=5):
+        raise ValueError('feed permission timestamp invalid')
     return endpoint,cadence,key,fields
 
 
@@ -129,14 +126,23 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
     if not isinstance(rights,dict):
         report['status']='invalid_config';return [],report
     if rights.get('status')!='permitted':report['gates'].append('BLOCKED_SOURCE_RIGHTS')
-    if not isinstance(approval,dict) or approval.get('endpoint')!=source.get('endpoint'):
-        report['gates'].append('BLOCKED_APPROVAL')
     if source.get('enabled') is not True or report['gates']:
         return [],report
     try:
         if not isinstance(sid,str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}',sid):
             raise ValueError('invalid feed ID')
         endpoint,cadence,key,fields=_config(source,now)
+        prior_approval = {}
+        if isinstance(approval,dict) and approval.get('endpoint') == endpoint:
+            approved_at = _time(approval.get('approved_at'))
+            try:
+                reference = _text(approval.get('reference'),600)
+            except ValueError:
+                reference = None
+            if (approved_at is not None and approved_at <= now + timedelta(minutes=5)
+                    and reference):
+                prior_approval = {'owner_reference':reference,'owner_approved_at':approval['approved_at'],
+                                  'approved_endpoint':endpoint}
         previous=state.get(sid,{})
         if not isinstance(previous,dict):raise ValueError('corrupt feed health')
         last=previous.get('last_attempt_at')
@@ -195,8 +201,7 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
                 location=location,url=url,observed_at=now,source_blob_sha256=digest,
                 feed_updated_at=updated,reported_posted_at=instant,reported_posted_date=calendar,official_req_id=req,
                 rights_metadata={'status':rights['status'],'url':rights['url'],'basis':rights['basis'],
-                    'checked_at':rights['checked_at'],'owner_reference':approval['reference'],
-                    'owner_approved_at':approval['approved_at'],'approved_endpoint':approval['endpoint'],
+                    'checked_at':rights['checked_at'], **prior_approval,
                     'evidence_kind':'reviewed_configuration_claim'}))
         report.update(status='ok' if leads else 'empty',returned_count=len(leads),blob_sha256=digest,
                       observed_at=now.isoformat(),feed_updated_at=updated.isoformat() if updated else None)
