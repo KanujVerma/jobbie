@@ -262,11 +262,13 @@ class AtomicState:
     def save(self, state, revision):
         old = self._owned(revision)
         state = _copy_state(state)
+        snapshot, safety = _split(state)
+        if snapshot == _split(old)[0]:
+            return self._save_safety_value(safety, revision)
         before, after = _identities(old), _identities(state)
         delta = {key: None for key in before.keys() - after.keys()}
         delta.update({key: value for key, value in after.items()
                       if key not in before or _wire(before[key]) != _wire(value)})
-        snapshot, safety = _split(state)
         rows = self._change('UPDATE atomic_state SET revision=revision+1,snapshot=?,snapshot_digest=?,'
                             'safety=?,safety_digest=?,identity_delta=? WHERE id=1 AND owner=? AND revision=? '
                             'RETURNING revision',
@@ -279,6 +281,9 @@ class AtomicState:
         self._owned(revision)
         state = _copy_state(state)
         _, safety = _split(state)
+        return self._save_safety_value(safety, revision)
+
+    def _save_safety_value(self, safety, revision):
         rows = self._change('UPDATE atomic_state SET revision=revision+1,safety=?,safety_digest=? '
                             'WHERE id=1 AND owner=? AND revision=? RETURNING revision',
                             (safety, _digest(safety), self.token, revision))

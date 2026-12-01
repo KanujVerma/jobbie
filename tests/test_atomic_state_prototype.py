@@ -46,6 +46,25 @@ def test_import_and_save_preserve_history_identity_and_safety(tmp_path, state):
     writer.release(); db.close()
 
 
+def test_regular_save_avoids_rewriting_unchanged_snapshot(tmp_path, state):
+    state['alerted_urls'].update({f'https://example.test/{i}': {'job_id': str(i)} for i in range(2000)})
+    db = connection(tmp_path / 'db'); AtomicState.initialize(db, state)
+    writer = AtomicState(db); writer.acquire(); updated, revision = writer.load()
+    before = db.execute('SELECT snapshot,snapshot_digest FROM atomic_state').fetchone()
+    updated['provider_requests_pending'] = {'example.test': True}
+    statements = []; db.set_trace_callback(statements.append)
+    assert writer.save(updated, revision) == 1
+    db.set_trace_callback(None)
+    mutations = [sql for sql in statements if sql.startswith('UPDATE atomic_state SET revision=')]
+    assert len(mutations) == 1
+    assert 'snapshot=' not in mutations[0]
+    assert db.execute('SELECT snapshot,snapshot_digest FROM atomic_state').fetchone() == before
+    assert writer.load() == (updated, 1)
+    with pytest.raises(StateConflict):
+        writer.save(updated, revision)
+    writer.release(); db.close()
+
+
 def test_competing_writers_stale_revision_and_recovery(tmp_path, state):
     path = tmp_path / 'db'; db = connection(path); AtomicState.initialize(db, state); db.close()
     barrier = Barrier(2, timeout=3)

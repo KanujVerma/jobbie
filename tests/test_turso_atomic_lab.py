@@ -58,7 +58,8 @@ def test_mocked_scanner_uses_native_adapter_and_preserves_legacy(tmp_path, monke
     native.close()
 
 
-def test_native_adapter_lost_safety_reply_poisoned_and_lock_retained(tmp_path, monkeypatch):
+@pytest.mark.parametrize('method', ['save_safety', 'save'])
+def test_native_adapter_lost_safety_reply_poisoned_and_lock_retained(tmp_path, monkeypatch, method):
     path, state = prepare(tmp_path)
     native = libsql.connect(str(path), isolation_level=None); native_type = libsql.Connection
     class LostReply:
@@ -75,7 +76,7 @@ def test_native_adapter_lost_safety_reply_poisoned_and_lock_retained(tmp_path, m
     wrapper = LostReply(); writer = TursoLabState(wrapper); writer.acquire()
     saved, revision = writer.load(); saved['provider_requests_pending'] = {'example.test': True}
     wrapper.lose = True
-    with pytest.raises(StateOutcomeUnknown): writer.save_safety(saved, revision)
+    with pytest.raises(StateOutcomeUnknown): getattr(writer, method)(saved, revision)
     with pytest.raises(StateOutcomeUnknown): writer.release()
     monkeypatch.setattr(libsql, 'Connection', native_type)
     check_db = libsql.connect(str(path), isolation_level=None); check = TursoLabState(check_db)
