@@ -322,9 +322,6 @@ class TestPagination:
         assert len([j for j in jobs if j.role_type == "internship"]) == 2
 
     def test_max_pages_cap_respected(self):
-        always_full = _page_html(_job_card_html("999", "Infinite Job"))
-        # Each call returns a page with the same job ID → after page 1 all are dups → stops
-        # To test max_pages cap, we need unique IDs each page
         pages = [_mock_get(_page_html(_job_card_html(str(i), f"Job {i}"))) for i in range(20)]
         http = _make_http()
         http.get.side_effect = pages  # never returns empty — should stop at max_pages
@@ -335,21 +332,50 @@ class TestPagination:
             "max_pages": 3,
             "sources": [{"kind": "general"}],
         }
-        jobs = list(AppleJobsAdapter(company="Apple", config=config, http=http).fetch())
-        assert len(jobs) == 3  # max_pages=3 → 3 jobs max
+        adapter = AppleJobsAdapter(company="Apple", config=config, http=http)
+        jobs = list(adapter.fetch())
+        assert len(jobs) == 3
+        assert http.get.call_count == 3
+        assert adapter.fetch_errors
 
-    def test_stops_when_all_on_page_are_already_seen(self):
-        """If every job on a page was seen in pass 1, stop paginating."""
+    def test_cross_pass_duplicate_page_does_not_hide_later_job(self):
         shared_card = _job_card_html("shared", "Shared Job")
         http = _make_http()
         http.get.side_effect = [
-            _mock_get(_page_html(shared_card)),   # intern page 1
-            _mock_get(_empty_page()),              # intern page 2
-            _mock_get(_page_html(shared_card)),   # general page 1 (all dups → stop)
+            _mock_get(_page_html(shared_card)),
+            _mock_get(_empty_page()),
+            _mock_get(_page_html(shared_card)),
+            _mock_get(_page_html(_job_card_html("later", "Later Job"))),
+            _mock_get(_empty_page()),
         ]
-        jobs = list(_make_adapter(http).fetch())
-        # Only called 3 times (no general page 2 fetch)
-        assert http.get.call_count == 3
+        adapter = _make_adapter(http)
+        jobs = list(adapter.fetch())
+        assert len(jobs) == 2
+        assert any("later" in job.id for job in jobs)
+        assert http.get.call_count == 5
+        assert not adapter.fetch_errors
+
+    def test_all_duplicate_final_page_is_still_partial(self):
+        shared = _page_html(_job_card_html("shared", "Shared Job"))
+        http = _make_http()
+        http.get.side_effect = [_mock_get(shared), _mock_get(_empty_page()),
+                                _mock_get(shared), _mock_get(shared)]
+        adapter = _make_adapter(http, {"max_pages": 2, "sources": [
+            {"kind": "internships"}, {"kind": "general"}]})
+        assert len(list(adapter.fetch())) == 1
+        assert http.get.call_count == 4
+        assert adapter.fetch_errors
+
+    def test_empty_last_page_is_complete_but_zero_page_budget_is_not(self):
+        http = _make_http()
+        http.get.return_value = _mock_get(_empty_page())
+        config = {"max_pages": 1, "sources": [{"kind": "general"}]}
+        adapter = _make_adapter(http, config)
+        assert list(adapter.fetch()) == []
+        assert not adapter.fetch_errors
+        adapter = _make_adapter(http, {"max_pages": 0, "sources": [{"kind": "general"}]})
+        assert list(adapter.fetch()) == []
+        assert adapter.fetch_errors
 
     def test_team_param_sent_for_internship_pass(self):
         http = _make_http()

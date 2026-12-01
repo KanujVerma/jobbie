@@ -35,12 +35,13 @@ Page structure (each page, 20 unique jobs):
 Pagination:
     GET /en-us/search?location=united-states-USA&page=N
     Stop when page returns no job rows (past last page).
-    Capped at max_pages (default 50) to prevent runaway.
+    Capped at max_pages (default 20) to prevent runaway; a nonempty final
+    page is reported as partial because exhaustion was not established.
 
 Config keys:
     search_url (str): Default "https://jobs.apple.com/en-us/search"
     locations  (list[str]): Location slugs. Default ["united-states-USA"].
-    max_pages  (int): Max pages per pass. Default 50.
+    max_pages  (int): Max pages per pass. Default 20.
     sources    (list[dict]): List of source configs with keys:
                 kind       (str): "internships" or "general"
                 team       (str, optional): team slug to filter
@@ -125,6 +126,7 @@ class AppleJobsAdapter(BaseAdapter):
                 "Apple Jobs adapter requires beautifulsoup4. "
                 "Install it: pip install beautifulsoup4"
             )
+            self.record_fetch_error("Apple Jobs parser unavailable")
             return
 
         location_param = locations[0] if locations else "united-states-USA"
@@ -156,19 +158,16 @@ class AppleJobsAdapter(BaseAdapter):
             if not rows:
                 break
 
-            yielded_this_page = 0
             for row in rows:
                 job = self._parse_row(row, role_type, seen_ids)
                 if job is not None:
-                    yielded_this_page += 1
                     yield job
-
-            if yielded_this_page == 0:
-                # All jobs on this page were already seen — stop
-                break
 
             if page < max_pages:
                 self.http.polite_delay(0.3, 0.7)
+        else:
+            # A nonempty final page, or no page budget, cannot prove exhaustion.
+            self.record_fetch_error(f"Apple Jobs {source_kind} page cap reached; scan incomplete")
 
     def _parse_row(
         self,

@@ -337,3 +337,86 @@ def test_smartrecruiters_prior_posting_stays_silent_when_new_posting_appears(tmp
     assert main.do_run(args) == 0
     sender.send_job_alert.assert_called_once()
     assert sender.send_job_alert.call_args.args[0].url.endswith('/2')
+
+
+def test_capped_apple_scan_retains_jobs_and_holds_delivery(tmp_path, monkeypatch):
+    import main
+    from src.adapters.apple_jobs import AppleJobsAdapter
+    from tests.test_apple_adapter import _job_card_html, _page_html, _mock_get
+    from src.freshness import source_key
+
+    now = datetime.now(timezone.utc)
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    state['first_run_completed_at'] = now.isoformat()
+    state['policy_version'] = POLICY_VERSION
+    state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    ack = {'alerted_at': now.isoformat(), 'company': 'Apple', 'job_id': 'prior'}
+    state['alerted_urls']['https://example.com/prior'] = ack
+    path.write_text(json.dumps(state))
+    company = {'name': 'Apple', 'adapter': 'apple_jobs', 'config': {
+        'max_pages': 1, 'sources': [{'kind': 'general'}]}}
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]},
+                 filters={}, companies=[company])
+    http = MagicMock()
+    http.get.return_value = _mock_get(_page_html(_job_card_html('new', 'Software Engineer')))
+    sender = MagicMock()
+    sender.send_job_alert.return_value = True
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'apple_jobs': AppleJobsAdapter})
+    monkeypatch.setattr(main, 'HTTPClient', lambda **_: http)
+    monkeypatch.setattr(main, 'Notifier', lambda _: sender)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', lambda j, *args: (j, []))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/secret')
+    assert main.do_run(SimpleNamespace(config='unused', dry_run=False)) == 1
+    sender.send_job_alert.assert_not_called()
+    saved = json.loads(path.read_text())
+    report = saved['last_heartbeat']['per_adapter_breakdown']['Apple']
+    assert report['status'] == 'failed'
+    assert report['fetched'] == 1
+    assert report['freshness_scan_complete'] is False
+    assert any('/details/new/' in item['url'] for item in saved['review_queue'].values())
+    assert saved['alerted_urls']['https://example.com/prior'] == ack
+    assert source_key(company) not in saved['freshness_evidence']['sources']
+
+
+def test_capped_apple_scan_holds_even_previously_fresh_retry(tmp_path, monkeypatch):
+    import main
+    from datetime import timedelta
+    from src.adapters.apple_jobs import AppleJobsAdapter
+    from src.freshness import observe_scan, assess_freshness, source_key
+    from tests.test_apple_adapter import _job_card_html, _page_html, _mock_get
+
+    now = datetime.now(timezone.utc)
+    company = {'name': 'Apple', 'adapter': 'apple_jobs', 'config': {
+        'max_pages': 1, 'sources': [{'kind': 'general'}]}}
+    http = MagicMock()
+    http.get.return_value = _mock_get(_page_html(_job_card_html('retry', 'Software Engineer')))
+    job = list(AppleJobsAdapter('Apple', company['config'], http).fetch())[0]
+    state = _empty_state()
+    state['first_run_completed_at'] = now.isoformat()
+    state['policy_version'] = POLICY_VERSION
+    state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    source = source_key(company)
+    before = now - timedelta(minutes=2)
+    observe_scan(state, source, [], before, before, complete=True)
+    observe_scan(state, source, [job], now - timedelta(minutes=1), now, complete=True)
+    assert assess_freshness(state, job, now).fresh
+    baseline = state['freshness_evidence']['sources'][source].copy()
+    path = tmp_path / 'state.json'
+    path.write_text(json.dumps(state))
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]},
+                 filters={}, companies=[company])
+    sender = MagicMock()
+    sender.send_job_alert.return_value = True
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'apple_jobs': AppleJobsAdapter})
+    monkeypatch.setattr(main, 'HTTPClient', lambda **_: http)
+    monkeypatch.setattr(main, 'Notifier', lambda _: sender)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', lambda j, *args: (j, []))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/secret')
+    assert main.do_run(SimpleNamespace(config='unused', dry_run=False)) == 1
+    sender.send_job_alert.assert_not_called()
+    saved = json.loads(path.read_text())
+    assert saved['freshness_evidence']['sources'][source] == baseline
+    assert saved['companies']['Apple']['seen_jobs'][job.id]['alerted'] is False
