@@ -239,6 +239,7 @@ def test_configured_profile_routes_authorization_through_scanner(tmp_path, monke
     from unittest.mock import MagicMock
     from tests.test_delivery_uncertainty import setup_run
     from tests.test_screening_providers import Response, jev_payload
+    from src.screening_gate import ScreeningGate
     import src.screening_providers as providers
 
     main, source, item, sender, args = setup_run(tmp_path, monkeypatch)
@@ -270,6 +271,13 @@ def test_configured_profile_routes_authorization_through_scanner(tmp_path, monke
                        for choice in ('compatible', 'incompatible', 'unknown')})
     session = MagicMock(); session.post.return_value = Response(200, body)
     monkeypatch.setattr(providers.requests, 'Session', lambda: session)
+    routes = []
+    evaluate = ScreeningGate.evaluate
+    def capture_route(self, *args, **kwargs):
+        decision = evaluate(self, *args, **kwargs)
+        routes.append(decision.route)
+        return decision
+    monkeypatch.setattr(ScreeningGate, 'evaluate', capture_route)
     args.command = 'run'; args.database_turso_url = 'libsql://example.turso.io'
     args.database_token_file = str(token); args.database_writers_stopped = True
     sender.send_job_alert.return_value = True
@@ -278,6 +286,8 @@ def test_configured_profile_routes_authorization_through_scanner(tmp_path, monke
     assert main.do_run(args) == 0
     assert session.post.call_count == 1
     assert marker in json.dumps(session.post.call_args.kwargs['json'])
+    assert routes == {'compatible': ['alert'], 'incompatible': ['exclude', 'exclude'],
+                      'unknown': ['defer', 'defer']}[authorization]
     assert sender.send_job_alert.call_count == (1 if authorization == 'compatible' else 0)
     db = sqlite3.connect(path, isolation_level=None)
     saved, _ = AtomicState(db).load(); db.close()
