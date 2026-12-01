@@ -975,6 +975,42 @@ def cmd_feed_search(args, *, database=None) -> int:
         return 1
 
 
+def cmd_review_search(args, *, database=None) -> int:
+    """Search held opportunities without contacting providers or modifying state."""
+    try:
+        if not 1 <= args.limit <= 1000:
+            raise ValueError('limit must be between 1 and 1000')
+        with ExitStack() as resources:
+            config = load_config(args.config)
+            if database is None:
+                database = _local_database(args, resources)
+            if database is None:
+                state = load_state(config.defaults.get('state_path', 'state/seen_jobs.json'),
+                                   raise_on_corrupt=True, persist_migration=False)
+            else:
+                state, _ = database.load()
+            queue = state.get('review_queue', {})
+            if not isinstance(queue, dict):
+                raise ValueError('invalid review queue')
+            fields = ('company', 'title', 'location', 'url', 'source_platform', 'reasons', 'first_seen', 'last_seen')
+            rows = []
+            for identity, item in queue.items():
+                if not isinstance(identity, str) or not isinstance(item, dict):
+                    continue
+                searchable = ' '.join(item.get(key, '') if isinstance(item.get(key, ''), str) else ''
+                                      for key in ('company', 'title', 'location'))
+                if args.text.casefold().strip() not in searchable.casefold():
+                    continue
+                rows.append({'id': identity, **{key: item.get(key) for key in fields}})
+            rows.sort(key=lambda row: (row['last_seen'] if isinstance(row['last_seen'], str) else '', row['id']),
+                      reverse=True)
+        print(json.dumps(rows[:args.limit], ensure_ascii=False, indent=2))
+        return 0
+    except Exception as error:
+        print(f'ERROR: cannot search review queue ({type(error).__name__})', file=sys.stderr)
+        return 1
+
+
 def cmd_daemon(args) -> int:
     load_dotenv()
     try:
@@ -1037,6 +1073,9 @@ def main():
     feed_search_parser.add_argument("--text", default="")
     feed_search_parser.add_argument("--limit", type=int, default=100)
     feed_search_parser.add_argument("--boards", action="store_true", help="Group unverified employer board candidates")
+    review_search_parser = subparsers.add_parser('review-search', help='Search locally held opportunities')
+    review_search_parser.add_argument('--text', default='')
+    review_search_parser.add_argument('--limit', type=int, default=100)
     add_catalogue_parser(subparsers)
     add_shadow_parser(subparsers)
 
@@ -1104,7 +1143,7 @@ def main():
     recovery_parser.add_argument('--revision', type=int)
     recovery_parser.add_argument('--digest')
     recovery_parser.add_argument('--source', help='Compare an imported ledger to its frozen source before recovery')
-    for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser, feed_search_parser):
+    for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser, feed_search_parser, review_search_parser):
         database_options = selected.add_mutually_exclusive_group()
         database_options.add_argument('--database-sqlite', help='Existing local experimental SQLite ledger')
         database_options.add_argument('--database-atomic-sqlite', help='Existing local atomic SQLite prototype ledger')
@@ -1136,6 +1175,8 @@ def main():
         sys.exit(cmd_feed_check(args))
     elif args.command == "feed-search":
         sys.exit(cmd_feed_search(args))
+    elif args.command == 'review-search':
+        sys.exit(cmd_review_search(args))
     elif args.command == "catalogue":
         sys.exit(cmd_catalogue(args))
     elif args.command == "catalogue-shadow":

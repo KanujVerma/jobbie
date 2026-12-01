@@ -5,12 +5,15 @@
 > **Requirements:** [SPEC.md](SPEC.md) · **Development:** [AGENTS.md](AGENTS.md). The deployed bot remains the existing GitHub Actions scanner; changes on a development branch are not a production deployment.
 
 ## Working functionality
-- Python 3.12 job monitors for 15 configured employer sources, 13 enabled and 2 disabled; scheduled by best-effort GitHub Actions plus manual dispatch.
+- Python 3.12 job monitors for 18 configured employer sources, 16 enabled and 2 disabled; scheduled by best-effort GitHub Actions plus manual dispatch.
 - Tri-state role filter (`eligible`, `needs_review`, `excluded`) focused on full-time US entry/new-grad roles; internships/co-ops excluded from normal alerts. Degree/experience interpretation remains rule-based, not a guarantee of suitability.
 - Original-company `NETWORK PRIORITY` star displayed on eligible jobs. A network connection is NOT a confirmed referral; every original source defaults to `referral_status: unconfirmed`.
-- Discord outbound webhooks, company/source health records, bounded review digest, versioned seen-job history, canonical URL deduplication, and safe limited backfill.
+- Discord outbound webhooks, company/source health records, a local review queue, versioned seen-job history and canonical URL deduplication. Historical backfill and unverified review digests are not sent as job alerts.
 - Automated regression tests on PRs and main via `.github/workflows/test.yml`.
-- **P1-E corrected** bachelor's degree/tenure pathways and safe resumable backfill (PR #18); its post-merge scheduled workflow was verified [Actions #42698015121](https://github.com/KanujVerma/jobbie/actions/runs/42698015121). That run had 0 eligible matches, so it proves pipeline execution, not job relevance or Discord alert delivery.
+- **P1-E corrected** bachelor's degree/tenure pathways (PR #18); its historical post-merge run is [Actions #42698015121](https://github.com/KanujVerma/jobbie/actions/runs/42698015121). That run had 0 eligible matches, so it proves pipeline execution, not job relevance or Discord alert delivery.
+
+Search locally held opportunities with `python main.py review-search --text "engineer"`.
+These results need review and may be older than 24 hours; they are not alerts.
 
 ## Original 13 network-priority monitored sources (verified against `companies.yaml`)
 Micron; Salesforce; CrowdStrike; Intel; Applied Materials; Western Digital; SanDisk; Plaid; Oracle; Microsoft Research; Microsoft; Amazon; Apple.
