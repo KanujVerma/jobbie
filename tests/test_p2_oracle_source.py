@@ -49,6 +49,42 @@ def test_legacy_oracle_mode_does_not_claim_complete_scan_evidence():
     assert OracleAdapter('Oracle', {}, MagicMock()).complete_scan_evidence is False
 
 
+def test_new_oracle_posting_without_freshness_evidence_is_held(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import main
+    from src.config import Config
+    from src.storage import POLICY_VERSION, _empty_state
+
+    now = datetime.now(timezone.utc)
+    state = _empty_state()
+    state['first_run_completed_at'] = now.isoformat()
+    state['policy_version'] = POLICY_VERSION
+    state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    path = tmp_path / 'state.json'
+    path.write_text(json.dumps(state))
+    config = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
+                    companies=[{'name': 'Oracle', 'adapter': 'oracle_careers', 'config': CFG,
+                                'cohort': 'original_2026_11_04', 'source_revision': 'finder-v1'}])
+    http = MagicMock()
+    responses = [payload([], 0), payload([row(PostedDate=now.date().isoformat())], 1)]
+    http.get.side_effect = [MagicMock(status_code=200, headers={},
+        iter_content=MagicMock(return_value=[json.dumps(response).encode()])) for response in responses]
+    sender = MagicMock()
+    monkeypatch.setattr(main, 'load_config', lambda _: config)
+    monkeypatch.setattr(main, 'HTTPClient', lambda **_: http)
+    monkeypatch.setattr(main, 'Notifier', lambda _: sender)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', lambda job, *args: (job, []))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/synthetic')
+    args = SimpleNamespace(config='unused', dry_run=False)
+    assert main.do_run(args) == 0
+    assert main.do_run(args) == 0
+    sender.send_job_alert.assert_not_called()
+    saved = json.loads(path.read_text())
+    assert saved['companies']['Oracle']['source_revision'] == 'finder-v1'
+    assert saved['last_heartbeat']['per_adapter_breakdown']['Oracle']['freshness_scan_complete'] is False
+    assert any('freshness' in str(item.get('reasons', [])) for item in saved['review_queue'].values())
+
+
 def test_finder_more_rows_than_declared_total_marks_scan_incomplete():
     a = adapter(payload([row('1'), row('2')], 1))
     jobs = list(a.fetch())
