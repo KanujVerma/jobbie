@@ -68,6 +68,25 @@ def test_discovered_boards_group_real_ats_links_without_asserting_ownership():
     assert all(x['ownership'] == 'unverified' for x in result)
 
 
+def test_discovered_lever_boards_are_grouped_but_not_verified():
+    from src.public_feeds import candidate_boards
+    leads = [
+        {'employer': 'Example', 'url': 'https://jobs.lever.co/Example/abc-123', 'source_id': 'one'},
+        {'employer': 'Example', 'url': 'https://jobs.lever.co/example/def-456', 'source_id': 'two'},
+        {'employer': 'European', 'url': 'https://jobs.eu.lever.co/example/abc-123', 'source_id': 'one'},
+        {'employer': 'Impostor', 'url': 'https://jobs.lever.co.attacker.test/example/abc-123', 'source_id': 'one'},
+        {'employer': 'Board only', 'url': 'https://jobs.lever.co/example', 'source_id': 'one'},
+        {'employer': 'Invalid', 'url': 'https://jobs.lever.co/example/abc-123/apply', 'source_id': 'one'},
+    ]
+    result = candidate_boards(leads)
+    assert [(r['provider'], r['board_url'], r['lead_count']) for r in result] == [
+        ('lever', 'https://jobs.lever.co/Example', 2),
+        ('lever', 'https://jobs.eu.lever.co/example', 1),
+    ]
+    assert result[0]['source_ids'] == ['one', 'two']
+    assert all(r['ownership'] == 'unverified' for r in result)
+
+
 def test_disabled_or_unpermitted_sources_make_no_requests():
     http=http_for({'jobs':[row()]})
     for cfg in [source(enabled=False),source(rights={'status':'unknown'}),

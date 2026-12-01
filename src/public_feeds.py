@@ -154,12 +154,17 @@ def candidate_boards(leads):
             if len(parts) != 2 or not re.fullmatch(r'[A-Za-z0-9-]{1,100}', parts[1]):
                 continue
             provider, host = 'ashby', 'jobs.ashbyhq.com'
+        elif parsed.hostname in {'jobs.lever.co', 'jobs.eu.lever.co'}:
+            if len(parts) != 2 or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', parts[1]):
+                continue
+            provider, host = 'lever', parsed.hostname
         else:
             continue
         slug = parts[0]
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug):
             continue
-        key = provider, slug.casefold()
+        # Lever's US and EU hosting are distinct boards, even for the same slug.
+        key = provider, host if provider == 'lever' else '', slug.casefold()
         group = result.setdefault(key, {'provider': provider, 'board_id': slug,
             'board_url': f'https://{host}/{slug}', 'employers': [], 'source_ids': [],
             'lead_count': 0, 'ownership': 'unverified'})
