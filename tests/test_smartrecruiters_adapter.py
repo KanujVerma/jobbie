@@ -41,8 +41,34 @@ def test_screening_detail_uses_matching_official_posting_and_preserves_requireme
     assert 'build ai products' in enriched.raw_text
     assert '0-1 years' in enriched.raw_text
     assert enriched.id == job.id and enriched.url == job.url
+    assert enriched.description_complete is True
     adapter.http.get.assert_called_once_with(
         'https://api.smartrecruiters.com/v1/companies/WesternDigital/postings/123')
+
+
+@pytest.mark.parametrize('qualifications', [None, {'text': ''}])
+def test_missing_qualifications_do_not_establish_complete_screening_evidence(qualifications):
+    from cryptography.fernet import Fernet
+    from src.screening_gate import ScreeningGate
+    from src.screening_providers import QUESTIONS, ScreeningConfig, ScreeningResult
+    adapter = _make_adapter()
+    job = adapter._parse({'id': '123', 'name': 'AI Product Manager'}, datetime.now(timezone.utc))
+    sections = {'jobDescription': {'text': '<p>Build AI products</p>'}}
+    if qualifications is not None:
+        sections['qualifications'] = qualifications
+    adapter.http.get.return_value = _mock_response({
+        'id': '123', 'active': True, 'jobAd': {'sections': sections}})
+    enriched = adapter.enrich_for_screening(job)
+    assert enriched is not None
+    assert enriched.description_complete is False
+    choices = {q.name: next(iter(q.options)) for q in QUESTIONS}
+    choices['required_experience'] = 'not_stated'
+    screener = MagicMock()
+    screener.screen.return_value = ScreeningResult('screened', 'typesafe', 'jev-latest', 'synthetic', choices)
+    gate = ScreeningGate(screener, ScreeningConfig(jev_validated=True, jev_min_confidence=0.5),
+                         {}, 'synthetic', Fernet.generate_key())
+    assert gate.evaluate(enriched, {}, lambda: None).route == 'defer'
+    assert screener.screen.call_count == 1
 
 
 @pytest.mark.parametrize('payload', [

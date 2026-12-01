@@ -50,6 +50,7 @@ class SmartRecruitersAdapter(BaseAdapter):
             if not isinstance(sections, dict):
                 return None
             parts = []
+            qualifications_complete = False
             for name in ('companyDescription', 'jobDescription', 'qualifications', 'additionalInformation'):
                 section = sections.get(name)
                 if section is None:
@@ -62,12 +63,14 @@ class SmartRecruitersAdapter(BaseAdapter):
                 if not complete:
                     return None
                 parts.append(value)
+                if name == 'qualifications':
+                    qualifications_complete = True
             if not parts or not isinstance(sections.get('jobDescription'), dict):
                 return None
             raw = '\n'.join([job.raw_text, *parts]).lower()
             if len(raw) > MAX_DESCRIPTION_CHARS:
                 return None
-            return replace(job, raw_text=raw, description_complete=True)
+            return replace(job, raw_text=raw, description_complete=qualifications_complete)
         except StateOutcomeUnknown:
             raise
         except (requests.RequestException, ValueError, TypeError, KeyError):
