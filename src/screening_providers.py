@@ -40,11 +40,14 @@ _ELIGIBILITY = {
     'incompatible': 'An explicit mandatory requirement conflicts with the candidate.',
     'unknown': 'The evidence is absent, ambiguous, or insufficient to determine compatibility.',
 }
+_OPTIONAL_REQUIREMENT = {**_ELIGIBILITY,
+    'unknown': 'A requirement or candidate fact is ambiguous or insufficient to determine compatibility.',
+    'not_stated': 'No mandatory requirement of this kind is stated in the provided description.'}
 QUESTIONS = (
     Question('employment_type', 'Is the role compatible with a full-time new graduate position? Internships and co-ops are incompatible.', _ELIGIBILITY),
     Question('education', 'Are mandatory education requirements compatible with a bachelor\'s degree? Preferred requirements are not mandatory.', _ELIGIBILITY),
-    Question('required_experience', 'Is required full-time experience compatible with 0–1 years? Distinguish mandatory from preferred experience; unspecified is unknown.', _ELIGIBILITY),
-    Question('graduation', 'Are mandatory graduation timing requirements compatible with the provided graduation? Unspecified or missing profile facts are unknown.', _ELIGIBILITY),
+    Question('required_experience', 'Is required full-time experience compatible with 0–1 years? Distinguish mandatory from preferred experience. Use not_stated only when no mandatory experience requirement appears; use unknown for ambiguous requirements.', _OPTIONAL_REQUIREMENT),
+    Question('graduation', 'Are mandatory graduation timing requirements compatible with the provided graduation? Use not_stated only when no mandatory graduation timing appears; use unknown for ambiguous requirements or missing profile facts.', _OPTIONAL_REQUIREMENT),
     Question('work_authorization', 'Are explicit work authorization, sponsorship, citizenship, residency or US-person requirements compatible with the supplied profile? Distinguish them; missing profile facts are unknown.', _ELIGIBILITY),
     Question('geographic_eligibility', 'Is the role in the United States or remote and eligible to work from the United States? Missing evidence is unknown.', _ELIGIBILITY),
     Question('role_category', 'Which role category best describes the actual responsibilities?', {
@@ -107,7 +110,9 @@ def reconcile_reasoning(previous, result):
     for question in QUESTIONS[:6]:
         before, after = previous.get(question.name), result.choices.get(question.name)
         if ((before == 'incompatible' and after != 'incompatible') or
-                (before == 'compatible' and after == 'incompatible')):
+                (before in {'compatible', 'not_stated'} and after == 'incompatible') or
+                (before == 'not_stated' and after == 'compatible') or
+                (before == 'compatible' and after == 'not_stated')):
             return ScreeningResult('deferred', result.provider, result.requested_model,
                                    result.reported_model, result.choices, reason='provider_conflict')
     return result
@@ -281,7 +286,7 @@ class Screeners:
         schema = {'type': 'object', 'additionalProperties': False,
                   'properties': {q.name: {'type': 'string', 'enum': list(q.options)} for q in QUESTIONS},
                   'required': [q.name for q in QUESTIONS]}
-        instructions = _UNTRUSTED + ' Resolve ambiguous eligibility using only stated evidence; use unknown when absent. ' + '\n'.join(
+        instructions = _UNTRUSTED + ' Resolve ambiguous eligibility using only stated evidence; follow each question’s definitions for missing or ambiguous evidence. ' + '\n'.join(
             q.name + ': ' + q.instructions + ' ' + '; '.join(k + ': ' + v for k, v in q.options.items())
             for q in QUESTIONS)
         payload = {'model': REASONING_MODEL, 'store': False, 'max_output_tokens': 1024,

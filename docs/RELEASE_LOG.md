@@ -1,5 +1,9 @@
 # Engineering release and verification log
 
+## 2026-12-01: screening eligibility and policy attestation
+
+PR #61 retains unresolved eligibility for review, distinguishes unstated requirements when source descriptions are complete, and binds provider validation and cache reuse to the changed policy. Missing SmartRecruiters qualifications make the description incomplete. Synthetic scanner fixtures include the current policy attestation; negative tests still check rejection at the intended validation boundary. Live provider quality, cost controls, final CI, and merge require separate verification.
+
 ## 2026-12-01: future health timestamp guard
 
 A health snapshot whose finish time is in the future now reports an unknown age and stale status instead of a misleading zero age. This changes reporting only; no scheduler, delivery state or production cutover is affected. Live release and CI must be verified separately.

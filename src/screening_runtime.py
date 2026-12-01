@@ -3,7 +3,7 @@ import json
 import os
 
 from src.private_files import _token_from_file
-from src.screening_gate import ScreeningGate
+from src.screening_gate import POLICY, ScreeningGate
 from src.screening_providers import Screeners, ScreeningConfig, _input_ok
 from src.turso_migration import _reject_constant, _unique_pairs
 
@@ -16,14 +16,17 @@ def configured_screening():
     """
     jev = os.getenv('JEV_API_KEY', '')
     jev_budget = os.getenv('JOBBIE_JEV_BUDGET_VERIFIED') == 'true'
-    jev_validated = os.getenv('JOBBIE_JEV_VALIDATED') == 'true'
+    def validated(name):
+        return os.getenv(name) == 'true' and os.getenv(name + '_POLICY') == POLICY
+
+    jev_validated = validated('JOBBIE_JEV_VALIDATED')
     confidence_raw = os.getenv('JOBBIE_JEV_MIN_CONFIDENCE', '')
     confidence = float(confidence_raw) if confidence_raw else None
     openai = os.getenv('OPENAI_API_KEY', '')
     openai_budget = os.getenv('JOBBIE_OPENAI_BUDGET_VERIFIED') == 'true'
-    decisions = os.getenv('JOBBIE_OPENAI_DECISIONS_VALIDATED') == 'true'
-    responses = os.getenv('JOBBIE_OPENAI_RESPONSES_VALIDATED') == 'true'
-    reasoning = os.getenv('JOBBIE_OPENAI_REASONING_VALIDATED') == 'true'
+    decisions = validated('JOBBIE_OPENAI_DECISIONS_VALIDATED')
+    responses = validated('JOBBIE_OPENAI_RESPONSES_VALIDATED')
+    reasoning = validated('JOBBIE_OPENAI_REASONING_VALIDATED')
     credential_version = os.getenv('JOBBIE_OPENAI_REASONING_CREDENTIAL_VERSION', '') or None
     if jev and jev_budget and jev_validated and confidence is None:
         raise ValueError('Jev confidence calibration missing')

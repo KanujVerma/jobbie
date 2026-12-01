@@ -13,7 +13,7 @@ from src.screening_providers import (JEV_MODEL, LUNA_MODEL, REASONING_MODEL, QUE
                                      ScreeningResult, _RESPONSES_URL, reconcile_reasoning)
 from src.job_identity import canonical_job_url
 
-POLICY = 'screening-v2'
+POLICY = 'screening-v3'
 
 
 @dataclass(frozen=True)
@@ -50,10 +50,12 @@ def _reasoning_ready(config):
                 and config.reasoning_credential_version)
 
 
-def _decision(choices, network):
+def _decision(choices, network, description_complete=False):
     if any(choices[q.name] == 'incompatible' for q in QUESTIONS[:6]) or choices['role_category'] == 'unrelated':
         return ScreeningDecision('exclude')
-    if any(choices[name] == 'unknown' for name in ('employment_type', 'education', 'work_authorization', 'geographic_eligibility')):
+    if any(choices[q.name] == 'unknown' for q in QUESTIONS[:6]):
+        return ScreeningDecision('defer')
+    if description_complete is not True and any(choices[name] == 'not_stated' for name in ('required_experience', 'graduation')):
         return ScreeningDecision('defer')
     if choices['role_category'] == 'unknown' or (not network and choices['profile_fit'] != 'strong'):
         return ScreeningDecision('defer')
@@ -162,6 +164,7 @@ class ScreeningGate:
             return ScreeningDecision('defer')
         fingerprint = _digest({'job': evidence, 'profile_version': self.profile_version,
                                'profile_digest': profile_digest, 'policy': POLICY,
+                               'description_complete': job.description_complete is True,
                                'jev_min_confidence': self.config.jev_min_confidence,
                                'network_priority': job.network_priority is True})
         records = state.setdefault('screening', {})
@@ -228,7 +231,7 @@ class ScreeningGate:
             if not _valid_choices(choices):
                 return ScreeningDecision('defer')
             if _validated_provider(payload.get('provider'), payload.get('requested_model'), self.config):
-                return _decision(choices, job.network_priority)
+                return _decision(choices, job.network_priority, job.description_complete)
         if record and record.get('status') not in {'complete', 'deferred'}:
             return ScreeningDecision('defer')
         records[identity] = {'status': 'pending', 'fingerprint': fingerprint}
@@ -334,4 +337,4 @@ class ScreeningGate:
         except Exception:
             records[identity] = {'status': 'pending', 'fingerprint': fingerprint}
             return ScreeningDecision('defer')
-        return _decision(result.choices, job.network_priority)
+        return _decision(result.choices, job.network_priority, job.description_complete)

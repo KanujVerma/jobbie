@@ -2,6 +2,10 @@
 
 > Historical phase handoff: the material below records earlier work and is not the active plan. `SPEC.md` and `AGENTS.md` supersede conflicting phase instructions and gates; inspect the current branch, runtime, and provider state before acting.
 
+## Screening policy checkpoint (2026-12-01)
+
+PR #61 keeps unresolved eligibility in review, treats missing SmartRecruiters qualifications as incomplete, and binds provider validation to the current screening policy. Integration fixtures use synthetic policy attestations; they do not validate a live provider. Verify the final PR head and CI, and independently validate provider quality and budget controls before activation.
+
 ## Health snapshot clock check (2026-12-01)
 
 A future `finished_at` now yields an unknown snapshot age and `snapshot_stale: true`, rather than a zero age. This is a reporting guard only: it does not repair clock skew, start scans, or certify scheduler reliability. Inspect the timestamp and clocks before relying on the snapshot.

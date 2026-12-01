@@ -26,6 +26,19 @@ def selected():
     return {q.name: next(iter(q.options)) for q in QUESTIONS}
 
 
+@pytest.mark.parametrize(('before', 'after'), [
+    ('not_stated', 'incompatible'), ('incompatible', 'not_stated'),
+    ('not_stated', 'compatible'), ('compatible', 'not_stated')])
+def test_conflicting_requirement_presence_is_not_resolved_to_an_alert(before, after):
+    from src.screening_providers import ScreeningResult, reconcile_reasoning
+    first = selected(); first['graduation'] = before
+    second = selected(); second['graduation'] = after
+    result = reconcile_reasoning(first, ScreeningResult('screened', 'openai-reasoning', 'gpt-6.2-sol',
+                                                        'gpt-6.2-sol', second))
+    assert result.status == 'deferred'
+    assert result.reason == 'provider_conflict'
+
+
 def jev_payload(model='jev-1.14.0'):
     answers = {}
     for q in QUESTIONS:
