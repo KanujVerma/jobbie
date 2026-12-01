@@ -293,3 +293,54 @@ def test_http_error_page1_yields_nothing():
 
     jobs = list(adapter.fetch())
     assert jobs == []
+
+
+def test_complete_single_page_and_empty_response_establish_absence():
+    for page in (_make_page(total=0, offset=0, count=0), _make_page(total=2, offset=0, count=2)):
+        adapter = _make_adapter()
+        adapter.http.get.return_value = _mock_response(page)
+        assert adapter.complete_scan_evidence is False
+        assert len(list(adapter.fetch())) == page['totalFound']
+        assert adapter.complete_scan_evidence is True
+        assert not adapter.fetch_errors
+
+
+def test_single_page_with_invalid_or_duplicate_postings_is_not_complete():
+    for invalid in ('missing', 'duplicate'):
+        adapter = _make_adapter()
+        page = _make_page(total=2, offset=0, count=2)
+        if invalid == 'missing':
+            page['content'][0]['name'] = ''
+        else:
+            page['content'][1]['id'] = page['content'][0]['id']
+        adapter.http.get.return_value = _mock_response(page)
+        list(adapter.fetch())
+        assert adapter.fetch_errors
+        assert adapter.complete_scan_evidence is False
+
+
+def test_partial_iteration_and_later_failed_fetch_never_keep_stale_complete_flag():
+    adapter = _make_adapter()
+    adapter.http.get.return_value = _mock_response(_make_page(total=2, offset=0, count=2))
+    list(adapter.fetch())
+    assert adapter.complete_scan_evidence is True
+    generator = adapter.fetch()
+    next(generator)
+    assert adapter.complete_scan_evidence is False
+    generator.close()
+    adapter.http.get.side_effect = requests.Timeout('synthetic')
+    assert list(adapter.fetch()) == []
+    assert adapter.complete_scan_evidence is False
+
+
+@pytest.mark.parametrize('overrides', [
+    {'offset': None}, {'offset': False}, {'limit': None}, {'limit': 0},
+    {'limit': True}, {'limit': 101}, {'limit': 1},
+])
+def test_unreliable_single_page_metadata_never_proves_absence(overrides):
+    adapter = _make_adapter()
+    page = _make_page(total=2, offset=0, count=2)
+    page.update(overrides)
+    adapter.http.get.return_value = _mock_response(page)
+    list(adapter.fetch())
+    assert adapter.complete_scan_evidence is False

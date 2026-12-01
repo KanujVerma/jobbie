@@ -266,3 +266,74 @@ def test_dry_run_interruption_persists_provider_blocker(tmp_path, monkeypatch):
     assert json.loads(path.read_text())['provider_requests_pending'] == {'example.test': True}
     assert main.do_run(SimpleNamespace(config='unused', dry_run=True)) == 1
     client.session.request.assert_called_once()
+
+
+def test_smartrecruiters_single_page_baseline_enables_new_posting_without_backfill(tmp_path, monkeypatch):
+    import main
+    from src.adapters.smartrecruiters import SmartRecruitersAdapter
+    from tests.test_smartrecruiters_adapter import _make_page, _mock_response
+
+    now = datetime.now(timezone.utc)
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    state['first_run_completed_at'] = now.isoformat()
+    state['policy_version'] = POLICY_VERSION
+    state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    path.write_text(json.dumps(state))
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
+                 companies=[{'name': 'Acme', 'adapter': 'smart', 'config': {'slug': 'Example'}}])
+    http = MagicMock()
+    first = _make_page(total=0, offset=0, count=0)
+    second = _make_page(total=1, offset=0, count=1)
+    second['content'][0]['releasedDate'] = None
+    http.get.side_effect = [_mock_response(first), _mock_response(second)]
+    sender = MagicMock()
+    sender.send_job_alert.return_value = True
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'smart': SmartRecruitersAdapter})
+    monkeypatch.setattr(main, 'HTTPClient', lambda **_: http)
+    monkeypatch.setattr(main, 'Notifier', lambda _: sender)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', lambda j, *args: (j, []))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/secret')
+    args = SimpleNamespace(config='unused', dry_run=False)
+    assert main.do_run(args) == 0
+    sender.send_job_alert.assert_not_called()
+    assert main.do_run(args) == 0
+    sender.send_job_alert.assert_called_once()
+    assert sender.send_job_alert.call_args.kwargs['freshness'].basis == 'observed'
+    assert sender.send_job_alert.call_args.kwargs['guard']()
+
+
+def test_smartrecruiters_prior_posting_stays_silent_when_new_posting_appears(tmp_path, monkeypatch):
+    import main
+    from src.adapters.smartrecruiters import SmartRecruitersAdapter
+    from tests.test_smartrecruiters_adapter import _make_page, _mock_response
+
+    now = datetime.now(timezone.utc)
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    state['first_run_completed_at'] = now.isoformat()
+    state['policy_version'] = POLICY_VERSION
+    state['migrations'] = {POLICY_VERSION: {'backfill_completed': True}}
+    path.write_text(json.dumps(state))
+    cfg = Config(defaults={'state_path': str(path), 'request_delay_seconds': [0, 0]}, filters={},
+                 companies=[{'name': 'Acme', 'adapter': 'smart', 'config': {'slug': 'Example'}}])
+    first, second = _make_page(1, 0, 1), _make_page(2, 0, 2)
+    for row in first['content'] + second['content']:
+        row['releasedDate'] = None
+    http = MagicMock()
+    http.get.side_effect = [_mock_response(first), _mock_response(second)]
+    sender = MagicMock()
+    sender.send_job_alert.return_value = True
+    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'smart': SmartRecruitersAdapter})
+    monkeypatch.setattr(main, 'HTTPClient', lambda **_: http)
+    monkeypatch.setattr(main, 'Notifier', lambda _: sender)
+    monkeypatch.setattr(main, 'apply_filter_pipeline', lambda j, *args: (j, []))
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/secret')
+    args = SimpleNamespace(config='unused', dry_run=False)
+    assert main.do_run(args) == 0
+    sender.send_job_alert.assert_not_called()
+    assert main.do_run(args) == 0
+    sender.send_job_alert.assert_called_once()
+    assert sender.send_job_alert.call_args.args[0].url.endswith('/2')

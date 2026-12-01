@@ -26,10 +26,11 @@ def _build_location(loc: dict) -> str:
 
 class SmartRecruitersAdapter(BaseAdapter):
     source_platform = "smartrecruiters"
-    # Offset pages can shift even when totals and IDs appear consistent.
+    # Multi-page offset scans cannot establish a consistent snapshot.
     complete_scan_evidence = False
 
     def fetch(self) -> Iterator[Job]:
+        self.complete_scan_evidence = False
         slug = self.config["slug"]
         base_url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings"
         detected_at = datetime.now(tz=timezone.utc)
@@ -89,8 +90,16 @@ class SmartRecruitersAdapter(BaseAdapter):
                         "SmartRecruitersAdapter [%s] skipped invalid posting (%s)", slug, type(exc).__name__,
                     )
 
+            single_response = (
+                offset == 0 and type(data.get('offset')) is int and data['offset'] == 0
+                and type(data.get('limit')) is int and 0 < data['limit'] <= _LIMIT
+                and len(content) <= data['limit'] and len(content) == total_found
+            )
             offset += len(content)
             if offset >= total_found or not content:
+                # Only a fully parsed single response can prove absence.
+                # Counts across offset pages do not prove a stable snapshot.
+                self.complete_scan_evidence = single_response and not self.fetch_errors
                 break
 
     def _parse(self, item: dict, detected_at: datetime) -> Job:
