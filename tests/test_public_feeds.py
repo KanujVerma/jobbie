@@ -68,6 +68,35 @@ def test_discovered_boards_group_real_ats_links_without_asserting_ownership():
     assert all(x['ownership'] == 'unverified' for x in result)
 
 
+def test_candidate_proposal_binds_retained_board_to_manual_evidence(monkeypatch):
+    from src.public_feeds import propose_candidate
+    import src.company_intake as intake
+    leads = [{'employer': 'Example Labs', 'url': 'https://jobs.ashbyhq.com/example/abc', 'source_id': 'fixture'}]
+    evidence = {'schema_version': 1, 'company_name': 'Example Labs', 'verified_aliases': [],
+        'provider': 'ashby', 'board_id': 'example', 'board_url': 'https://jobs.ashbyhq.com/example',
+        'employer_careers_url': 'https://example.com/careers',
+        'ownership': {'status': 'verified', 'url': 'https://example.com/careers',
+            'span': 'Synthetic link on official employer page', 'board_url': 'https://jobs.ashbyhq.com/example',
+            'retrieved_at': '2026-11-11T20:00:00Z'},
+        'permission': {'status': 'unknown'}}
+    result = propose_candidate(leads, [], evidence, now=NOW)
+    assert result['config_proposal'] is None and 'BLOCKED_SOURCE_RIGHTS' in result['gates']
+    other = copy.deepcopy(evidence)
+    other['board_id'] = 'another'
+    with pytest.raises(ValueError, match='candidate'):
+        propose_candidate(leads, [], other, now=NOW)
+    class Stub:
+        def __init__(self, *args): self.fetch_errors = []
+        def fetch(self): return iter([])
+    monkeypatch.setitem(intake.SOURCE_ADAPTERS, 'ashby', Stub)
+    evidence['permission'] = {'status': 'permitted', 'url': 'https://example.com/terms',
+                              'basis': 'Synthetic fixture', 'checked_at': '2026-11-11T20:00:00Z'}
+    result = propose_candidate(leads, [], evidence, live_check=True, http=MagicMock(), now=NOW)
+    assert result['state'] == 'proposal' and result['config_proposal']['enabled'] is False
+    assert result['ownership_check'] == 'manual_evidence_supplied_requires_review'
+    assert 'ACTIVATION_REQUIRES_REVIEWED_SCOPE_BASELINE_AND_ROLLBACK' in result['gates']
+
+
 def test_discovered_lever_boards_are_grouped_but_not_verified():
     from src.public_feeds import candidate_boards
     leads = [
@@ -187,6 +216,71 @@ def test_feed_search_reads_retained_leads_without_network(tmp_path):
     found=json.loads(boards.stdout)
     assert len(found)==1 and found[0]['board_id']=='example'
     assert found[0]['ownership']=='unverified'
+    evidence = {'schema_version': 1, 'company_name': 'Example Labs', 'verified_aliases': [],
+                'provider': 'greenhouse', 'board_id': 'example',
+                'board_url': 'https://job-boards.greenhouse.io/example',
+                'employer_careers_url': 'https://example.com/careers',
+                'ownership': {'status': 'unknown'}, 'permission': {'status': 'unknown'}}
+    packet = tmp_path/'evidence.json'
+    packet.write_text(json.dumps(evidence))
+    proposal = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
+                               '--proposal-evidence', str(packet)], capture_output=True, text=True)
+    assert proposal.returncode == 0, proposal.stderr
+    result = json.loads(proposal.stdout)
+    assert result['candidate']['ownership'] == 'unverified'
+    assert result['config_proposal'] is None and 'BLOCKED_SOURCE_RIGHTS' in result['gates']
+
+
+@pytest.mark.parametrize('search_options', [['--text', 'Example Labs'], ['--limit', '1']])
+def test_candidate_proposal_checks_conflicts_outside_search_subset(tmp_path, search_options):
+    import subprocess, sys, yaml
+    from src.storage import _empty_state
+    state = {}
+    fetch_feed(source(), state, http=http_for({'jobs': [
+        row('1', url='https://jobs.ashbyhq.com/example/first'),
+        row('2', company='Other Employer', url='https://jobs.ashbyhq.com/example/second'),
+    ]}), now=NOW)
+    ledger = _empty_state(); ledger['feed_health'] = state
+    state_file = tmp_path/'state.json'; state_file.write_text(json.dumps(ledger))
+    manifest = tmp_path/'feeds.yaml'; manifest.write_text(yaml.safe_dump({'schema_version': 1, 'feeds': [source()]}))
+    config = tmp_path/'config.yaml'; config.write_text(yaml.safe_dump({
+        'defaults': {'state_path': str(state_file), 'public_feeds_manifest': str(manifest)},
+        'companies': [], 'filters': {}}))
+    evidence = {'company_name': 'Example Labs', 'provider': 'ashby', 'board_id': 'example',
+                'board_url': 'https://jobs.ashbyhq.com/example', 'permission': {'status': 'unknown'}}
+    packet = tmp_path/'evidence.json'; packet.write_text(json.dumps(evidence))
+    result = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
+                             *search_options, '--proposal-evidence', str(packet)], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'candidate employer name is missing or ambiguous' in result.stderr
+    # A single matching retained lead takes the same CLI path successfully.
+    state = {}
+    fetch_feed(source(), state, http=http_for({'jobs': [
+        row('1', url='https://jobs.ashbyhq.com/example/first')]}), now=NOW)
+    ledger['feed_health'] = state; state_file.write_text(json.dumps(ledger))
+    result = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
+                             *search_options, '--proposal-evidence', str(packet)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert 'BLOCKED_SOURCE_RIGHTS' in json.loads(result.stdout)['gates']
+
+
+def test_candidate_check_rejects_invalid_retained_cache():
+    from src.public_feeds import all_cached_leads_for_candidate
+    state = {}
+    fetch_feed(source(), state, http=http_for({'jobs': [row()]}), now=NOW)
+    state['fixture']['cached_leads'] = 'corrupt'
+    with pytest.raises(ValueError, match='cache'):
+        all_cached_leads_for_candidate(state, [source()], now=NOW)
+
+
+def test_candidate_check_rejects_missing_cache_with_prior_success():
+    from src.public_feeds import all_cached_leads_for_candidate
+    state = {}
+    fetch_feed(source(), state, http=http_for({'jobs': [row()]}), now=NOW)
+    del state['fixture']['cached_leads']
+    with pytest.raises(ValueError, match='missing candidate cache'):
+        all_cached_leads_for_candidate(state, [source()], now=NOW)
+    assert all_cached_leads_for_candidate({'fixture': {'last_attempt_at': NOW.isoformat()}}, [source()], now=NOW) == []
 
 
 @pytest.mark.parametrize('endpoint', ['http://raw.githubusercontent.com/a/b/main/x.json',

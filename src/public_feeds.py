@@ -25,6 +25,10 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_ITEMS = 5000
 
 
+class CandidateAmbiguity(ValueError):
+    """Retained claims disagree about the candidate's employer."""
+
+
 @dataclass(frozen=True)
 class FeedLead:
     lead_id: str
@@ -135,6 +139,31 @@ def search_cached_leads(state, text, sources, *, now=None, limit=100):
     return found
 
 
+def all_cached_leads_for_candidate(state, sources, *, now=None):
+    """Read every eligible bounded cache for conflict checks, without search limits."""
+    if not isinstance(state, dict):
+        raise ValueError('invalid feed health')
+    now = now or datetime.now(timezone.utc)
+    found = []
+    for source in sources:
+        if not isinstance(source, dict) or source.get('enabled') is not True or (source.get('rights') or {}).get('status') != 'permitted':
+            continue
+        _config(source, now)
+        previous = state.get(source.get('id'), {})
+        if not isinstance(previous, dict):
+            raise ValueError('invalid cached source')
+        if 'cached_leads' not in previous:
+            if any(key in previous for key in ('cache_signature', 'blob_sha256', 'cached_invalid_count',
+                                               'last_success_at', 'last_partial_at', 'etag')):
+                raise ValueError('missing candidate cache')
+            continue
+        cached = _restore_cache(source, previous)
+        if cached is None:
+            raise ValueError('invalid or stale candidate cache')
+        found.extend(_cache_rows(cached))
+    return found
+
+
 def candidate_boards(leads):
     """Group ATS board candidates; feed claims do not prove employer ownership."""
     result = {}
@@ -176,6 +205,32 @@ def candidate_boards(leads):
             group['source_ids'].append(source_id)
         group['lead_count'] += 1
     return list(result.values())
+
+
+def propose_candidate(leads, companies, evidence, *, live_check=False, http=None, now=None):
+    """Bind supplied, independently reviewed evidence to one retained board.
+
+    Feed names and URLs are leads, not ownership or permission evidence.
+    The existing intake gate remains authoritative; this never enables a source.
+    """
+    from src.company_intake import build_proposal
+    if not isinstance(evidence, dict):
+        raise ValueError('candidate evidence must be an object')
+    provider, board_id, name = (evidence.get('provider'), evidence.get('board_id'), evidence.get('company_name'))
+    if not all(isinstance(value, str) and value for value in (provider, board_id, name)):
+        raise ValueError('candidate evidence is incomplete')
+    matches = [board for board in candidate_boards(leads)
+               if board['provider'] == provider and board['board_id'].casefold() == board_id.casefold()]
+    if len(matches) != 1 or matches[0]['board_url'].casefold() != str(evidence.get('board_url', '')).casefold():
+        raise ValueError('candidate board does not match retained leads')
+    names = {_company_key(n) for n in matches[0]['employers']}
+    if names != {_company_key(name)}:
+        raise CandidateAmbiguity('candidate employer name is missing or ambiguous')
+    request = {'schema_version': 1, 'name': name, 'careers_url': None,
+               'aliases': [], 'roles': [], 'locations': [], 'priority': 'normal', 'intent': 'monitor'}
+    result = build_proposal(request, companies, evidence, live_check=live_check, http=http, now=now)
+    result['candidate'] = matches[0]
+    return result
 
 
 def load_manifest(path):
