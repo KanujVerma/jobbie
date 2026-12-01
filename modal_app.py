@@ -67,8 +67,8 @@ def run_jobbie():
     if not os.getenv('DISCORD_WEBHOOK_URL', '').strip():
         raise RuntimeError('Discord webhook is required')
     import sys
-    if Path('/root/main.py').is_file() and '/root' not in sys.path:
-        sys.path.insert(0, '/root')
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
     import main
     args = SimpleNamespace(command='run', config='/root/companies.yaml', dry_run=False,
                            database_turso_url=url, database_writers_stopped=True)

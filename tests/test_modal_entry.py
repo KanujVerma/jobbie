@@ -205,3 +205,65 @@ def test_scheduled_entry_runs_real_scanner_with_mocked_providers(tmp_path, monke
     state, _ = AtomicState(db).load()
     assert state['companies']['Acme']['seen_jobs']['a']['alerted'] is True
     db.close()
+
+
+def test_local_entry_does_not_probe_inaccessible_root(monkeypatch):
+    import main
+    import modal_app
+    original = Path.is_file
+    def restricted(path):
+        if str(path) == '/root/main.py':
+            raise PermissionError('inaccessible root')
+        return original(path)
+    monkeypatch.setattr(Path, 'is_file', restricted)
+    monkeypatch.setenv('JOBBIE_CUTOVER_READY', 'true')
+    monkeypatch.setenv('JOBBIE_LEGACY_WRITERS_STOPPED', 'true')
+    monkeypatch.setenv('TURSO_DATABASE_URL', 'libsql://example.turso.io')
+    monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.test/synthetic')
+    calls = []
+    monkeypatch.setattr(main, 'do_run', lambda args: calls.append(args) or 0)
+    assert modal_app.run_jobbie.local() is None
+    assert len(calls) == 1
+
+
+def test_sdk_generated_mount_inventory_contains_nested_runtime_files(tmp_path, monkeypatch):
+    import importlib
+    import modal._image
+    import modal_app
+
+    mounts = []
+    original_dir = modal._image._Mount._add_local_dir
+    original_file = modal._image._Mount._from_local_file
+
+    def record_dir(*args, **kwargs):
+        mount = original_dir(*args, **kwargs)
+        mounts.append(mount)
+        return mount
+
+    def record_file(*args, **kwargs):
+        mount = original_file(*args, **kwargs)
+        mounts.append(mount)
+        return mount
+
+    monkeypatch.setattr(modal._image._Mount, '_add_local_dir', staticmethod(record_dir))
+    monkeypatch.setattr(modal._image._Mount, '_from_local_file', staticmethod(record_file))
+    importlib.reload(modal_app)
+    files = {}
+    for mount in mounts:
+        for entry in mount._entries:
+            for local, remote in entry.get_files_to_upload():
+                files[str(remote)] = local
+    assert {f'/root/{name}' for name in modal_app.PACKAGED_FILES} <= files.keys()
+    assert {f'/root/src/{name}' for name in modal_app.SOURCE_FILES} <= files.keys()
+    assert '/root/src/adapters/workday.py' in files
+    assert '/root/src/adapters/ashby.py' in files
+    expected = ({f'/root/{name}' for name in modal_app.PACKAGED_FILES} |
+                {f'/root/src/{name}' for name in modal_app.SOURCE_FILES} | {'/root/modal_app.py'})
+    assert set(files) == expected, sorted(set(files) - expected)
+    for remote, local in files.items():
+        target = tmp_path / str(Path(remote).relative_to('/root'))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(local, target)
+    result = subprocess.run([sys.executable, '-c', 'import modal_app; import main'], cwd=tmp_path,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+    assert result.returncode == 0, result.stderr.decode()
