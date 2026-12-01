@@ -108,7 +108,8 @@ class TestNotifierSendJobAlert:
         thread.start()
         try:
             notifier = Notifier(f'http://127.0.0.1:{server.server_port}/webhook')
-            assert notifier.send_job_alert(make_job()) is False
+            with pytest.raises(DeliveryUncertain):
+                notifier.send_job_alert(make_job())
             assert paths == ['/webhook']
         finally:
             server.shutdown()
