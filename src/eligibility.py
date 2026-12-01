@@ -186,6 +186,16 @@ _US_CITIZENSHIP_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+_WORK_AUTH_RESTRICTION_PATTERN = re.compile(
+    r"(?:must\s+(?:be|qualify\s+as)|requires?)\s+(?:an?\s+)?"
+    r"(?:u\.s\.|us|united states)\s+persons?\b|"
+    r"\bno\s+(?:(?:visa|employment|immigration)\s+)?sponsorship\s+"
+    r"(?:(?:is|will be)\s+)?(?:available|provided|offered)\b|"
+    r"\b(?:unable\s+to|cannot|can't|will\s+not|does\s+not)\s+sponsor\s+"
+    r"(?:employment|work|visa|immigration)\b",
+    re.IGNORECASE,
+)
+
 _SECURITY_CLEARANCE_PATTERN = re.compile(
     r"(?:active\s+(?:security\s+)?clearance\s+(?:required|mandatory)|"
     r"must\s+(?:currently\s+)?hold\s+(?:an?\s+)?active\s+(?:security\s+)?clearance|"
@@ -470,17 +480,25 @@ def classify_eligibility(job: Job, filters: dict | None = None) -> EligibilityVe
         # mandatory. Only inspect the immediate continuation of this clause;
         # another mandatory clause still applies independently.
         alternative = re.match(
-            r"\s*,?\s*or\s+(?:(?:a|an|lawful|legal|us|u\.s\.|united states)\s+)*"
+            r"\s*(?:,\s*(?:or\s+)?|or\s+)(?:(?:a|an|lawful|legal|us|u\.s\.|united states)\s+)*"
             r"(?:permanent\s+residen(?:cy|ts?)|green[ -]card(?:\s+holders?)?)\b",
             raw_lower[candidate.end():], re.IGNORECASE,
         )
         if alternative is None:
             cit_match = candidate
             break
+        # The posting accepts another status, but the legacy classifier has no
+        # verified private profile with which to establish that it applies.
+        reasons.append(REASON_WORK_AUTH_UNKNOWN)
+        unknowns.append("work_authorization")
     if cit_match:
         ev = cit_match.group(0)
         reasons.append(REASON_US_CITIZEN_REQUIRED)
         evidence_spans.append(f"US citizenship required: {ev}")
+
+    if _WORK_AUTH_RESTRICTION_PATTERN.search(raw_lower):
+        reasons.append(REASON_WORK_AUTH_UNKNOWN)
+        unknowns.append("work_authorization")
 
     clearance_match = _SECURITY_CLEARANCE_PATTERN.search(raw_lower)
     if clearance_match:

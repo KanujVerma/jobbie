@@ -358,6 +358,20 @@ companies:
       board_url: https://jobs.ashbyhq.com/netic
       employer_careers_url: https://www.netic.ai/company
 
+  # The employer careers page links to this Ashby board. The first complete
+  # scan establishes a silent baseline before later discoveries can alert.
+  - name: Northwood Space
+    adapter: ashby
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: northwoodspace-ashby-2026-12-01
+    config:
+      board_name: northwoodspace
+      board_url: https://jobs.ashbyhq.com/northwoodspace
+      employer_careers_url: https://www.northwoodspace.io/careers
+
   - name: Snowflake
     adapter: phenom_people
     # Disabled: searchJobs API requires authenticated browser session (session cookies).

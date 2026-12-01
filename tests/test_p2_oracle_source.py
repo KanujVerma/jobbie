@@ -256,6 +256,51 @@ def test_acceptable_residency_alternatives_do_not_require_citizenship(clause):
     j=next(adapter(payload([row(ExternalQualificationsStr='<p>'+clause+'</p>')],1)).fetch())
     verdict=classify_eligibility(j)
     assert 'US_CITIZEN_REQUIRED' not in verdict.reasons
+    assert verdict.status=='needs_review'
+    assert 'WORK_AUTH_UNKNOWN' in verdict.reasons
+
+
+@pytest.mark.parametrize('clause', [
+    'You must be a U.S. citizen, lawful permanent resident of the U.S., protected individual as defined by 8 U.S.C. 1324b(a)(3), or eligible to obtain the required authorizations.',
+    'Must be a US citizen, a permanent resident, or a protected individual.',
+])
+def test_list_of_citizenship_alternatives_requires_eligibility_review(clause):
+    from src.eligibility import classify_eligibility
+    j=next(adapter(payload([row(ExternalQualificationsStr='<p>'+clause+'</p>')],1)).fetch())
+    verdict=classify_eligibility(j)
+    assert 'US_CITIZEN_REQUIRED' not in verdict.reasons
+    assert 'WORK_AUTH_UNKNOWN' in verdict.reasons
+    assert verdict.status=='needs_review'
+
+
+def test_alternative_list_does_not_override_separate_citizenship_requirement():
+    from src.eligibility import classify_eligibility
+    clause=('Must be a US citizen, lawful permanent resident, or protected individual. '
+            'US citizenship required for this contract.')
+    j=next(adapter(payload([row(ExternalQualificationsStr='<p>'+clause+'</p>')],1)).fetch())
+    verdict=classify_eligibility(j)
+    assert verdict.status=='excluded' and 'US_CITIZEN_REQUIRED' in verdict.reasons
+
+
+@pytest.mark.parametrize('clause', [
+    'Applicants must be U.S. persons for export control purposes.',
+    'No visa sponsorship is available for this position.',
+    'We are unable to sponsor employment visas for this role.',
+])
+def test_other_authorization_restrictions_are_not_assumed_compatible(clause):
+    from src.eligibility import classify_eligibility
+    j=next(adapter(payload([row(ExternalQualificationsStr='<p>'+clause+'</p>')],1)).fetch())
+    verdict=classify_eligibility(j)
+    assert 'WORK_AUTH_UNKNOWN' in verdict.reasons
+    assert verdict.status=='needs_review'
+
+
+def test_offered_sponsorship_is_not_treated_as_a_restriction():
+    from src.eligibility import classify_eligibility
+    clause='Visa sponsorship is available for this position.'
+    j=next(adapter(payload([row(ExternalQualificationsStr='<p>'+clause+'</p>')],1)).fetch())
+    verdict=classify_eligibility(j)
+    assert 'WORK_AUTH_UNKNOWN' not in verdict.reasons
     assert verdict.status=='eligible'
 
 
