@@ -22,6 +22,7 @@ from src.adapters.base import BaseAdapter
 from src.database_state import StateOutcomeUnknown
 from src.eligibility import _check_tech_role, _SENIOR_TITLE_PATTERN, _INTERN_TITLE_PATTERN
 from src.filtering import make_job_id, _check_single_location
+from src.job_identity import canonical_job_url
 from src.models import Job
 
 logger = logging.getLogger(__name__)
@@ -124,10 +125,11 @@ def _fetch_workday_detail(
 
 class WorkdayAdapter(BaseAdapter):
     source_platform = "workday"
-    # Offset pages can shift even when totals and IDs appear consistent.
+    # Only a validated, complete single response can establish prior absence.
     complete_scan_evidence = False
 
     def fetch(self) -> Iterator[Job]:
+        self.complete_scan_evidence = False
         base_url = self.config["base_url"].rstrip("/")
         tenant = self.config["tenant"]
         site = self.config["site"]
@@ -136,6 +138,7 @@ class WorkdayAdapter(BaseAdapter):
         offset = 0
         total: int | None = None
         seen_paths: set[str] = set()
+        seen_urls: set[str] = set()
         detected_at = datetime.now(timezone.utc)
 
         while True:
@@ -199,6 +202,9 @@ class WorkdayAdapter(BaseAdapter):
                 if not isinstance(external_path, str) or not external_path:
                     self.record_fetch_error("Workday posting missing externalPath")
                     continue
+                if not isinstance(title, str) or not title.strip():
+                    self.record_fetch_error("Workday posting missing title")
+                    continue
                 if external_path in seen_paths:
                     self.record_fetch_error("Workday duplicate posting")
                     continue
@@ -216,6 +222,11 @@ class WorkdayAdapter(BaseAdapter):
                     url = f"{base_url.rstrip('/')}/{site.strip('/')}{external_path}"
                 else:
                     url = f"{base_url.rstrip('/')}{external_path}"
+                canonical = canonical_job_url(url)
+                if not canonical or canonical in seen_urls:
+                    self.record_fetch_error("Workday invalid or duplicate posting URL")
+                    continue
+                seen_urls.add(canonical)
                 official_id = _extract_official_id(bullet_fields)
                 posted_at = _parse_posted_on(posted_on, reference_dt=detected_at)
                 department = job_family_group if job_family_group else None
@@ -298,6 +309,9 @@ class WorkdayAdapter(BaseAdapter):
                     role_type=role_type,
                     priority="normal",
                     matched_keywords=(),
+                    source_posted_date=(posted_at.date().isoformat()
+                                        if posted_at and _POSTING_DATE_RE.fullmatch(posted_on.strip())
+                                        else None),
                     source_posted_text=posted_on or None,
                 )
 
@@ -306,4 +320,7 @@ class WorkdayAdapter(BaseAdapter):
                 return
             offset += _LIMIT
             if total is not None and offset >= total:
+                self.complete_scan_evidence = (
+                    total <= _LIMIT and len(seen_urls) == total and not self.fetch_errors
+                )
                 break

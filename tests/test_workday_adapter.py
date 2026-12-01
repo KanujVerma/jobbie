@@ -217,6 +217,7 @@ def test_pagination_yields_all_25():
     adapter.config['fetch_details'] = False
     jobs = list(adapter.fetch())
     assert len(jobs) == 25
+    assert adapter.complete_scan_evidence is False
 
 
 @resp_lib.activate
@@ -227,6 +228,72 @@ def test_missing_total_is_not_reported_as_complete():
 
     assert list(adapter.fetch()) == []
     assert adapter.fetch_errors
+
+
+@resp_lib.activate
+def test_single_page_workday_response_proves_absence_for_later_appearance():
+    from datetime import timedelta
+    from src.freshness import observe_scan, assess_freshness
+
+    now = datetime.now(timezone.utc)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([], 0), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([_make_posting(1)], 1), status=200)
+    first = _make_adapter()
+    first.config['fetch_details'] = False
+    baseline = list(first.fetch())
+    state = {}
+    observe_scan(state, 'workday', baseline, now, now, complete=first.complete_scan_evidence)
+    second = _make_adapter()
+    second.config['fetch_details'] = False
+    rows = list(second.fetch())
+    later = now + timedelta(minutes=15)
+    observe_scan(state, 'workday', rows, later, later, complete=second.complete_scan_evidence)
+    assert first.complete_scan_evidence is True
+    assert second.complete_scan_evidence is True
+    assert assess_freshness(state, rows[0], later).fresh
+    assert not assess_freshness(state, rows[0], now + timedelta(hours=24)).fresh
+
+
+@resp_lib.activate
+def test_workday_incomplete_or_duplicate_single_page_never_proves_absence():
+    posting = _make_posting(1)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting, posting], 2), status=200)
+    adapter = _make_adapter()
+    adapter.config['fetch_details'] = False
+    assert len(list(adapter.fetch())) == 1
+    assert adapter.complete_scan_evidence is False
+
+
+@resp_lib.activate
+def test_reused_workday_adapter_clears_prior_complete_evidence_on_failure():
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([], 0), status=200)
+    resp_lib.add(resp_lib.POST, _ENDPOINT, status=429)
+    adapter = _make_adapter()
+    adapter.config['fetch_details'] = False
+    assert list(adapter.fetch()) == []
+    assert adapter.complete_scan_evidence is True
+    assert list(adapter.fetch()) == []
+    assert adapter.complete_scan_evidence is False
+
+
+@resp_lib.activate
+def test_old_absolute_workday_date_vetoes_new_observed_appearance():
+    from datetime import timedelta
+    from src.freshness import observe_scan, assess_freshness
+
+    now = datetime.now(timezone.utc)
+    posting = _make_posting(1)
+    posting['postedOn'] = 'Posting Date 01/06/2025'
+    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting], 1), status=200)
+    adapter = _make_adapter()
+    adapter.config['fetch_details'] = False
+    row = list(adapter.fetch())[0]
+    state = {}
+    before = now - timedelta(minutes=15)
+    observe_scan(state, 'workday', [], before, before, complete=True)
+    observe_scan(state, 'workday', [row], now, now, complete=adapter.complete_scan_evidence)
+    assert row.source_posted_date == '2025-01-06'
+    assert not assess_freshness(state, row, now).fresh
 
 
 @resp_lib.activate
