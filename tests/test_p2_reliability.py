@@ -327,3 +327,13 @@ def test_failed_partial_run_keeps_existing_ack_without_sending_and_workflow_comm
     assert scan.get('id') and f"steps.{scan['id']}.outcome" in condition
     assert "'failure'" in condition and "'success'" in condition
     assert not scan.get('continue-on-error', False)
+
+
+def test_health_snapshot_with_future_finish_is_not_reported_fresh():
+    from src.health import health_report, render_health_markdown
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    heartbeat = {'finished_at': '2026-12-01T00:00:01+00:00'}
+    report = health_report({'last_heartbeat': heartbeat}, now)
+    assert report['snapshot_age_seconds'] is None
+    assert report['snapshot_stale'] is True
+    assert 'Stale: True' in render_health_markdown(report)

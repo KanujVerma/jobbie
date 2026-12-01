@@ -2,6 +2,10 @@
 
 > Historical phase handoff: the material below records earlier work and is not the active plan. `SPEC.md` and `AGENTS.md` supersede conflicting phase instructions and gates; inspect the current branch, runtime, and provider state before acting.
 
+## Health snapshot clock check (2026-12-01)
+
+A future `finished_at` now yields an unknown snapshot age and `snapshot_stale: true`, rather than a zero age. This is a reporting guard only: it does not repair clock skew, start scans, or certify scheduler reliability. Inspect the timestamp and clocks before relying on the snapshot.
+
 ## Current screening test checkpoint (2026-12-01)
 
 PR #59 adds synthetic coverage of the configured private-profile scanner route: compatible, incompatible and unknown authorization outcomes, encrypted caching, delivery routing and absence of the fixture profile from saved state. Provider responses and the remote database are mocked; this does not verify model accuracy, provision a private profile or activate production screening. Verify the PR head and CI before merge.

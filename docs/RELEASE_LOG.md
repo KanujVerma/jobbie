@@ -1,5 +1,9 @@
 # Engineering release and verification log
 
+## 2026-12-01: future health timestamp guard
+
+A health snapshot whose finish time is in the future now reports an unknown age and stale status instead of a misleading zero age. This changes reporting only; no scheduler, delivery state or production cutover is affected. Live release and CI must be verified separately.
+
 ## 2026-12-01: authorization screening regression coverage
 
 PR #59 adds fictional, mocked coverage of compatible, incompatible and unknown authorization decisions through the configured-profile scanner route. It checks routing, cache reuse and that the fixture profile is absent from saved state. The PR does not configure or validate production screening, provider accuracy, real delivery or scheduler reliability. Merge and final-head CI remain to be verified in GitHub.
