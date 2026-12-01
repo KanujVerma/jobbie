@@ -20,7 +20,7 @@ _SCHEMA_DDL = (
     'CREATE TABLE atomic_state (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, '
     'revision INTEGER NOT NULL, snapshot TEXT NOT NULL, snapshot_digest TEXT NOT NULL, '
     'safety TEXT NOT NULL, safety_digest TEXT NOT NULL, identity_delta TEXT NOT NULL, identity_digest TEXT NOT NULL, '
-    'delivery_digest TEXT NOT NULL, delivery_delta TEXT NOT NULL)',
+    'delivery_digest TEXT NOT NULL, delivery_delta TEXT NOT NULL, history_digest TEXT NOT NULL, history_delta TEXT NOT NULL)',
     'CREATE TABLE atomic_identity (url TEXT PRIMARY KEY, value TEXT NOT NULL)',
     '''CREATE TRIGGER atomic_identity_insert AFTER INSERT ON atomic_state BEGIN
         INSERT INTO atomic_identity(url,value) SELECT key,value FROM json_each(NEW.identity_delta);
@@ -29,6 +29,17 @@ _SCHEMA_DDL = (
         DELETE FROM atomic_identity WHERE url IN (SELECT key FROM json_each(NEW.identity_delta) WHERE type='null');
         INSERT INTO atomic_identity(url,value) SELECT key,value FROM json_each(NEW.identity_delta) WHERE type!='null'
         ON CONFLICT(url) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value;
+    END''',
+    'CREATE TABLE atomic_history (kind TEXT NOT NULL, company TEXT NOT NULL, job_id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,company,job_id))',
+    '''CREATE TRIGGER atomic_history_insert AFTER INSERT ON atomic_state BEGIN
+        INSERT INTO atomic_history(kind,company,job_id,value)
+        SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(NEW.history_delta);
+    END''',
+    '''CREATE TRIGGER atomic_history_update AFTER UPDATE OF history_delta ON atomic_state BEGIN
+        DELETE FROM atomic_history WHERE (kind,company,job_id) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(NEW.history_delta) WHERE json_type(value,'$[3]')='null');
+        INSERT INTO atomic_history(kind,company,job_id,value)
+        SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(NEW.history_delta) WHERE json_type(value,'$[3]')!='null'
+        ON CONFLICT(kind,company,job_id) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value;
     END''',
     'CREATE TABLE atomic_delivery (url TEXT PRIMARY KEY, value TEXT NOT NULL)',
     '''CREATE TRIGGER atomic_delivery_insert AFTER INSERT ON atomic_state BEGIN
@@ -72,8 +83,32 @@ def _split(state):
         raise StateConflict('invalid safety state')
     snapshot = {k: ({} if k in ('delivery_attempts', 'alerted_urls') else v)
                 for k, v in state.items() if k not in SAFETY_KEYS}
+    snapshot['companies'] = {company: {key: ({} if key == 'seen_jobs' else value)
+                                      for key, value in row.items()}
+                             for company, row in state['companies'].items()}
+    if 'freshness_evidence' in state:
+        snapshot['freshness_evidence'] = dict(state['freshness_evidence'], jobs={})
     safety = {k: state[k] for k in SAFETY_KEYS if k in state}
     return _wire(snapshot), _wire(safety)
+
+
+def _history(state):
+    rows = [['seen', company, job, value] for company, row in state['companies'].items()
+            for job, value in row.get('seen_jobs', {}).items()]
+    rows += [['freshness', '', url, value] for url, value in
+             state.get('freshness_evidence', {}).get('jobs', {}).items()]
+    return sorted(rows, key=lambda row: row[:3])
+
+
+def _read_history(db, digest):
+    try:
+        rows = [[kind, company, job, json.loads(value, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)]
+                for kind, company, job, value in db.execute('SELECT kind,company,job_id,value FROM atomic_history ORDER BY kind,company,job_id').fetchall()]
+        if _digest(_wire(rows)) != digest:
+            raise ValueError('history digest mismatch')
+        return rows
+    except (ValueError, TypeError, UnicodeError):
+        raise StateConflict('invalid job history') from None
 
 
 def _valid_deadline(value):
@@ -118,7 +153,7 @@ def _require_local(db):
         raise ValueError('prototype requires an autocommit local sqlite3 connection')
 
 
-def _decode_state(snapshot, snapshot_digest, safety, safety_digest, delivery, identities):
+def _decode_state(snapshot, snapshot_digest, safety, safety_digest, delivery, identities, history):
     try:
         if _digest(snapshot) != snapshot_digest or _digest(safety) != safety_digest:
             raise ValueError('state digest mismatch')
@@ -140,6 +175,23 @@ def _decode_state(snapshot, snapshot_digest, safety, safety_digest, delivery, id
             state['delivery_attempts'] = delivery
         elif delivery:
             raise ValueError('unexpected delivery records')
+        companies = state.get('companies')
+        if not isinstance(companies, dict) or any(not isinstance(row, dict) or
+                ('seen_jobs' in row and row['seen_jobs'] != {}) for row in companies.values()):
+            raise ValueError('invalid history placeholder')
+        freshness = state.get('freshness_evidence')
+        if freshness is not None and (not isinstance(freshness, dict) or freshness.get('jobs') != {}):
+            raise ValueError('invalid freshness placeholder')
+        for kind, company, job, value in history:
+            if kind == 'seen':
+                row = companies.get(company)
+                if not isinstance(row, dict) or 'seen_jobs' not in row or job in row['seen_jobs']:
+                    raise ValueError('unexpected history row')
+                row['seen_jobs'][job] = value
+            elif kind == 'freshness' and company == '' and freshness is not None and job not in freshness['jobs']:
+                freshness['jobs'][job] = value
+            else:
+                raise ValueError('unexpected history row')
         state.update(overlay)
         _split(state)
         return state
@@ -203,9 +255,10 @@ class AtomicState:
             for statement in _SCHEMA_DDL:
                 db.execute(statement)
             deliveries = _wire(state.get('delivery_attempts', {}))
-            db.execute('INSERT INTO atomic_state VALUES (1,NULL,0,?,?,?,?,?,?,?,?)',
+            history = _wire(_history(state))
+            db.execute('INSERT INTO atomic_state VALUES (1,NULL,0,?,?,?,?,?,?,?,?,?,?)',
                        (snapshot, _digest(snapshot), safety, _digest(safety), delta, _digest(delta),
-                        _digest(deliveries), deliveries))
+                        _digest(deliveries), deliveries, _digest(history), history))
             if verify_source is not None:
                 verify_source()
         except BaseException as error:
@@ -246,14 +299,14 @@ class AtomicState:
     def _read(self):
         self._usable()
         row = self.db.execute('SELECT owner,revision,snapshot,snapshot_digest,safety,safety_digest,delivery_digest,identity_digest '
-                              'FROM atomic_state WHERE id=1').fetchone()
+                              ',history_digest FROM atomic_state WHERE id=1').fetchone()
         if row is None or type(row[1]) is not int or row[1] < 0:
             raise StateConflict('invalid state row')
-        owner, revision, snapshot, snapshot_digest, safety, safety_digest, delivery_digest, identity_digest = row
+        owner, revision, snapshot, snapshot_digest, safety, safety_digest, delivery_digest, identity_digest, history_digest = row
         state = _decode_state(snapshot, snapshot_digest, safety, safety_digest,
-                              _read_delivery(self.db, delivery_digest), _read_identities(self.db, identity_digest))
-        if self.db.execute('SELECT revision,snapshot_digest,safety_digest,delivery_digest,identity_digest FROM atomic_state WHERE id=1').fetchone() != (
-                revision, snapshot_digest, safety_digest, delivery_digest, identity_digest):
+                              _read_delivery(self.db, delivery_digest), _read_identities(self.db, identity_digest), _read_history(self.db, history_digest))
+        if self.db.execute('SELECT revision,snapshot_digest,safety_digest,delivery_digest,identity_digest,history_digest FROM atomic_state WHERE id=1').fetchone() != (
+                revision, snapshot_digest, safety_digest, delivery_digest, identity_digest, history_digest):
             raise StateConflict('state changed during read')
         return owner, revision, state, snapshot_digest, safety_digest
 
@@ -264,12 +317,12 @@ class AtomicState:
     def identity(self, url):
         self._usable()
         row = self.db.execute('SELECT s.revision,s.snapshot,s.snapshot_digest,s.safety,s.safety_digest,i.value,s.delivery_digest,s.identity_digest '
-                              'FROM atomic_state s LEFT JOIN atomic_identity i ON i.url=? WHERE s.id=1',
+                              ',s.history_digest FROM atomic_state s LEFT JOIN atomic_identity i ON i.url=? WHERE s.id=1',
                               (url,)).fetchone()
         if row is None or type(row[0]) is not int or row[0] < 0:
             raise StateConflict('invalid state row')
-        state = _decode_state(*row[1:5], _read_delivery(self.db, row[6]), _read_identities(self.db, row[7]))
-        if self.db.execute('SELECT revision,delivery_digest,identity_digest FROM atomic_state WHERE id=1').fetchone() != (row[0], row[6], row[7]):
+        state = _decode_state(*row[1:5], _read_delivery(self.db, row[6]), _read_identities(self.db, row[7]), _read_history(self.db, row[8]))
+        if self.db.execute('SELECT revision,delivery_digest,identity_digest,history_digest FROM atomic_state WHERE id=1').fetchone() != (row[0], row[6], row[7], row[8]):
             raise StateConflict('state changed during lookup')
         try:
             value = json.loads(row[5], object_pairs_hook=_unique_pairs, parse_constant=_reject_constant) if row[5] is not None else None
@@ -314,20 +367,26 @@ class AtomicState:
         delta = {key: None for key in before.keys() - after.keys()}
         delta.update({key: value for key, value in after.items()
                       if key not in before or _wire(before[key]) != _wire(value)})
-        if snapshot == _split(old)[0] and not delivery_delta and not delta:
+        before_history = {(k, c, j): v for k, c, j, v in _history(old)}
+        after_history = {(k, c, j): v for k, c, j, v in _history(state)}
+        history_delta = [[k, c, j, None] for k, c, j in sorted(before_history.keys() - after_history.keys())]
+        history_delta += [[k, c, j, value] for (k, c, j), value in sorted(after_history.items())
+                          if (k, c, j) not in before_history or _wire(before_history[k, c, j]) != _wire(value)]
+        history_digest = _digest(_wire(_history(state)))
+        if snapshot == _split(old)[0] and not delivery_delta and not delta and not history_delta:
             return self._save_safety_value(safety, revision)
         if snapshot == _split(old)[0]:
             sql = ('UPDATE atomic_state SET revision=revision+1,safety=?,safety_digest=?,'
-                   'identity_digest=?,identity_delta=?,delivery_digest=?,delivery_delta=? '
+                   'identity_digest=?,identity_delta=?,delivery_digest=?,delivery_delta=?,history_digest=?,history_delta=? '
                    'WHERE id=1 AND owner=? AND revision=? RETURNING revision')
             params = (safety, _digest(safety), _digest(_wire(after)), _wire(delta),
-                      _digest(delivery_wire), _wire(delivery_delta), self.token, revision)
+                      _digest(delivery_wire), _wire(delivery_delta), history_digest, _wire(history_delta), self.token, revision)
         else:
             sql = ('UPDATE atomic_state SET revision=revision+1,snapshot=?,snapshot_digest=?,'
-                   'safety=?,safety_digest=?,identity_delta=?,identity_digest=?,delivery_digest=?,delivery_delta=? '
+                   'safety=?,safety_digest=?,identity_delta=?,identity_digest=?,delivery_digest=?,delivery_delta=?,history_digest=?,history_delta=? '
                    'WHERE id=1 AND owner=? AND revision=? RETURNING revision')
             params = (snapshot, _digest(snapshot), safety, _digest(safety), _wire(delta),
-                      _digest(_wire(after)), _digest(delivery_wire), _wire(delivery_delta), self.token, revision)
+                      _digest(_wire(after)), _digest(delivery_wire), _wire(delivery_delta), history_digest, _wire(history_delta), self.token, revision)
         rows = self._change(sql, params)
         if not rows:
             raise StateConflict('writer or revision changed')
@@ -360,9 +419,9 @@ class AtomicState:
         if (owner, current, _digest(_wire(state))) != (token, revision, digest):
             raise StateConflict('recovery checkpoint changed')
         rows = self._change('UPDATE atomic_state SET owner=NULL WHERE id=1 AND owner=? AND revision=? '
-                            'AND snapshot_digest=? AND safety_digest=? AND delivery_digest=? AND identity_digest=? RETURNING id',
+                            'AND snapshot_digest=? AND safety_digest=? AND delivery_digest=? AND identity_digest=? AND history_digest=? RETURNING id',
                             (token, revision, snapshot_digest, safety_digest,
-                             _digest(_wire(state.get('delivery_attempts', {}))), _digest(_wire(_identities(state)))))
+                             _digest(_wire(state.get('delivery_attempts', {}))), _digest(_wire(_identities(state))), _digest(_wire(_history(state)))))
         if not rows:
             raise StateConflict('recovery checkpoint changed')
 
