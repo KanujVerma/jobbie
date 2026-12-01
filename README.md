@@ -13,7 +13,8 @@
 - **P1-E corrected** bachelor's degree/tenure pathways (PR #18); its historical post-merge run is [Actions #42698015121](https://github.com/KanujVerma/jobbie/actions/runs/42698015121). That run had 0 eligible matches, so it proves pipeline execution, not job relevance or Discord alert delivery.
 
 Search locally held opportunities with `python main.py review-search --text "engineer"`.
-These results need review and may be older than 24 hours; they are not alerts.
+Results need review and may be older than 24 hours; they are not alerts. Add
+`--fresh-only` to see only jobs with current verified freshness evidence.
 
 ## Original 13 network-priority monitored sources (verified against `companies.yaml`)
 Micron; Salesforce; CrowdStrike; Intel; Applied Materials; Western Digital; SanDisk; Plaid; Oracle; Microsoft Research; Microsoft; Amazon; Apple.

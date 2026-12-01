@@ -978,6 +978,7 @@ def cmd_feed_search(args, *, database=None) -> int:
 def cmd_review_search(args, *, database=None) -> int:
     """Search held opportunities without contacting providers or modifying state."""
     try:
+        from types import SimpleNamespace
         if not 1 <= args.limit <= 1000:
             raise ValueError('limit must be between 1 and 1000')
         with ExitStack() as resources:
@@ -994,6 +995,7 @@ def cmd_review_search(args, *, database=None) -> int:
                 raise ValueError('invalid review queue')
             fields = ('company', 'title', 'location', 'url', 'source_platform', 'reasons', 'first_seen', 'last_seen')
             rows = []
+            now = datetime.now(timezone.utc)
             for identity, item in queue.items():
                 if not isinstance(identity, str) or not isinstance(item, dict):
                     continue
@@ -1001,7 +1003,12 @@ def cmd_review_search(args, *, database=None) -> int:
                                       for key in ('company', 'title', 'location'))
                 if args.text.casefold().strip() not in searchable.casefold():
                     continue
-                rows.append({'id': identity, **{key: item.get(key) for key in fields}})
+                freshness = assess_freshness(state, SimpleNamespace(url=item.get('url')), now)
+                if getattr(args, 'fresh_only', False) and not freshness.fresh:
+                    continue
+                rows.append({'id': identity, **{key: item.get(key) for key in fields},
+                             'freshness_verified': freshness.fresh, 'freshness_basis': freshness.basis,
+                             'freshness_expires_at': freshness.expires_at.isoformat() if freshness.expires_at else None})
             rows.sort(key=lambda row: (row['last_seen'] if isinstance(row['last_seen'], str) else '', row['id']),
                       reverse=True)
         print(json.dumps(rows[:args.limit], ensure_ascii=False, indent=2))
@@ -1076,6 +1083,7 @@ def main():
     review_search_parser = subparsers.add_parser('review-search', help='Search locally held opportunities')
     review_search_parser.add_argument('--text', default='')
     review_search_parser.add_argument('--limit', type=int, default=100)
+    review_search_parser.add_argument('--fresh-only', action='store_true', help='Only show jobs with verified 24-hour freshness')
     add_catalogue_parser(subparsers)
     add_shadow_parser(subparsers)
 
