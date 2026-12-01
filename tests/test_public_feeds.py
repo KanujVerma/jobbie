@@ -252,6 +252,16 @@ def test_candidate_proposal_checks_conflicts_outside_search_subset(tmp_path, sea
     result = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
                              *search_options, '--proposal-evidence', str(packet)], capture_output=True, text=True)
     assert result.returncode != 0
+    assert 'candidate employer name is missing or ambiguous' in result.stderr
+    # A single matching retained lead takes the same CLI path successfully.
+    state = {}
+    fetch_feed(source(), state, http=http_for({'jobs': [
+        row('1', url='https://jobs.ashbyhq.com/example/first')]}), now=NOW)
+    ledger['feed_health'] = state; state_file.write_text(json.dumps(ledger))
+    result = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
+                             *search_options, '--proposal-evidence', str(packet)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert 'BLOCKED_SOURCE_RIGHTS' in json.loads(result.stdout)['gates']
 
 
 def test_candidate_check_rejects_invalid_retained_cache():
@@ -261,6 +271,16 @@ def test_candidate_check_rejects_invalid_retained_cache():
     state['fixture']['cached_leads'] = 'corrupt'
     with pytest.raises(ValueError, match='cache'):
         all_cached_leads_for_candidate(state, [source()], now=NOW)
+
+
+def test_candidate_check_rejects_missing_cache_with_prior_success():
+    from src.public_feeds import all_cached_leads_for_candidate
+    state = {}
+    fetch_feed(source(), state, http=http_for({'jobs': [row()]}), now=NOW)
+    del state['fixture']['cached_leads']
+    with pytest.raises(ValueError, match='missing candidate cache'):
+        all_cached_leads_for_candidate(state, [source()], now=NOW)
+    assert all_cached_leads_for_candidate({'fixture': {'last_attempt_at': NOW.isoformat()}}, [source()], now=NOW) == []
 
 
 @pytest.mark.parametrize('endpoint', ['http://raw.githubusercontent.com/a/b/main/x.json',

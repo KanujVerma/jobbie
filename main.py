@@ -968,7 +968,7 @@ def cmd_feed_check(args) -> int:
 
 def cmd_feed_search(args, *, database=None) -> int:
     """Search retained unverified feed leads without contacting providers."""
-    from src.public_feeds import all_cached_leads_for_candidate, candidate_boards, load_manifest, propose_candidate, search_cached_leads
+    from src.public_feeds import CandidateAmbiguity, all_cached_leads_for_candidate, candidate_boards, load_manifest, propose_candidate, search_cached_leads
     try:
         with ExitStack() as resources:
             config=load_config(args.config)
@@ -996,6 +996,9 @@ def cmd_feed_search(args, *, database=None) -> int:
             output = candidate_boards(rows) if getattr(args, 'boards', False) else rows
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
+    except CandidateAmbiguity:
+        print('ERROR: candidate employer name is missing or ambiguous', file=sys.stderr)
+        return 1
     except Exception as error:
         print(f'ERROR: cannot search retained leads ({type(error).__name__})',file=sys.stderr)
         return 1

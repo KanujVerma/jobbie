@@ -25,6 +25,10 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_ITEMS = 5000
 
 
+class CandidateAmbiguity(ValueError):
+    """Retained claims disagree about the candidate's employer."""
+
+
 @dataclass(frozen=True)
 class FeedLead:
     lead_id: str
@@ -149,6 +153,9 @@ def all_cached_leads_for_candidate(state, sources, *, now=None):
         if not isinstance(previous, dict):
             raise ValueError('invalid cached source')
         if 'cached_leads' not in previous:
+            if any(key in previous for key in ('cache_signature', 'blob_sha256', 'cached_invalid_count',
+                                               'last_success_at', 'last_partial_at', 'etag')):
+                raise ValueError('missing candidate cache')
             continue
         cached = _restore_cache(source, previous)
         if cached is None:
@@ -218,7 +225,7 @@ def propose_candidate(leads, companies, evidence, *, live_check=False, http=None
         raise ValueError('candidate board does not match retained leads')
     names = {_company_key(n) for n in matches[0]['employers']}
     if names != {_company_key(name)}:
-        raise ValueError('candidate employer name is missing or ambiguous')
+        raise CandidateAmbiguity('candidate employer name is missing or ambiguous')
     request = {'schema_version': 1, 'name': name, 'careers_url': None,
                'aliases': [], 'roles': [], 'locations': [], 'priority': 'normal', 'intent': 'monitor'}
     result = build_proposal(request, companies, evidence, live_check=live_check, http=http, now=now)
