@@ -97,6 +97,18 @@ def test_ashby_missing_visibility_cannot_establish_absence():
 
 
 @responses.activate
+@pytest.mark.parametrize('unknown_visibility', [False, True])
+def test_ashby_snapshot_requires_known_visibility_for_freshness(unknown_visibility):
+    data = payload('ashby')
+    if unknown_visibility:
+        data['jobs'].append({'title': 'Unknown visibility'})
+    responses.add(responses.GET, AS_URL, json=data, status=200)
+    board = adapter('ashby')
+    list(board.fetch())
+    assert board.complete_scan_evidence is not unknown_visibility
+
+
+@responses.activate
 def test_greenhouse_full_description_post_identity_prospect_and_unknown_date():
     job = first_job('greenhouse')
     assert job.id == 'Example::greenhouse::example:101'

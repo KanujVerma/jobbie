@@ -63,13 +63,15 @@ def _compensation(value: object) -> tuple:
 
 class AshbyAdapter(BaseAdapter):
     source_platform = "ashby"
-    complete_scan_evidence = True
+    complete_scan_evidence = False
 
     @staticmethod
     def validate_source_config(config: dict) -> None:
         validate_public_board_config("ashby", config)
 
     def fetch(self) -> Iterator[Job]:
+        from src.job_identity import canonical_job_url
+        self.complete_scan_evidence = False
         cfg = validate_public_board_config("ashby", self.config)
         endpoint = f"https://api.ashbyhq.com/posting-api/job-board/{cfg.slug}"
         payload = read_public_json(self.http, endpoint, {"includeCompensation": "true"})
@@ -79,6 +81,7 @@ class AshbyAdapter(BaseAdapter):
         now = datetime.now(timezone.utc)
         jobs: list[Job] = []
         seen: set[str] = set()
+        seen_urls: set[str] = set()
         bad = 0
         for row in rows:
             if row.get("isListed") is not True:
@@ -104,6 +107,11 @@ class AshbyAdapter(BaseAdapter):
                 self.record_fetch_error("Ashby duplicate listing")
                 continue
             seen.add(identity)
+            canonical = canonical_job_url(url)
+            if canonical is None or canonical in seen_urls:
+                self.record_fetch_error('Ashby invalid or duplicate canonical URL')
+            if canonical is not None:
+                seen_urls.add(canonical)
             plain = text(row.get("descriptionPlain"))
             desc, complete = description(plain if plain else row.get("descriptionHtml"), is_html=not bool(plain))
             locations = [text(row.get("location")), postal_address(row.get("address"))]
@@ -134,4 +142,5 @@ class AshbyAdapter(BaseAdapter):
             self.record_fetch_error("Ashby invalid listing records")
             if not jobs:
                 raise PublicBoardError("Ashby response contained invalid postings, not a healthy empty board")
+        self.complete_scan_evidence = not self.fetch_errors
         yield from jobs
