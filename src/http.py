@@ -110,6 +110,7 @@ class HTTPClient:
             return None
 
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
+        allow_not_modified = kwargs.pop('allow_not_modified', False) is True
         host = urlsplit(url).hostname
         if not host:
             raise requests.RequestException("Provider URL has no host")
@@ -134,6 +135,9 @@ class HTTPClient:
                     if resp.status_code != 429:
                         logger.info('Workday response host=%s method=%s request=%d status=%d',
                                     host, method, self._workday_responses[host], resp.status_code)
+                if resp.status_code == 304 and method == 'GET' and allow_not_modified:
+                    self._finish_provider_request(host.lower())
+                    return resp
                 if 300 <= resp.status_code < 400:
                     self._finish_provider_request(host.lower())
                     raise requests.HTTPError("Provider redirect requires explicit configuration", response=resp)

@@ -8,7 +8,7 @@ import itertools
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -74,6 +74,65 @@ def _text(value, limit=512):
     if not isinstance(value,str) or len(value)>limit or any(ord(c)<32 or 0xD800<=ord(c)<=0xDFFF for c in value):
         raise ValueError('invalid bounded feed text')
     return value.strip() or None
+
+
+def _cache_signature(source):
+    return hashlib.sha256(json.dumps(source,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
+def _cache_rows(leads):
+    result=[]
+    for lead in leads:
+        row=asdict(lead)
+        for key in ('observed_at','feed_updated_at','reported_posted_at'):
+            row[key]=row[key].isoformat() if row[key] is not None else None
+        result.append(row)
+    return result
+
+
+def _restore_cache(source, previous):
+    if previous.get('cache_signature') != _cache_signature(source):
+        return None
+    rows=previous.get('cached_leads')
+    if not isinstance(rows,list) or len(rows)>MAX_ITEMS:
+        return None
+    result=[]
+    try:
+        for original in rows:
+            row=dict(original)
+            for key in ('observed_at','feed_updated_at','reported_posted_at'):
+                if row.get(key) is not None:
+                    row[key]=_time(row[key])
+                    if row[key] is None:raise ValueError('invalid cached date')
+            lead=FeedLead(**row)
+            if (lead.source_id!=source['id'] or lead.source_url!=source['endpoint']
+                    or not public_https_url(lead.url) or lead.observed_at is None
+                    or lead.confirmation_status!='lead' or lead.employer_posted_at is not None):
+                raise ValueError('invalid cached lead')
+            result.append(lead)
+        return result
+    except (TypeError,ValueError,KeyError):
+        return None
+
+
+def search_cached_leads(state, text, sources, *, now=None, limit=100):
+    """Search retained, unverified leads without a network request."""
+    if not isinstance(state,dict) or not isinstance(text,str) or type(limit) is not int or not 1<=limit<=1000:
+        raise ValueError('invalid feed search')
+    now=now or datetime.now(timezone.utc)
+    query=text.casefold().strip(); found=[]
+    for source in sources:
+        if not isinstance(source,dict) or source.get('enabled') is not True or (source.get('rights') or {}).get('status')!='permitted':
+            continue
+        try:_config(source,now)
+        except (KeyError,TypeError,ValueError):continue
+        previous=state.get(source.get('id'),{})
+        if not isinstance(previous,dict):continue
+        for lead in _restore_cache(source,previous) or []:
+            if query and query not in ' '.join(x or '' for x in (lead.employer,lead.title,lead.location)).casefold():continue
+            found.append(_cache_rows([lead])[0])
+            if len(found)>=limit:return found
+    return found
 
 
 def load_manifest(path):
@@ -149,10 +208,11 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
                                   'approved_endpoint':endpoint}
         previous=state.get(sid,{})
         if not isinstance(previous,dict):raise ValueError('corrupt feed health')
+        cached=_restore_cache(source,previous)
         last=previous.get('last_attempt_at')
         if last is not None and _time(last) is None:raise ValueError('corrupt feed health timestamp')
         if last and (now-_time(last)).total_seconds()<cadence:
-            report['status']='not_due';return [],report
+            report['status']='not_due';return cached or [],report
     except (TypeError,ValueError):
         report['status']='invalid_config';return [],report
     if not allow_network:
@@ -161,7 +221,20 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
     response=None
     state[sid]={**previous,'last_attempt_at':now.isoformat()}
     try:
-        response=client.get(endpoint,allow_redirects=False,stream=True)
+        options={'allow_redirects':False,'stream':True}
+        etag=previous.get('etag')
+        if (cached is not None and isinstance(etag,str) and 0<len(etag)<=512
+                and all(32<=ord(ch)<=126 for ch in etag)):
+            options.update(headers={'If-None-Match':etag},allow_not_modified=True)
+        response=client.get(endpoint,**options)
+        if response.status_code==304:
+            if cached is None or 'headers' not in options:raise ValueError('unexpected not-modified response')
+            invalid=previous.get('cached_invalid_count',0)
+            if type(invalid) is not int or invalid<0:raise ValueError('invalid cached source status')
+            report.update(status='partial' if invalid else 'not_modified',not_modified=True,
+                          returned_count=len(cached),invalid_count=invalid)
+            state[sid]['last_partial_at' if invalid else 'last_success_at']=now.isoformat()
+            return cached,report
         if response.status_code!=200:
             raise requests.HTTPError('feed HTTP failure',response=response)
         chunks=[];size=0
@@ -223,7 +296,14 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
                     'evidence_kind':'reviewed_configuration_claim'}))
         report.update(status='partial' if report['invalid_count'] else ('ok' if leads else 'empty'),returned_count=len(leads),blob_sha256=digest,
                       observed_at=now.isoformat(),feed_updated_at=updated.isoformat() if updated else None)
-        state[sid].update(**({'last_partial_at':now.isoformat()} if report['invalid_count'] else {'last_success_at':now.isoformat()}),blob_sha256=digest)
+        state[sid].update(**({'last_partial_at':now.isoformat()} if report['invalid_count'] else {'last_success_at':now.isoformat()}),
+                          blob_sha256=digest,cache_signature=_cache_signature(source),cached_leads=_cache_rows(leads),
+                          cached_invalid_count=report['invalid_count'])
+        received_etag=response.headers.get('ETag')
+        if isinstance(received_etag,str) and 0<len(received_etag)<=512 and all(32<=ord(ch)<=126 for ch in received_etag):
+            state[sid]['etag']=received_etag
+        else:
+            state[sid].pop('etag',None)
         return leads,report
     except StateOutcomeUnknown:
         raise

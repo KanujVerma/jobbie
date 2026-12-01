@@ -34,6 +34,16 @@ def make_client(responses: list) -> tuple[HTTPClient, MagicMock]:
     return client, session
 
 
+def test_not_modified_is_allowed_only_for_explicit_conditional_get():
+    client,session=make_client([make_resp(304)])
+    assert client.get('https://example.com/feed',allow_not_modified=True).status_code==304
+    assert 'allow_not_modified' not in session.request.call_args.kwargs
+    client,_=make_client([make_resp(304)])
+    with pytest.raises(requests.HTTPError):client.get('https://example.com/feed')
+    client,_=make_client([make_resp(302)])
+    with pytest.raises(requests.HTTPError):client.get('https://example.com/feed',allow_not_modified=True)
+
+
 @pytest.mark.parametrize(('headers', 'classification'), [
     ({}, 'missing'),
     ({'Retry-After': 'secret-invalid-value'}, 'invalid'),

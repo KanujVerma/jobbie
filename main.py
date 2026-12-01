@@ -952,6 +952,28 @@ def cmd_feed_check(args) -> int:
     return 0
 
 
+def cmd_feed_search(args, *, database=None) -> int:
+    """Search retained unverified feed leads without contacting providers."""
+    from src.public_feeds import load_manifest, search_cached_leads
+    try:
+        with ExitStack() as resources:
+            config=load_config(args.config)
+            if database is None:
+                database=_local_database(args,resources)
+            if database is None:
+                state=load_state(config.defaults.get('state_path','state/seen_jobs.json'),
+                                 raise_on_corrupt=True,persist_migration=False)
+            else:
+                state,_=database.load()
+            manifest=config.defaults.get('public_feeds_manifest','public-feeds.yaml')
+            rows=search_cached_leads(state.get('feed_health',{}),args.text,load_manifest(manifest),limit=args.limit)
+        print(json.dumps(rows,ensure_ascii=False,indent=2))
+        return 0
+    except Exception as error:
+        print(f'ERROR: cannot search retained leads ({type(error).__name__})',file=sys.stderr)
+        return 1
+
+
 def cmd_daemon(args) -> int:
     load_dotenv()
     try:
@@ -1010,6 +1032,9 @@ def main():
     feed_parser = subparsers.add_parser("feed-check", help="Inspect optional leads; disabled-source and rights checks apply")
     feed_parser.add_argument("--manifest", default="public-feeds.yaml")
     feed_parser.add_argument("--allow-network", action="store_true")
+    feed_search_parser = subparsers.add_parser("feed-search", help="Search retained, unverified feed leads")
+    feed_search_parser.add_argument("--text", default="")
+    feed_search_parser.add_argument("--limit", type=int, default=100)
     add_catalogue_parser(subparsers)
     add_shadow_parser(subparsers)
 
@@ -1077,7 +1102,7 @@ def main():
     recovery_parser.add_argument('--revision', type=int)
     recovery_parser.add_argument('--digest')
     recovery_parser.add_argument('--source', help='Compare an imported ledger to its frozen source before recovery')
-    for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser):
+    for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser, feed_search_parser):
         database_options = selected.add_mutually_exclusive_group()
         database_options.add_argument('--database-sqlite', help='Existing local experimental SQLite ledger')
         database_options.add_argument('--database-atomic-sqlite', help='Existing local atomic SQLite prototype ledger')
@@ -1107,6 +1132,8 @@ def main():
         sys.exit(cmd_company_proposal(args))
     elif args.command == "feed-check":
         sys.exit(cmd_feed_check(args))
+    elif args.command == "feed-search":
+        sys.exit(cmd_feed_search(args))
     elif args.command == "catalogue":
         sys.exit(cmd_catalogue(args))
     elif args.command == "catalogue-shadow":

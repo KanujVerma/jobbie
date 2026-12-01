@@ -101,6 +101,52 @@ def test_csv_duplicate_header_is_rejected():
     assert not leads and report['status']=='failed'
 
 
+def test_unchanged_feed_reuses_cached_unverified_leads_and_etag():
+    from src.public_feeds import search_cached_leads
+    state={}
+    http=http_for({'jobs':[row()]})
+    http.get.return_value.headers={'ETag':'"v1"'}
+    leads,report=fetch_feed(source(),state,http=http,now=NOW)
+    assert report['status']=='ok' and len(leads)==1
+    before=copy.deepcopy(state)
+    cached,report=fetch_feed(source(),state,http=http,now=NOW+timedelta(minutes=30))
+    assert report['status']=='not_due' and cached==leads and state==before
+    assert search_cached_leads(state,'example',[source()],now=NOW)[0]['confirmation_status']=='lead'
+    response=MagicMock(status_code=304,headers={})
+    http.get.return_value=response
+    cached,report=fetch_feed(source(),state,http=http,now=NOW+timedelta(hours=2))
+    assert report['status']=='not_modified' and report['not_modified'] is True and cached==leads
+    assert http.get.call_args.kwargs['headers']=={'If-None-Match':'"v1"'}
+    response.iter_content.assert_not_called()
+
+
+def test_revoked_rights_prevent_cached_leads_from_being_used():
+    state={}
+    fetch_feed(source(),state,http=http_for({'jobs':[row()]}),now=NOW)
+    leads,report=fetch_feed(source(rights={'status':'prohibited'}),state,http=MagicMock(),now=NOW+timedelta(minutes=1))
+    assert not leads and 'BLOCKED_SOURCE_RIGHTS' in report['gates']
+
+
+def test_feed_search_reads_retained_leads_without_network(tmp_path):
+    import subprocess,sys,yaml
+    state={}
+    fetch_feed(source(),state,http=http_for({'jobs':[row()]}),now=NOW)
+    state_file=tmp_path/'state.json'
+    from src.storage import _empty_state
+    ledger=_empty_state();ledger['feed_health']=state
+    state_file.write_text(json.dumps(ledger))
+    manifest=tmp_path/'feeds.yaml'
+    manifest.write_text(yaml.safe_dump({'schema_version':1,'feeds':[source()]}))
+    config=tmp_path/'config.yaml'
+    config.write_text(yaml.safe_dump({'defaults':{'state_path':str(state_file),'public_feeds_manifest':str(manifest)},
+                                     'companies':[],'filters':{}}))
+    result=subprocess.run([sys.executable,'main.py','--config',str(config),'feed-search','--text','Example'],
+                          capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+    rows=json.loads(result.stdout)
+    assert len(rows)==1 and rows[0]['confirmation_status']=='lead'
+
+
 @pytest.mark.parametrize('endpoint', ['http://raw.githubusercontent.com/a/b/main/x.json',
     'https://127.0.0.1/x.json','https://evil.example/jobs.json',
     'https://user:secret@raw.githubusercontent.com/a/b/main/x.json',
@@ -165,7 +211,7 @@ def test_refresh_interval_uses_health_without_network():
     fetch_feed(source(),state,http=http_for({'jobs':[row()]}),now=NOW)
     http=http_for({'jobs':[row('2')]})
     leads,r=fetch_feed(source(),state,http=http,now=NOW+timedelta(minutes=30))
-    assert not leads and r['status']=='not_due'
+    assert [lead.source_record_id for lead in leads]==['1'] and r['status']=='not_due'
     http.get.assert_not_called()
 
 
