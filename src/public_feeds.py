@@ -178,6 +178,32 @@ def candidate_boards(leads):
     return list(result.values())
 
 
+def propose_candidate(leads, companies, evidence, *, live_check=False, http=None, now=None):
+    """Bind supplied, independently reviewed evidence to one retained board.
+
+    Feed names and URLs are leads, not ownership or permission evidence.
+    The existing intake gate remains authoritative; this never enables a source.
+    """
+    from src.company_intake import build_proposal
+    if not isinstance(evidence, dict):
+        raise ValueError('candidate evidence must be an object')
+    provider, board_id, name = (evidence.get('provider'), evidence.get('board_id'), evidence.get('company_name'))
+    if not all(isinstance(value, str) and value for value in (provider, board_id, name)):
+        raise ValueError('candidate evidence is incomplete')
+    matches = [board for board in candidate_boards(leads)
+               if board['provider'] == provider and board['board_id'].casefold() == board_id.casefold()]
+    if len(matches) != 1 or matches[0]['board_url'].casefold() != str(evidence.get('board_url', '')).casefold():
+        raise ValueError('candidate board does not match retained leads')
+    names = {_company_key(n) for n in matches[0]['employers']}
+    if names != {_company_key(name)}:
+        raise ValueError('candidate employer name is missing or ambiguous')
+    request = {'schema_version': 1, 'name': name, 'careers_url': None,
+               'aliases': [], 'roles': [], 'locations': [], 'priority': 'normal', 'intent': 'monitor'}
+    result = build_proposal(request, companies, evidence, live_check=live_check, http=http, now=now)
+    result['candidate'] = matches[0]
+    return result
+
+
 def load_manifest(path):
     with open(path,'rb') as file:
         raw=file.read(1024*1024+1)

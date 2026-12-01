@@ -968,7 +968,7 @@ def cmd_feed_check(args) -> int:
 
 def cmd_feed_search(args, *, database=None) -> int:
     """Search retained unverified feed leads without contacting providers."""
-    from src.public_feeds import candidate_boards, load_manifest, search_cached_leads
+    from src.public_feeds import candidate_boards, load_manifest, propose_candidate, search_cached_leads
     try:
         with ExitStack() as resources:
             config=load_config(args.config)
@@ -981,8 +981,16 @@ def cmd_feed_search(args, *, database=None) -> int:
                 state,_=database.load()
             manifest=config.defaults.get('public_feeds_manifest','public-feeds.yaml')
             rows=search_cached_leads(state.get('feed_health',{}),args.text,load_manifest(manifest),limit=args.limit)
-        print(json.dumps(candidate_boards(rows) if getattr(args, 'boards', False) else rows,
-                         ensure_ascii=False,indent=2))
+        if getattr(args, 'proposal_evidence', None):
+            if getattr(args, 'boards', False):
+                raise ValueError('boards and proposal-evidence cannot be combined')
+            evidence = _intake_file(args.proposal_evidence)
+            output = propose_candidate(rows, config.companies, evidence, live_check=args.live_check)
+        else:
+            if getattr(args, 'live_check', False):
+                raise ValueError('live-check requires proposal-evidence')
+            output = candidate_boards(rows) if getattr(args, 'boards', False) else rows
+        print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
     except Exception as error:
         print(f'ERROR: cannot search retained leads ({type(error).__name__})',file=sys.stderr)
@@ -1094,6 +1102,8 @@ def main():
     feed_search_parser.add_argument("--text", default="")
     feed_search_parser.add_argument("--limit", type=int, default=100)
     feed_search_parser.add_argument("--boards", action="store_true", help="Group unverified employer board candidates")
+    feed_search_parser.add_argument("--proposal-evidence", help="Independently reviewed source evidence JSON; never activates")
+    feed_search_parser.add_argument("--live-check", action="store_true", help="Read the fixed ATS API after evidence and rights checks")
     review_search_parser = subparsers.add_parser('review-search', help='Search locally held opportunities')
     review_search_parser.add_argument('--text', default='')
     review_search_parser.add_argument('--limit', type=int, default=100)

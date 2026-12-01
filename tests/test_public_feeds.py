@@ -68,6 +68,35 @@ def test_discovered_boards_group_real_ats_links_without_asserting_ownership():
     assert all(x['ownership'] == 'unverified' for x in result)
 
 
+def test_candidate_proposal_binds_retained_board_to_manual_evidence(monkeypatch):
+    from src.public_feeds import propose_candidate
+    import src.company_intake as intake
+    leads = [{'employer': 'Example Labs', 'url': 'https://jobs.ashbyhq.com/example/abc', 'source_id': 'fixture'}]
+    evidence = {'schema_version': 1, 'company_name': 'Example Labs', 'verified_aliases': [],
+        'provider': 'ashby', 'board_id': 'example', 'board_url': 'https://jobs.ashbyhq.com/example',
+        'employer_careers_url': 'https://example.com/careers',
+        'ownership': {'status': 'verified', 'url': 'https://example.com/careers',
+            'span': 'Synthetic link on official employer page', 'board_url': 'https://jobs.ashbyhq.com/example',
+            'retrieved_at': '2026-11-11T20:00:00Z'},
+        'permission': {'status': 'unknown'}}
+    result = propose_candidate(leads, [], evidence, now=NOW)
+    assert result['config_proposal'] is None and 'BLOCKED_SOURCE_RIGHTS' in result['gates']
+    other = copy.deepcopy(evidence)
+    other['board_id'] = 'another'
+    with pytest.raises(ValueError, match='candidate'):
+        propose_candidate(leads, [], other, now=NOW)
+    class Stub:
+        def __init__(self, *args): self.fetch_errors = []
+        def fetch(self): return iter([])
+    monkeypatch.setitem(intake.SOURCE_ADAPTERS, 'ashby', Stub)
+    evidence['permission'] = {'status': 'permitted', 'url': 'https://example.com/terms',
+                              'basis': 'Synthetic fixture', 'checked_at': '2026-11-11T20:00:00Z'}
+    result = propose_candidate(leads, [], evidence, live_check=True, http=MagicMock(), now=NOW)
+    assert result['state'] == 'proposal' and result['config_proposal']['enabled'] is False
+    assert result['ownership_check'] == 'manual_evidence_supplied_requires_review'
+    assert 'ACTIVATION_REQUIRES_REVIEWED_SCOPE_BASELINE_AND_ROLLBACK' in result['gates']
+
+
 def test_discovered_lever_boards_are_grouped_but_not_verified():
     from src.public_feeds import candidate_boards
     leads = [
@@ -187,6 +216,19 @@ def test_feed_search_reads_retained_leads_without_network(tmp_path):
     found=json.loads(boards.stdout)
     assert len(found)==1 and found[0]['board_id']=='example'
     assert found[0]['ownership']=='unverified'
+    evidence = {'schema_version': 1, 'company_name': 'Example Labs', 'verified_aliases': [],
+                'provider': 'greenhouse', 'board_id': 'example',
+                'board_url': 'https://job-boards.greenhouse.io/example',
+                'employer_careers_url': 'https://example.com/careers',
+                'ownership': {'status': 'unknown'}, 'permission': {'status': 'unknown'}}
+    packet = tmp_path/'evidence.json'
+    packet.write_text(json.dumps(evidence))
+    proposal = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
+                               '--proposal-evidence', str(packet)], capture_output=True, text=True)
+    assert proposal.returncode == 0, proposal.stderr
+    result = json.loads(proposal.stdout)
+    assert result['candidate']['ownership'] == 'unverified'
+    assert result['config_proposal'] is None and 'BLOCKED_SOURCE_RIGHTS' in result['gates']
 
 
 @pytest.mark.parametrize('endpoint', ['http://raw.githubusercontent.com/a/b/main/x.json',
