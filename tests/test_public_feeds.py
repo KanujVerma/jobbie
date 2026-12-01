@@ -97,6 +97,23 @@ def test_candidate_proposal_binds_retained_board_to_manual_evidence(monkeypatch)
     assert 'ACTIVATION_REQUIRES_REVIEWED_SCOPE_BASELINE_AND_ROLLBACK' in result['gates']
 
 
+def test_employer_link_observation_never_claims_verified_ownership():
+    from src.public_feeds import observe_employer_links
+    evidence = {'provider': 'ashby', 'board_id': 'example',
+                'board_url': 'https://jobs.ashbyhq.com/example',
+                'employer_careers_url': 'https://example.com/careers'}
+    observation = {'page_url': 'https://example.com/careers',
+                   'links': ['https://jobs.ashbyhq.com/example/abc-123']}
+    result = observe_employer_links(observation, evidence)
+    assert result['status'] == 'matching_link_observed'
+    assert result['authority'] == 'user_supplied_observation_unverified'
+    for link in ['https://jobs.ashbyhq.com.attacker.test/example/abc-123',
+                 'https://jobs.ashbyhq.com/other/abc-123']:
+        assert observe_employer_links({**observation, 'links': [link]}, evidence)['status'] == 'unresolved'
+    with pytest.raises(ValueError, match='employer'):
+        observe_employer_links({**observation, 'page_url': 'https://attacker.test/careers'}, evidence)
+
+
 def test_discovered_lever_boards_are_grouped_but_not_verified():
     from src.public_feeds import candidate_boards
     leads = [
@@ -229,6 +246,20 @@ def test_feed_search_reads_retained_leads_without_network(tmp_path):
     result = json.loads(proposal.stdout)
     assert result['candidate']['ownership'] == 'unverified'
     assert result['config_proposal'] is None and 'BLOCKED_SOURCE_RIGHTS' in result['gates']
+    observation = tmp_path/'observation.json'
+    observation.write_text(json.dumps({'page_url': 'https://example.com/careers',
+        'links': ['https://boards.greenhouse.io/example/jobs/123']}))
+    proposal = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
+                               '--proposal-evidence', str(packet), '--ownership-observation', str(observation),
+                               '--live-check'], capture_output=True, text=True)
+    assert proposal.returncode == 0, proposal.stderr
+    result = json.loads(proposal.stdout)
+    assert result['employer_link_observation']['status'] == 'matching_link_observed'
+    assert result['employer_link_observation']['authority'] == 'user_supplied_observation_unverified'
+    assert result['config_proposal'] is None and 'BLOCKED_SOURCE_RIGHTS' in result['gates']
+    no_evidence = subprocess.run([sys.executable, 'main.py', '--config', str(config), 'feed-search',
+                                  '--ownership-observation', str(observation)], capture_output=True, text=True)
+    assert no_evidence.returncode != 0
 
 
 @pytest.mark.parametrize('search_options', [['--text', 'Example Labs'], ['--limit', '1']])

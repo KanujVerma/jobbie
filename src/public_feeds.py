@@ -207,6 +207,41 @@ def candidate_boards(leads):
     return list(result.values())
 
 
+def observe_employer_links(observation, evidence):
+    """Compare a supplied page observation with a candidate; provenance remains unverified."""
+    from src.adapters.public_board import validate_public_board_config
+    if not isinstance(observation, dict) or set(observation) != {'page_url', 'links'} or not isinstance(evidence, dict):
+        raise ValueError('invalid employer page observation')
+    links = observation['links']
+    if not isinstance(links, list) or len(links) > 500 or any(not isinstance(link, str) or len(link) > 2048 for link in links):
+        raise ValueError('invalid employer page links')
+    provider = evidence.get('provider')
+    key = 'board_name' if provider == 'ashby' else 'board_token'
+    cfg = {key: evidence.get('board_id'), 'board_url': evidence.get('board_url'),
+           'employer_careers_url': evidence.get('employer_careers_url')}
+    board = validate_public_board_config(provider, cfg)
+    page = public_https_url(observation['page_url'])
+    if not page or urlsplit(page).hostname != urlsplit(board.employer_careers_url).hostname:
+        raise ValueError('observation must name the supplied employer host')
+    matching = False
+    for link in links:
+        url = public_https_url(link)
+        if not url:
+            continue
+        parsed = urlsplit(url)
+        # Exact board URLs and individual hosted posting URLs are both useful.
+        if (parsed.hostname in ({'boards.greenhouse.io', 'job-boards.greenhouse.io'} if provider == 'greenhouse' else {'jobs.ashbyhq.com'})
+                and parsed.path.strip('/').casefold() == board.slug.casefold() and not parsed.query):
+            matching = True
+            break
+        groups = candidate_boards([{'employer': 'observation', 'url': url}])
+        if any(g['provider'] == provider and g['board_id'].casefold() == board.slug.casefold() for g in groups):
+            matching = True
+            break
+    return {'status': 'matching_link_observed' if matching else 'unresolved',
+            'authority': 'user_supplied_observation_unverified', 'page_url': page}
+
+
 def propose_candidate(leads, companies, evidence, *, live_check=False, http=None, now=None):
     """Bind supplied, independently reviewed evidence to one retained board.
 
