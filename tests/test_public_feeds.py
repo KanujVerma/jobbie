@@ -114,6 +114,20 @@ def test_employer_link_observation_never_claims_verified_ownership():
         observe_employer_links({**observation, 'page_url': 'https://attacker.test/careers'}, evidence)
 
 
+@pytest.mark.parametrize('provider,board_url,link', [
+    ('ashby', 'https://jobs.ashbyhq.com/example', 'https://jobs.ashbyhq.com/example?utm_source=careers'),
+    ('greenhouse', 'https://job-boards.greenhouse.io/example', 'https://boards.greenhouse.io/example?gh_src=campaign'),
+])
+def test_employer_observation_accepts_board_tracking_links(provider, board_url, link):
+    from src.public_feeds import observe_employer_links
+    evidence = {'provider': provider, 'board_id': 'example', 'board_url': board_url,
+                'employer_careers_url': 'https://example.com/careers'}
+    observation = {'page_url': 'https://example.com/careers', 'links': [link]}
+    assert observe_employer_links(observation, evidence)['status'] == 'matching_link_observed'
+    assert observe_employer_links({**observation, 'links': [board_url+'?token=secret']}, evidence)['status'] == 'unresolved'
+    assert observe_employer_links({**observation, 'links': [board_url+'?redirect=elsewhere']}, evidence)['status'] == 'unresolved'
+
+
 def test_discovered_lever_boards_are_grouped_but_not_verified():
     from src.public_feeds import candidate_boards
     leads = [

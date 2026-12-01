@@ -11,7 +11,7 @@ import unicodedata
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import requests
 import yaml
@@ -229,9 +229,15 @@ def observe_employer_links(observation, evidence):
         if not url:
             continue
         parsed = urlsplit(url)
+        try:
+            query = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True, max_num_fields=20)
+        except ValueError:
+            continue
+        tracking_only = all(k.casefold() in {'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gh_src'}
+                            for k, _ in query)
         # Exact board URLs and individual hosted posting URLs are both useful.
         if (parsed.hostname in ({'boards.greenhouse.io', 'job-boards.greenhouse.io'} if provider == 'greenhouse' else {'jobs.ashbyhq.com'})
-                and parsed.path.strip('/').casefold() == board.slug.casefold() and not parsed.query):
+                and parsed.path.strip('/').casefold() == board.slug.casefold() and tracking_only):
             matching = True
             break
         groups = candidate_boards([{'employer': 'observation', 'url': url}])
