@@ -345,6 +345,19 @@ companies:
       board_url: https://job-boards.greenhouse.io/vertexservicepartners
       employer_careers_url: https://vertexservicepartners.com/careers/
 
+  # https://www.netic.ai/company links its open roles to this Ashby board.
+  - name: Netic
+    adapter: ashby
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: netic-ashby-2026-12-01
+    config:
+      board_name: netic
+      board_url: https://jobs.ashbyhq.com/netic
+      employer_careers_url: https://www.netic.ai/company
+
   - name: Snowflake
     adapter: phenom_people
     # Disabled: searchJobs API requires authenticated browser session (session cookies).
