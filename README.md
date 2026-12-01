@@ -16,6 +16,27 @@ Search locally held opportunities with `python main.py review-search --text "eng
 Results need review and may be older than 24 hours; they are not alerts. Add
 `--fresh-only` to see only jobs with current verified freshness evidence.
 
+Use `python main.py feed-search --boards` to list retained, unverified ATS
+board candidates. To compare a candidate against separately collected page
+links, supply a source-evidence JSON file and an observation JSON file:
+
+```bash
+python main.py feed-search --proposal-evidence evidence.json --ownership-observation observation.json
+```
+
+An observation contains a `page_url` and a `links` array. For example, this
+synthetic input matches the board in
+[`evidence.synthetic.json`](examples/company-intake/evidence.synthetic.json):
+
+```json
+{"page_url":"https://example.com/careers","links":["https://jobs.ashbyhq.com/example-labs"]}
+```
+
+The command compares the supplied links; it does not fetch the employer page
+or authenticate the observation. A match does not prove ownership or permission,
+and the resulting proposal remains disabled. An optional `--live-check` reads
+the fixed public ATS only after the existing supplied-evidence gates pass.
+
 ## Original 13 network-priority monitored sources (verified against `companies.yaml`)
 Micron; Salesforce; CrowdStrike; Intel; Applied Materials; Western Digital; SanDisk; Plaid; Oracle; Microsoft Research; Microsoft; Amazon; Apple.
 
