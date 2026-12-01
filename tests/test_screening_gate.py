@@ -719,13 +719,20 @@ def test_incompatible_and_unknown_roles_are_not_alerted():
         assert gate(screener).evaluate(job(), {}, lambda: None).route == expected
 
 
-def test_unknown_core_eligibility_is_deferred_but_unspecified_experience_is_not_excluded():
-    for field, route in [('work_authorization', 'defer'), ('geographic_eligibility', 'defer'),
-                         ('required_experience', 'alert')]:
-        c = choices(); c[field] = 'unknown'
-        screener = MagicMock()
-        screener.screen.return_value = ScreeningResult('screened', 'typesafe', 'jev-latest', 'jev-1.14.0', c)
-        assert gate(screener).evaluate(job(), {}, lambda: None).route == route
+@pytest.mark.parametrize('field', ['employment_type', 'education', 'required_experience',
+                                   'graduation', 'work_authorization', 'geographic_eligibility'])
+@pytest.mark.parametrize('network', [True, False])
+def test_unknown_eligibility_is_retained_for_review_including_cached_result(field, network):
+    from dataclasses import replace
+    c = choices(); c[field] = 'unknown'
+    screener = MagicMock()
+    screener.screen.return_value = ScreeningResult('screened', 'typesafe', 'jev-latest', 'jev-1.14.0', c)
+    screening = gate(screener)
+    state = {}
+    opportunity = replace(job(), network_priority=network)
+    assert screening.evaluate(opportunity, state, lambda: None).route == 'defer'
+    assert screening.evaluate(opportunity, state, lambda: None).route == 'defer'
+    assert screener.screen.call_count == 1
 
 
 def test_screened_alert_is_concise_and_does_not_include_private_profile():

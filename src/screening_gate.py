@@ -53,7 +53,7 @@ def _reasoning_ready(config):
 def _decision(choices, network):
     if any(choices[q.name] == 'incompatible' for q in QUESTIONS[:6]) or choices['role_category'] == 'unrelated':
         return ScreeningDecision('exclude')
-    if any(choices[name] == 'unknown' for name in ('employment_type', 'education', 'work_authorization', 'geographic_eligibility')):
+    if any(choices[q.name] == 'unknown' for q in QUESTIONS[:6]):
         return ScreeningDecision('defer')
     if choices['role_category'] == 'unknown' or (not network and choices['profile_fit'] != 'strong'):
         return ScreeningDecision('defer')
