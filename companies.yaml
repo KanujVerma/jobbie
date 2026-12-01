@@ -321,6 +321,18 @@ companies:
 
   # The employer careers pages link to these exact public ATS boards.
   # Each new board starts with a silent baseline; these are not network leads.
+  - name: Perplexity
+    adapter: ashby
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: perplexity-ashby-2026-12-01
+    config:
+      board_name: Perplexity
+      board_url: https://jobs.ashbyhq.com/Perplexity
+      employer_careers_url: https://www.perplexity.ai/hub/careers
+
   - name: Secureframe
     adapter: ashby
     enabled: true
