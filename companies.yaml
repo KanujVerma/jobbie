@@ -18,7 +18,7 @@ filters:
   mode: new_grad_full_time
   # Deprecated in Jobbie 2.1; retained for legacy rollback compatibility:
   internship_only: false
-  freshness_hours: 48     # drop jobs posted more than 48h ago (skipped if posted_at unknown)
+  freshness_hours: 24     # exclude jobs at or beyond 24h when posted_at is known
   early_career_keywords:
     - intern
     - internship
