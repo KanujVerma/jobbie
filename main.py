@@ -954,7 +954,7 @@ def cmd_feed_check(args) -> int:
 
 def cmd_feed_search(args, *, database=None) -> int:
     """Search retained unverified feed leads without contacting providers."""
-    from src.public_feeds import load_manifest, search_cached_leads
+    from src.public_feeds import candidate_boards, load_manifest, search_cached_leads
     try:
         with ExitStack() as resources:
             config=load_config(args.config)
@@ -967,7 +967,8 @@ def cmd_feed_search(args, *, database=None) -> int:
                 state,_=database.load()
             manifest=config.defaults.get('public_feeds_manifest','public-feeds.yaml')
             rows=search_cached_leads(state.get('feed_health',{}),args.text,load_manifest(manifest),limit=args.limit)
-        print(json.dumps(rows,ensure_ascii=False,indent=2))
+        print(json.dumps(candidate_boards(rows) if getattr(args, 'boards', False) else rows,
+                         ensure_ascii=False,indent=2))
         return 0
     except Exception as error:
         print(f'ERROR: cannot search retained leads ({type(error).__name__})',file=sys.stderr)
@@ -1035,6 +1036,7 @@ def main():
     feed_search_parser = subparsers.add_parser("feed-search", help="Search retained, unverified feed leads")
     feed_search_parser.add_argument("--text", default="")
     feed_search_parser.add_argument("--limit", type=int, default=100)
+    feed_search_parser.add_argument("--boards", action="store_true", help="Group unverified employer board candidates")
     add_catalogue_parser(subparsers)
     add_shadow_parser(subparsers)
 

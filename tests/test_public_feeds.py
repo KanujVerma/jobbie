@@ -51,6 +51,23 @@ def test_unknown_persistence_stops_feed_collection_before_next_source(monkeypatc
     client.session.request.assert_not_called()
 
 
+def test_discovered_boards_group_real_ats_links_without_asserting_ownership():
+    from src.public_feeds import candidate_boards
+    leads = [
+        {'employer': 'Example', 'url': 'https://boards.greenhouse.io/example/jobs/123', 'source_id': 'one'},
+        {'employer': 'Example', 'url': 'https://job-boards.greenhouse.io/example/jobs/456', 'source_id': 'two'},
+        {'employer': 'Other', 'url': 'https://jobs.ashbyhq.com/other/abc', 'source_id': 'one'},
+        {'employer': 'Fake', 'url': 'https://jobs.ashbyhq.com.attacker.test/fake/abc', 'source_id': 'one'},
+        {'employer': 'Unsafe', 'url': 'https://u:p@jobs.ashbyhq.com/unsafe/abc', 'source_id': 'one'},
+        {'employer': 'No job', 'url': 'https://boards.greenhouse.io/embed/job_app?for=foo', 'source_id': 'one'},
+    ]
+    result = candidate_boards(leads)
+    assert [(x['provider'], x['board_id']) for x in result] == [('greenhouse', 'example'), ('ashby', 'other')]
+    assert result[0]['lead_count'] == 2
+    assert result[0]['source_ids'] == ['one', 'two']
+    assert all(x['ownership'] == 'unverified' for x in result)
+
+
 def test_disabled_or_unpermitted_sources_make_no_requests():
     http=http_for({'jobs':[row()]})
     for cfg in [source(enabled=False),source(rights={'status':'unknown'}),
@@ -130,7 +147,7 @@ def test_revoked_rights_prevent_cached_leads_from_being_used():
 def test_feed_search_reads_retained_leads_without_network(tmp_path):
     import subprocess,sys,yaml
     state={}
-    fetch_feed(source(),state,http=http_for({'jobs':[row()]}),now=NOW)
+    fetch_feed(source(),state,http=http_for({'jobs':[row(url='https://boards.greenhouse.io/example/jobs/123')]}),now=NOW)
     state_file=tmp_path/'state.json'
     from src.storage import _empty_state
     ledger=_empty_state();ledger['feed_health']=state
@@ -145,6 +162,12 @@ def test_feed_search_reads_retained_leads_without_network(tmp_path):
     assert result.returncode==0,result.stderr
     rows=json.loads(result.stdout)
     assert len(rows)==1 and rows[0]['confirmation_status']=='lead'
+    boards=subprocess.run([sys.executable,'main.py','--config',str(config),'feed-search','--boards'],
+                          capture_output=True,text=True)
+    assert boards.returncode==0,boards.stderr
+    found=json.loads(boards.stdout)
+    assert len(found)==1 and found[0]['board_id']=='example'
+    assert found[0]['ownership']=='unverified'
 
 
 @pytest.mark.parametrize('endpoint', ['http://raw.githubusercontent.com/a/b/main/x.json',

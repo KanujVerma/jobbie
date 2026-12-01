@@ -135,6 +135,44 @@ def search_cached_leads(state, text, sources, *, now=None, limit=100):
     return found
 
 
+def candidate_boards(leads):
+    """Group ATS board candidates; feed claims do not prove employer ownership."""
+    result = {}
+    for lead in leads:
+        if not isinstance(lead, dict) or not isinstance(lead.get('employer'), str):
+            continue
+        url = public_https_url(lead.get('url'))
+        if not url:
+            continue
+        parsed = urlsplit(url)
+        parts = [part for part in parsed.path.split('/') if part]
+        if parsed.hostname in {'boards.greenhouse.io', 'job-boards.greenhouse.io'}:
+            if len(parts) != 3 or parts[1] != 'jobs' or not parts[2].isdigit():
+                continue
+            provider, host = 'greenhouse', 'job-boards.greenhouse.io'
+        elif parsed.hostname == 'jobs.ashbyhq.com':
+            if len(parts) != 2 or not re.fullmatch(r'[A-Za-z0-9-]{1,100}', parts[1]):
+                continue
+            provider, host = 'ashby', 'jobs.ashbyhq.com'
+        else:
+            continue
+        slug = parts[0]
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug):
+            continue
+        key = provider, slug.casefold()
+        group = result.setdefault(key, {'provider': provider, 'board_id': slug,
+            'board_url': f'https://{host}/{slug}', 'employers': [], 'source_ids': [],
+            'lead_count': 0, 'ownership': 'unverified'})
+        name = lead['employer'].strip()
+        if name and name not in group['employers']:
+            group['employers'].append(name)
+        source_id = lead.get('source_id')
+        if isinstance(source_id, str) and source_id not in group['source_ids']:
+            group['source_ids'].append(source_id)
+        group['lead_count'] += 1
+    return list(result.values())
+
+
 def load_manifest(path):
     with open(path,'rb') as file:
         raw=file.read(1024*1024+1)
