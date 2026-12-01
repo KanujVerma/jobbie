@@ -49,7 +49,6 @@ def test_live_scanner_only_sends_freshness_verified_jobs(tmp_path, verified):
     config = tmp_path / 'companies.yaml'
     state = _empty_state()
     state['first_run_completed_at'] = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-    state_path.write_text(json.dumps(state))
     config.write_text(f'''defaults:
   state_path: {state_path}
   request_delay_seconds: [0, 0]
@@ -64,6 +63,14 @@ companies:
       domain: salesforce.wd12.myworkdayjobs.com
       path: External_Career_Site
 ''')
+    if verified:
+        from src.config import load_config
+        from src.freshness import observe_scan, source_key
+        base = datetime.now(timezone.utc)
+        company = load_config(str(config)).companies[0]
+        observe_scan(state, source_key(company), [], base - timedelta(minutes=2),
+                     base - timedelta(minutes=1), complete=True, successful=True)
+    state_path.write_text(json.dumps(state))
     job = _make_dummy_job('j', 0.1, company='Salesforce')
     if verified:
         job = replace(job, source_platform='greenhouse', posted_at_kind='first_published')

@@ -495,6 +495,7 @@ companies:
 
         with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/mock"}), \
              patch("src.adapters.workday.WorkdayAdapter.fetch", return_value=[job_fresh, job_historical]), \
+             patch("main._strict_alert_freshness", return_value=True), \
              patch("src.notifier.Notifier.send_job_alert", return_value=True) as mock_send_alert, \
              patch("src.notifier.Notifier.send_summary", return_value=True) as mock_send_summary:
             rc = do_run(args)

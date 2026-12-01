@@ -48,6 +48,7 @@ from src.notifier import Notifier
 from src.filtering import apply_filter_pipeline
 from src.scheduler import run_loop
 from src.source_migration import apply_source_baseline, validate_source_revision
+from src.freshness import assess_freshness, observe_scan, source_key
 from src.public_feeds import collect_feeds, confirm_lead, build_official_index
 from src.catalogue_cli import add_catalogue_parser, cmd_catalogue
 from src.catalogue_shadow import ShadowBridge
@@ -63,8 +64,10 @@ def setup_logging(verbose: bool = False) -> None:
     )
 
 
-def _strict_alert_freshness(job, now):
+def _strict_alert_freshness(job, now, state=None):
     """Allow only a verifiable first-publication instant inside 24 hours."""
+    if state is not None:
+        return assess_freshness(state, job, now).fresh
     value = job.posted_at
     if (job.source_platform != 'greenhouse' or job.posted_at_kind != 'first_published'
             or job.source_posted_date is not None or not isinstance(value, datetime)
@@ -250,6 +253,7 @@ def _do_run(args, resources) -> int:
             fetch_error: str | None = None
             adapter_succeeded = False
             fetch_start = time.monotonic()
+            scan_started_at = datetime.now(timezone.utc)
             try:
                 for job in adapter.fetch():
                     fetched.append(job)
@@ -264,6 +268,9 @@ def _do_run(args, resources) -> int:
                 fetch_error = ", ".join(query_errors)
             any_company_succeeded = any_company_succeeded or adapter_succeeded
             fetch_duration = round(time.monotonic() - fetch_start, 2)
+            observe_scan(state, source_key(company_cfg), fetched, scan_started_at, datetime.now(timezone.utc),
+                         complete=adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True,
+                         successful=adapter_succeeded)
             shadow.observe(company_cfg, fetched, adapter_succeeded)
             if feed_leads:
                 official_index = build_official_index(fetched, company_cfg)
@@ -439,7 +446,7 @@ def _do_run(args, resources) -> int:
 
             for job in alert_candidates:
                 delivery_outcome = "skipped"
-                if not _strict_alert_freshness(job, datetime.now(timezone.utc)):
+                if not _strict_alert_freshness(job, datetime.now(timezone.utc), state):
                     record_review_job(state, job, ['freshness: unverified for alert'], now)
                     shadow.delivery(company_cfg, job, delivery_outcome, now)
                     continue
@@ -473,7 +480,7 @@ def _do_run(args, resources) -> int:
                                 else:
                                     try:
                                         sent = notifier.send_job_alert(
-                                            job, guard=lambda: _strict_alert_freshness(job, datetime.now(timezone.utc)))
+                                            job, guard=lambda: _strict_alert_freshness(job, datetime.now(timezone.utc), state))
                                     except Exception as exc:
                                         logger.error("%s: %r alert exception: %s", cname, job.title, exc)
                                         sent = False
@@ -544,7 +551,7 @@ def _do_run(args, resources) -> int:
             browser.close()
 
     # Summary mode: send one embed (legacy first run)
-    summary_jobs = [job for job in summary_jobs if _strict_alert_freshness(job, datetime.now(timezone.utc))]
+    summary_jobs = [job for job in summary_jobs if _strict_alert_freshness(job, datetime.now(timezone.utc), state)]
     if summary_mode and summary_jobs and notifier and not getattr(args, "dry_run", False):
         desc_lines = [f"Found {len(summary_jobs)} new jobs on first run:"]
         for j in summary_jobs[:20]:
