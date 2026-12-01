@@ -286,7 +286,7 @@ class Screeners:
         schema = {'type': 'object', 'additionalProperties': False,
                   'properties': {q.name: {'type': 'string', 'enum': list(q.options)} for q in QUESTIONS},
                   'required': [q.name for q in QUESTIONS]}
-        instructions = _UNTRUSTED + ' Resolve ambiguous eligibility using only stated evidence; use unknown when absent. ' + '\n'.join(
+        instructions = _UNTRUSTED + ' Resolve ambiguous eligibility using only stated evidence; follow each question’s definitions for missing or ambiguous evidence. ' + '\n'.join(
             q.name + ': ' + q.instructions + ' ' + '; '.join(k + ': ' + v for k, v in q.options.items())
             for q in QUESTIONS)
         payload = {'model': REASONING_MODEL, 'store': False, 'max_output_tokens': 1024,
