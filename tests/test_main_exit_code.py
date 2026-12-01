@@ -241,6 +241,7 @@ class TestCrossCompanyDuplicateAlerts:
                  "companies": {}}
         with patch.object(m, "load_config", return_value=config), \
              patch.dict(m.ADAPTER_REGISTRY, registry, clear=True), \
+             patch.object(m, "_strict_alert_freshness", return_value=True), \
              patch.object(m, "Notifier", return_value=notifier), \
              patch.object(m, "load_state", return_value=state), \
              patch.object(m, "save_state"), \

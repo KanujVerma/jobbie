@@ -1,6 +1,6 @@
 """State-safe repairs for existing employers, with no roster expansion."""
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 from src.adapters.amazon_jobs import AmazonJobsAdapter
 
@@ -107,6 +107,7 @@ def test_source_without_revision_is_unchanged():
 
 def _run_source(tmp_path, monkeypatch, jobs, *, revision='ashby-v1', state=None, send_success=True, pipeline=None):
     import main
+    monkeypatch.setattr(main, '_strict_alert_freshness', lambda *_: True)
     from src.config import Config
     from src.storage import POLICY_VERSION
     from types import SimpleNamespace
@@ -154,7 +155,7 @@ def test_runtime_subsequent_new_job_uses_existing_ack_path(tmp_path, monkeypatch
     rc, state, _, _ = _run_source(tmp_path, monkeypatch, [_job('a')])
     rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a'), _job('b')], state=state)
     assert rc == 0
-    sender.send_job_alert.assert_called_once_with(_job('b'))
+    sender.send_job_alert.assert_called_once_with(_job('b'), guard=ANY)
     assert state['companies']['Plaid']['seen_jobs']['a']['alerted'] is False
     assert state['companies']['Plaid']['seen_jobs']['b']['alerted'] is True
 
@@ -209,13 +210,13 @@ def test_failed_send_after_baseline_is_not_acknowledged(tmp_path, monkeypatch):
     rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a'), _job('b')],
                                       state=state, send_success=False)
     assert rc == 0
-    sender.send_job_alert.assert_called_once_with(_job('b'))
+    sender.send_job_alert.assert_called_once_with(_job('b'), guard=ANY)
     assert state['companies']['Plaid']['seen_jobs']['a']['alerted'] is False
     assert state['companies']['Plaid']['seen_jobs']['b']['alerted'] is False
     assert state['alerted_urls'] == {}
     assert state['last_heartbeat']['alert_failure_count'] == 1
     rc, state, sender, _ = _run_source(tmp_path, monkeypatch, [_job('a'), _job('b')], state=state)
-    sender.send_job_alert.assert_called_once_with(_job('b'))
+    sender.send_job_alert.assert_called_once_with(_job('b'), guard=ANY)
     assert state['companies']['Plaid']['seen_jobs']['b']['alerted'] is True
 
 

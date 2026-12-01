@@ -32,7 +32,6 @@ from src.storage import (
     get_backfill_candidates,
     record_review_job,
     remove_review_job,
-    get_daily_review_digest,
 )
 from src.health import (
     update_health,
@@ -45,14 +44,13 @@ from src.health import (
 )
 from src.http import HTTPClient
 from src.browser import BrowserClient
-from src.notifier import Notifier, build_review_digest
-from src.backfill import deliver_backfill_batch
+from src.notifier import Notifier
 from src.filtering import apply_filter_pipeline
 from src.scheduler import run_loop
 from src.source_migration import apply_source_baseline, validate_source_revision
 from src.public_feeds import collect_feeds, confirm_lead, build_official_index
 from src.catalogue_cli import add_catalogue_parser, cmd_catalogue
-from src.catalogue_shadow import ShadowBridge, ack_ids
+from src.catalogue_shadow import ShadowBridge
 from src.catalogue_operations import add_shadow_parser, cmd_shadow
 from contextlib import ExitStack
 
@@ -63,6 +61,18 @@ def setup_logging(verbose: bool = False) -> None:
         level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+
+def _strict_alert_freshness(job, now):
+    """Allow only a verifiable first-publication instant inside 24 hours."""
+    value = job.posted_at
+    if (job.source_platform != 'greenhouse' or job.posted_at_kind != 'first_published'
+            or job.source_posted_date is not None or not isinstance(value, datetime)
+            or value.tzinfo is None or value.utcoffset() is None
+            or now.tzinfo is None or now.utcoffset() is None):
+        return False
+    age = (now - value).total_seconds()
+    return 0 <= age < 24 * 60 * 60
 
 
 def cmd_validate_config(args) -> int:
@@ -429,6 +439,10 @@ def _do_run(args, resources) -> int:
 
             for job in alert_candidates:
                 delivery_outcome = "skipped"
+                if not _strict_alert_freshness(job, datetime.now(timezone.utc)):
+                    record_review_job(state, job, ['freshness: unverified for alert'], now)
+                    shadow.delivery(company_cfg, job, delivery_outcome, now)
+                    continue
                 if notify and not getattr(args, "dry_run", False):
                     if not cap_hit:
                         if alert_count >= max_alerts:
@@ -458,7 +472,8 @@ def _do_run(args, resources) -> int:
                                     sent = False
                                 else:
                                     try:
-                                        sent = notifier.send_job_alert(job)
+                                        sent = notifier.send_job_alert(
+                                            job, guard=lambda: _strict_alert_freshness(job, datetime.now(timezone.utc)))
                                     except Exception as exc:
                                         logger.error("%s: %r alert exception: %s", cname, job.title, exc)
                                         sent = False
@@ -529,6 +544,7 @@ def _do_run(args, resources) -> int:
             browser.close()
 
     # Summary mode: send one embed (legacy first run)
+    summary_jobs = [job for job in summary_jobs if _strict_alert_freshness(job, datetime.now(timezone.utc))]
     if summary_mode and summary_jobs and notifier and not getattr(args, "dry_run", False):
         desc_lines = [f"Found {len(summary_jobs)} new jobs on first run:"]
         for j in summary_jobs[:20]:
@@ -538,37 +554,11 @@ def _do_run(args, resources) -> int:
             description="\n".join(desc_lines),
         )
 
-    # One bounded, resumable page per run. Never acknowledge a posting whose
-    # direct link was not included in a successfully delivered summary.
+    # Historical backfill and review entries lack verified 24-hour freshness;
+    # retain them for local discovery instead of sending them to Discord.
     summary_ack_count = set()
     if is_new_policy_migration:
-        if getattr(args, "dry_run", False):
-            preview_urls = {normalize_url(j.url) for j in backfill_jobs if normalize_url(j.url)}
-            print(
-                f"Migration backfill preview: {len(preview_urls)} eligible candidates; "
-                "would send up to 10 links, leaving remainder pending."
-            )
-        elif any_company_succeeded:
-            before_summary_acks = ack_ids(state)
-            result = deliver_backfill_batch(backfill_jobs, state, notifier)
-            summary_ack_count = ack_ids(state) - before_summary_acks
-            logger.info(
-                "Backfill batch: acknowledged=%d pending=%d completed=%s delivery_attempted=%s",
-                result.delivered, result.remaining, result.completed, result.attempted,
-            )
-
-    # Daily review digest
-    if notifier and not getattr(args, "dry_run", False):
-        digest_res = get_daily_review_digest(state, datetime.now(timezone.utc), cap=10)
-        if digest_res is not None:
-            review_items, total_rev = digest_res
-            if review_items:
-                sent = notifier.send_summary(
-                    title="📋 Daily Review Digest",
-                    description=build_review_digest(review_items, total_rev),
-                )
-                if sent:
-                    state.setdefault("review_digest", {})["last_sent_at"] = datetime.now(timezone.utc).isoformat()
+        logger.info("Historical backfill retained for local discovery; no historical alerts sent")
 
     if first_run and any_company_succeeded:
         mark_first_run_complete(state)
