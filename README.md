@@ -2,7 +2,7 @@
 
 **Personal, Discord-first new-grad job search assistant.** Canonical repository: [KanujVerma/jobbie](https://github.com/KanujVerma/jobbie).
 
-> **Current truth:** [docs/STATUS.md](docs/STATUS.md) · **Agent resume:** [docs/HANDOFF.md](docs/HANDOFF.md) · **Full spec:** [docs/PRODUCT.md](docs/PRODUCT.md) · **Roadmap:** [docs/PHASES.md](docs/PHASES.md). This README describes the CURRENT Python bot. Later phases are planned, not already working.
+> **Requirements:** [SPEC.md](SPEC.md) · **Development:** [AGENTS.md](AGENTS.md). This README describes the current Python bot; the specification describes the intended product, not proof of deployment.
 
 ## Working functionality
 - Python 3.12 job monitors for 15 configured employer sources, 13 enabled and 2 disabled; scheduled by best-effort GitHub Actions plus manual dispatch.
@@ -40,17 +40,13 @@ Actual alerts require the existing `DISCORD_WEBHOOK_URL` secret configured in Gi
 - Diagnostics distinguish a failed fetch (e.g. Plaid Lever 404) from a genuinely empty source. Source outages should not stop other company checks.
 - The app currently sends **webhooks only**. It does NOT yet receive Discord commands or resume uploads, tailor resumes, run a dot/computer-use executor, submit employer applications, send founder emails, or manage private application records.
 
-## Roadmap (ordered, one usable release at a time)
-1. **Phase 1 + hardening:** new-grad filtering, 13 source stars, release tests and safe backfill. Implemented; last corrective code merged at [PR #18](https://github.com/KanujVerma/jobbie/pull/18), subsequent production validation tracked in STATUS.
-2. **Phase 2A released (code only):** public Greenhouse/Ashby adapters merged in [PR #23](https://github.com/KanujVerma/jobbie/pull/23); additional boards NOT enabled. **Next: [P2-UX1 informative alerts](docs/phases/PHASE-2-UX.md), [first /goal](docs/agent-prompts/PHASE-2-UX-GOAL.md)**, then [P2-ACT owner-approved boards](docs/phases/PHASE-2-ACT.md), permitted feeds P2-B and canonical catalogue P2-C.
-3. **Phase 3 (planned):** signed Discord commands, owner-private resumes/evidence, ranking and basic application ledger.
-4. **Phase 4 (planned):** natural evidence-preserving tailoring, before/after + why, full PDF/DOCX preview and exact one-job approval packet.
-5. **Phase 5 (planned):** dot-first MANUAL application delegation/feasibility, then consent-bound single-job executor and optional local browser fallback. No verified automatic dot trigger yet.
-6. **Phase 6 (planned):** startup discovery/approved outreach plus application follow-ups/feedback. [Full plan](docs/PHASES.md) · [Safety & auto-apply design](docs/AUTO_APPLY.md).
+## Current development
+
+[SPEC.md](SPEC.md) defines the intended product and architecture. Earlier phase documents are historical. Changes on a development branch are not a production deployment.
 
 Existing public/third-party source access, license and data-rights constraints remain in force. No LinkedIn automation, unsupported resume claims, unpaid job applications or unapproved paid API activity.
 
 ## Handoff to any new coding agent
-**Do not ask for this conversation.** Start at [AGENTS.md](AGENTS.md), then [docs/HANDOFF.md](docs/HANDOFF.md), [docs/STATUS.md](docs/STATUS.md), and the referenced phase contract. Verify live GitHub HEAD, issues, CI and run logs. Every functional PR must update [STATUS](docs/STATUS.md), [HANDOFF](docs/HANDOFF.md) and [RELEASE_LOG](docs/RELEASE_LOG.md) together; CI enforces this on pull requests.
+Start with [AGENTS.md](AGENTS.md) and [SPEC.md](SPEC.md). Earlier phase plans and handoffs provide historical context; verify the current code, GitHub state and live services before claiming implementation or deployment.
 
 The current product, future architecture, contracts, evaluation, privacy, open-source reuse and rollback instructions are linked from [docs/README.md](docs/README.md).
