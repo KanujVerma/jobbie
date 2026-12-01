@@ -22,7 +22,6 @@ from src.adapters.base import BaseAdapter
 from src.eligibility import _check_tech_role, _SENIOR_TITLE_PATTERN, _INTERN_TITLE_PATTERN
 from src.filtering import make_job_id, _check_single_location
 from src.models import Job
-from src.job_identity import canonical_job_url
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +123,7 @@ class WorkdayAdapter(BaseAdapter):
     source_platform = "workday"
 
     def fetch(self) -> Iterator[Job]:
+        from src.job_identity import canonical_job_url
         self.complete_scan_evidence = False
         base_url = self.config["base_url"].rstrip("/")
         tenant = self.config["tenant"]
