@@ -391,7 +391,8 @@ def test_capped_apple_scan_holds_even_previously_fresh_retry(tmp_path, monkeypat
     company = {'name': 'Apple', 'adapter': 'apple_jobs', 'config': {
         'max_pages': 1, 'sources': [{'kind': 'general'}]}}
     http = MagicMock()
-    http.get.return_value = _mock_get(_page_html(_job_card_html('retry', 'Software Engineer')))
+    card = _job_card_html('retry', 'Software Engineer', posted=now.strftime('%b %d, %Y'))
+    http.get.return_value = _mock_get(_page_html(card))
     job = list(AppleJobsAdapter('Apple', company['config'], http).fetch())[0]
     state = _empty_state()
     state['first_run_completed_at'] = now.isoformat()

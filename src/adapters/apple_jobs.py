@@ -223,7 +223,7 @@ class AppleJobsAdapter(BaseAdapter):
 
         # Posted date
         date_span = row.find("span", class_="job-posted-date")
-        posted_at = _parse_posted_date(date_span.get_text(strip=True) if date_span else "")
+        posted_date = _parse_posted_date(date_span.get_text(strip=True) if date_span else "")
 
         raw_parts = [title, location]
         if department:
@@ -247,7 +247,8 @@ class AppleJobsAdapter(BaseAdapter):
             category=None,
             url=job_url,
             source_platform=self.source_platform,
-            posted_at=posted_at,
+            posted_at=None,
+            source_posted_date=posted_date,
             detected_at=datetime.now(tz=timezone.utc),
             raw_text=raw_text,
             role_type=role_type,
@@ -256,12 +257,10 @@ class AppleJobsAdapter(BaseAdapter):
         )
 
 
-def _parse_posted_date(text: str) -> datetime | None:
+def _parse_posted_date(text: str) -> str | None:
     if not text:
         return None
     try:
-        return datetime.strptime(text.strip(), _POSTED_DATE_FMT).replace(
-            tzinfo=timezone.utc
-        )
+        return datetime.strptime(text.strip(), _POSTED_DATE_FMT).date().isoformat()
     except ValueError:
         return None
