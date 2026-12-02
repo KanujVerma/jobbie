@@ -67,7 +67,6 @@ QUESTIONS = (
 @dataclass(frozen=True)
 class ScreeningConfig:
     jev_token: str | None = field(default=None, repr=False)
-    jev_budget_verified: bool = False
     jev_validated: bool = False
     jev_min_confidence: float | None = None
     openai_token: str | None = field(default=None, repr=False)
@@ -78,7 +77,7 @@ class ScreeningConfig:
     reasoning_credential_version: str | None = None
 
     def __post_init__(self):
-        for name in ('jev_budget_verified', 'jev_validated', 'openai_budget_verified',
+        for name in ('jev_validated', 'openai_budget_verified',
                      'decisions_validated', 'responses_validated', 'reasoning_validated'):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f'{name} must be a boolean')
@@ -410,7 +409,7 @@ class Screeners:
         if not _input_ok(job, profile):
             return ScreeningResult('deferred', reason='invalid_or_unapproved_input')
         evidence = {'job': job, 'profile': profile}
-        if config.jev_token and config.jev_budget_verified and config.jev_validated:
+        if config.jev_token and config.jev_validated:
             if config.jev_min_confidence is None:
                 return ScreeningResult('deferred', reason='invalid_or_unapproved_input')
             questions = {q.name: {'type': 'choice', 'instructions': _UNTRUSTED + q.instructions,

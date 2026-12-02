@@ -11,11 +11,10 @@ from src.turso_migration import _reject_constant, _unique_pairs
 def configured_screening():
     """Build a gate without contacting a provider; fail closed if unconfigured.
 
-    Verification flags are operator attestations, not enforcement of spending
-    limits or evidence of model quality. Verify both independently before use.
+    Validation flags are operator attestations, not evidence of model quality.
+    Other providers still require their independently verified spending controls.
     """
     jev = os.getenv('JEV_API_KEY', '')
-    jev_budget = os.getenv('JOBBIE_JEV_BUDGET_VERIFIED') == 'true'
     def validated(name):
         return os.getenv(name) == 'true' and os.getenv(name + '_POLICY') == POLICY
 
@@ -28,9 +27,9 @@ def configured_screening():
     responses = validated('JOBBIE_OPENAI_RESPONSES_VALIDATED')
     reasoning = validated('JOBBIE_OPENAI_REASONING_VALIDATED')
     credential_version = os.getenv('JOBBIE_OPENAI_REASONING_CREDENTIAL_VERSION', '') or None
-    if jev and jev_budget and jev_validated and confidence is None:
+    if jev and jev_validated and confidence is None:
         raise ValueError('Jev confidence calibration missing')
-    if not ((jev and jev_budget and jev_validated) or
+    if not ((jev and jev_validated) or
             (openai and openai_budget and (decisions or responses))):
         raise ValueError('no verified screening provider')
     path = os.getenv('JOBBIE_SCREENING_PROFILE_FILE', '')
@@ -45,7 +44,7 @@ def configured_screening():
     profile = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
     if not profile or not _input_ok({'title': 'validation', 'description': 'validation'}, profile):
         raise ValueError('invalid screening profile')
-    config = ScreeningConfig(jev_token=jev or None, jev_budget_verified=jev_budget,
+    config = ScreeningConfig(jev_token=jev or None,
                              jev_validated=jev_validated, jev_min_confidence=confidence, openai_token=openai or None,
                              openai_budget_verified=openai_budget, decisions_validated=decisions,
                              responses_validated=responses, reasoning_validated=reasoning,

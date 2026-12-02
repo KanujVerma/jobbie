@@ -23,7 +23,7 @@ def prepare(tmp_path, monkeypatch, *, response=None):
     store = DatabaseState(db)
     session = MagicMock()
     session.post.return_value = response or Response(200, jev_payload())
-    cfg = ScreeningConfig(jev_token='test', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
+    cfg = ScreeningConfig(jev_token='test', jev_validated=True, jev_min_confidence=0.5)
     key = Fernet.generate_key()
     def gate():
         return ScreeningGate(Screeners(session=session, sleep=lambda _: None), cfg,
@@ -157,7 +157,7 @@ def test_ambiguous_job_uses_reasoning_once_before_alert(tmp_path, monkeypatch):
             pending.append(any(v.get('status') == 'pending' for v in state.get('screening', {}).values()))
         return Response(200, jev if len(pending) == 1 else reasoning)
     session.post.side_effect = respond
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True,
                           jev_min_confidence=0.5, openai_token='o',
                           openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
     key = Fernet.generate_key()
@@ -181,7 +181,7 @@ def test_reasoning_that_cannot_resolve_experience_retains_job_without_delivery(t
     reasoning = {'status': 'completed', 'model': 'gpt-6.2-sol', 'output': [
         {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(unresolved)}]}]}
     session.post.side_effect = [Response(200, jev), Response(200, reasoning)]
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True,
                           jev_min_confidence=0.5, openai_token='o', openai_budget_verified=True,
                           reasoning_validated=True, reasoning_credential_version='verified-v1')
     key = Fernet.generate_key()

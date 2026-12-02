@@ -66,6 +66,22 @@ def test_runtime_requires_a_jev_threshold_before_constructing_live_gate(monkeypa
         configured_screening()
 
 
+def test_authorized_jev_needs_no_budget_attestation(monkeypatch):
+    from cryptography.fernet import Fernet
+    from src.screening_runtime import configured_screening
+    monkeypatch.delenv('JOBBIE_JEV_BUDGET_VERIFIED', raising=False)
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_FILE', raising=False)
+    monkeypatch.setenv('JEV_API_KEY', 'synthetic')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
+    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_JSON', '{"skills":["synthetic"]}')
+    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
+    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
+    assert configured_screening().config.jev_validated
+
+
 def test_runtime_wires_reasoning_validation_and_calibrated_threshold(monkeypatch):
     import json
     from cryptography.fernet import Fernet
@@ -179,7 +195,7 @@ def test_scanner_recovers_when_intent_save_fails_after_writing(tmp_path, monkeyp
     session = MagicMock()
     session.post.return_value = Response(200, jev_payload())
     gate = ScreeningGate(Screeners(session=session, sleep=lambda _: None),
-                         ScreeningConfig(jev_token='test', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5),
+                         ScreeningConfig(jev_token='test', jev_validated=True, jev_min_confidence=0.5),
                          {}, 'v1', Fernet.generate_key())
     real_save = main.save_state
     failed = [False]
