@@ -95,8 +95,8 @@ class TestNotifierSendJobAlert:
             def do_POST(self):
                 self.rfile.read(int(self.headers['Content-Length']))
                 paths.append(self.path)
-                self.send_response(307 if self.path == '/webhook' else 204)
-                if self.path == '/webhook':
+                self.send_response(307 if self.path == '/webhook?wait=true' else 204)
+                if self.path == '/webhook?wait=true':
                     self.send_header('Location', '/other')
                 self.end_headers()
 
@@ -110,7 +110,7 @@ class TestNotifierSendJobAlert:
             notifier = Notifier(f'http://127.0.0.1:{server.server_port}/webhook')
             with pytest.raises(DeliveryUncertain):
                 notifier.send_job_alert(make_job())
-            assert paths == ['/webhook']
+            assert paths == ['/webhook?wait=true']
         finally:
             server.shutdown()
             thread.join()
@@ -126,7 +126,8 @@ class TestNotifierSendJobAlert:
 
     def test_success_returns_true(self):
         mock_resp = MagicMock()
-        mock_resp.status_code = 204
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"id": "12345"}
         mock_resp.ok = True
 
         with patch("src.notifier.requests.post", return_value=mock_resp) as mock_post:
@@ -136,10 +137,23 @@ class TestNotifierSendJobAlert:
 
         assert result is True
         mock_post.assert_called_once()
+        assert mock_post.call_args.kwargs["headers"]["User-Agent"].startswith("DiscordBot (")
+        assert mock_post.call_args.args[0].endswith("?wait=true")
+
+    @pytest.mark.parametrize("status,body", [(204, None), (200, {}), (200, {"id": "invalid"})])
+    def test_missing_receipt_leaves_delivery_uncertain(self, status, body):
+        response = MagicMock(status_code=status)
+        response.json.return_value = body
+        with patch("src.notifier.requests.post", return_value=response) as post:
+            notifier = Notifier("https://example.test/hook?thread_id=321&wait=false")
+            with pytest.raises(DeliveryUncertain):
+                notifier.send_job_alert(make_job())
+        assert post.call_args.args[0].endswith("?thread_id=321&wait=true")
 
     def test_embed_title_contains_company(self):
         mock_resp = MagicMock()
-        mock_resp.status_code = 204
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"id": "12345"}
         mock_resp.ok = True
 
         captured = {}
@@ -157,7 +171,8 @@ class TestNotifierSendJobAlert:
 
     def test_embed_description_is_job_title(self):
         mock_resp = MagicMock()
-        mock_resp.status_code = 204
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"id": "12345"}
         mock_resp.ok = True
 
         captured = {}
@@ -175,7 +190,8 @@ class TestNotifierSendJobAlert:
 
     def test_preferred_priority_appended_to_title(self):
         mock_resp = MagicMock()
-        mock_resp.status_code = 204
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"id": "12345"}
         mock_resp.ok = True
 
         captured = {}
@@ -211,6 +227,7 @@ class TestNotifierSendJobAlert:
         resp_429.headers = {"retry-after": "0.01"}
 
         resp_200 = MagicMock()
+        resp_200.json.return_value = {"id": "12345"}
         resp_200.status_code = 200
         resp_200.ok = True
 
@@ -245,6 +262,7 @@ class TestNotifierSendSummary:
     def test_success_returns_true(self):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
+        mock_resp.json.return_value = {"id": "12345"}
         mock_resp.ok = True
 
         with patch("src.notifier.requests.post", return_value=mock_resp):
@@ -256,6 +274,7 @@ class TestNotifierSendSummary:
     def test_embed_has_correct_title_and_description(self):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
+        mock_resp.json.return_value = {"id": "12345"}
         mock_resp.ok = True
 
         captured = {}
@@ -305,7 +324,8 @@ class TestEmbedTitleLength:
     @staticmethod
     def _title_for(job) -> str:
         mock_resp = MagicMock()
-        mock_resp.status_code = 204
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"id": "12345"}
         mock_resp.ok = True
         captured = {}
 
@@ -375,6 +395,7 @@ def test_discord_429_blocks_all_messages_across_runs_until_deadline(monkeypatch)
     assert post.call_count == 1
     now[0] += 1
     post.return_value = MagicMock(status_code=200, ok=True)
+    post.return_value.json.return_value = {"id": "12345"}
     assert later.send_summary('four', 'four')
     assert post.call_count == 2
 

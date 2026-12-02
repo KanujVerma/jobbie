@@ -373,7 +373,8 @@ def test_real_notifier_database_callback_commit_failure_stops_retries(
         def rollback(self): return raw.rollback()
     store = DatabaseState(LostCallbackCommit())
     monkeypatch.setattr(main, 'Notifier', notifier_module.Notifier)
-    post = MagicMock(return_value=MagicMock(status_code=204, ok=True))
+    post = MagicMock(return_value=MagicMock(status_code=200, ok=True))
+    post.return_value.json.return_value = {"id": "12345"}
     monkeypatch.setattr(notifier_module.requests, 'post', post)
     assert main.do_run(args, database=store) == 1
     assert store.unknown
@@ -423,7 +424,8 @@ def test_database_dry_run_does_not_send_an_eligible_alert(tmp_path, monkeypatch)
     DatabaseState.initialize(db)
     store = DatabaseState(db)
     monkeypatch.setattr(main, 'Notifier', notifier_module.Notifier)
-    post = MagicMock(return_value=MagicMock(status_code=204, ok=True))
+    post = MagicMock(return_value=MagicMock(status_code=200, ok=True))
+    post.return_value.json.return_value = {"id": "12345"}
     monkeypatch.setattr(notifier_module.requests, 'post', post)
     before, _ = store.load()
     args.dry_run = True
