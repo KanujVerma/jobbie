@@ -1,4 +1,4 @@
-"""Bounded discovery of indexable Ashby boards linked by their employer.
+"""Bounded discovery of public ATS boards linked by their employer.
 
 Candidate names and URLs are untrusted. Network reads never follow redirects,
 never send credentials, and pin globally routable addresses for employer pages.
@@ -12,6 +12,7 @@ import json
 import re
 import socket
 import ssl
+import time
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -22,6 +23,7 @@ from src.company_intake import _name_key
 from src.public_feeds import candidate_boards
 
 MAX_BODY = 2 * 1024 * 1024
+MAX_AUTO_SOURCES = 5  # conservative until the hosted scan's headroom is measured
 USER_AGENT = 'Jobbie/1.0'
 ROLE = re.compile(r'\b(software|engineer|developer|product|machine.learning|artificial.intelligence|ai)\b', re.I)
 
@@ -53,8 +55,9 @@ def choose_candidate(leads, companies, state, now):
     known = list(companies) + registered_monitors(state, companies)
     names = _known_names(known)
     names.update(_name_key(name) for name in state.get('companies', {}) if isinstance(name, str))
-    boards = {str(c.get('config', {}).get('board_name', '')).casefold() for c in known
-              if isinstance(c, dict) and c.get('adapter') == 'ashby' and isinstance(c.get('config'), dict)}
+    boards = {(c.get('adapter'), str(c.get('config', {}).get('board_name' if c.get('adapter') == 'ashby' else 'slug', '')).casefold())
+              for c in known if isinstance(c, dict) and c.get('adapter') in ('ashby', 'lever')
+              and isinstance(c.get('config'), dict)}
     interesting = set()
     for row in leads:
         if isinstance(row, dict) and isinstance(row.get('title'), str) and ROLE.search(row['title']):
@@ -62,11 +65,13 @@ def choose_candidate(leads, companies, state, now):
                 interesting.add((group['provider'], group['board_id'].casefold()))
     for group in candidate_boards(leads):
         slug = group['board_id'].casefold()
-        key = 'ashby:' + slug
+        provider = group['provider']
+        key = provider + ':' + slug
         last = attempts.get(key)
-        if (group['provider'] != 'ashby' or (group['provider'], slug) not in interesting
+        if (provider not in ('ashby', 'lever') or (provider, slug) not in interesting
+                or (provider == 'lever' and not group['board_url'].startswith('https://jobs.lever.co/'))
                 or len(group['employers']) != 1 or not _safe_name(group['employers'][0])
-                or _name_key(group['employers'][0]) in names or slug in boards or last == 'blocked'):
+                or _name_key(group['employers'][0]) in names or (provider, slug) in boards or last == 'blocked'):
             continue
         if last is not None and (type(last) not in (int, float) or now.timestamp() - last < 86400):
             continue
@@ -76,6 +81,10 @@ def choose_candidate(leads, companies, state, now):
 
 class SourceRateLimited(Exception):
     pass
+
+
+_last_request = {}
+_crawl_delay = {'jobs.lever.co': 1.0, 'api.lever.co': 1.0}
 
 
 def get_public_page(url):
@@ -100,6 +109,10 @@ def get_public_page(url):
 
     conn = PinnedHTTPS(host, timeout=10)
     try:
+        previous = _last_request.get(host)
+        if previous is not None:
+            time.sleep(max(0, _crawl_delay.get(host, 0.0) - (time.monotonic() - previous)))
+        _last_request[host] = time.monotonic()
         conn.request('GET', parsed.path or '/', headers={'User-Agent': USER_AGENT, 'Accept': 'text/html,text/plain'})
         response = conn.getresponse()
         if response.status == 429:
@@ -120,6 +133,15 @@ def _robot_allows(fetch, origin, paths):
         return False
     parser = RobotFileParser()
     parser.parse(body.splitlines())
+    delay = parser.crawl_delay(USER_AGENT)
+    if delay is None:
+        delay = parser.crawl_delay('*')
+    # Large site-specific delays are unresolved instead of delaying a scan.
+    if delay is not None:
+        if delay > 5:
+            return False
+        host = urlsplit(origin).hostname
+        _crawl_delay[host] = max(_crawl_delay.get(host, 0.0), delay)
     return all(parser.can_fetch(USER_AGENT, origin + path) for path in paths)
 
 
@@ -138,17 +160,58 @@ def _employer_origin(value):
     return origin if public_https_url(origin) else None
 
 
-def _board_link(url, slug):
+def _board_link(url, slug, host='jobs.ashbyhq.com'):
     p = urlsplit(public_https_url(url) or '')
-    if p.hostname != 'jobs.ashbyhq.com' or p.query or p.fragment:
+    if p.hostname != host or p.query or p.fragment:
         return False
     parts = [part for part in p.path.split('/') if part]
     return bool(parts and parts[0].casefold() == slug.casefold() and len(parts) <= 2)
 
 
-def _revision(name, slug, employer_url):
+def _revision(name, slug, employer_url, provider='ashby'):
     key = json.dumps([name, slug.casefold(), employer_url], separators=(',', ':'))
-    return 'auto-ashby-' + hashlib.sha256(key.encode()).hexdigest()[:20]
+    return 'auto-' + provider + '-' + hashlib.sha256(key.encode()).hexdigest()[:20]
+
+
+def verify_lever_candidate(candidate, fetch=get_public_page):
+    """Verify an employer's reciprocal link to a globally hosted Lever board."""
+    try:
+        slug, names = candidate.get('board_id'), candidate.get('employers')
+        if (candidate.get('provider') != 'lever' or not isinstance(slug, str)
+                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug)
+                or not isinstance(names, list) or len(names) != 1 or not _safe_name(names[0])
+                or candidate.get('board_url') != 'https://jobs.lever.co/' + slug):
+            return None
+        board_origin = 'https://jobs.lever.co'
+        if (not _robot_allows(fetch, board_origin, ['/' + slug]) or
+                not _robot_allows(fetch, 'https://api.lever.co', ['/v0/postings/' + slug])):
+            return None
+        status, board = fetch(board_origin + '/' + slug)
+        if status != 200:
+            return None
+        anchors = BeautifulSoup(board, 'html.parser').find_all('a', href=True)
+        origins = {_employer_origin(a['href']) for a in anchors
+                   if _name_key(a.get_text(' ', strip=True)) == _name_key(names[0] + ' Home Page')}
+        origins.discard(None)
+        if len(origins) != 1:
+            return None
+        origin = origins.pop()
+        if not _robot_allows(fetch, origin, ['/careers']):
+            return None
+        status, page = fetch(origin + '/careers')
+        if status != 200 or not any(_board_link(a['href'], slug, 'jobs.lever.co')
+                                    for a in BeautifulSoup(page, 'html.parser').find_all('a', href=True)):
+            return None
+        name = names[0].strip()
+        config = {'slug': slug, 'board_url': board_origin + '/' + slug,
+                  'employer_careers_url': origin + '/careers'}
+        return {'name': name, 'adapter': 'lever', 'enabled': True, 'network_priority': False,
+                'cohort': 'discovered', 'referral_status': 'unavailable',
+                'source_revision': _revision(name, slug, config['employer_careers_url'], 'lever'), 'config': config}
+    except SourceRateLimited:
+        raise
+    except (ValueError, TypeError, KeyError, OSError, http.client.HTTPException):
+        return None
 
 
 def verify_ashby_candidate(candidate, fetch=get_public_page):
@@ -210,14 +273,26 @@ def _valid_monitor(source):
     try:
         if (not isinstance(source, dict) or set(source) != {'name', 'adapter', 'enabled', 'network_priority',
                 'cohort', 'referral_status', 'source_revision', 'config'}
-                or source['adapter'] != 'ashby' or source['enabled'] is not True
+                or source['adapter'] not in ('ashby', 'lever') or source['enabled'] is not True
                 or source['network_priority'] is not False or source['cohort'] != 'discovered'
                 or source['referral_status'] != 'unavailable' or not _safe_name(source['name'])
-                or not isinstance(source['config'], dict)
-                or set(source['config']) != {'board_name', 'board_url', 'employer_careers_url'}):
+                or not isinstance(source['config'], dict)):
             return False
-        board = validate_public_board_config('ashby', source['config'])
-        return source['source_revision'] == _revision(source['name'], board.slug, board.employer_careers_url)
+        config = source['config']
+        if source['adapter'] == 'ashby':
+            if set(config) != {'board_name', 'board_url', 'employer_careers_url'}:
+                return False
+            board = validate_public_board_config('ashby', config)
+            slug, employer = board.slug, board.employer_careers_url
+        else:
+            if set(config) != {'slug', 'board_url', 'employer_careers_url'}:
+                return False
+            slug, employer = config['slug'], config['employer_careers_url']
+            if (not isinstance(slug, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug)
+                    or config['board_url'] != 'https://jobs.lever.co/' + slug
+                    or not public_https_url(employer)):
+                return False
+        return source['source_revision'] == _revision(source['name'], slug, employer, source['adapter'])
     except (ValueError, TypeError, KeyError):
         return False
 
@@ -227,18 +302,19 @@ def registered_monitors(state, static_companies, *, pending=False):
     if not isinstance(registry, dict) or len(registry) > 100:
         return []
     seen_names = _known_names(static_companies)
-    seen_boards = {str(c.get('config', {}).get('board_name', '')).casefold()
-                   for c in static_companies if isinstance(c, dict) and c.get('adapter') == 'ashby'
+    seen_boards = {(c.get('adapter'), str(c.get('config', {}).get('board_name' if c.get('adapter') == 'ashby' else 'slug', '')).casefold())
+                   for c in static_companies if isinstance(c, dict) and c.get('adapter') in ('ashby', 'lever')
                    and isinstance(c.get('config'), dict)}
     result = []
     for key, source in sorted(registry.items()):
         if not _valid_monitor(source):
             continue
-        slug = source['config']['board_name'].casefold()
+        provider = source['adapter']
+        slug = source['config']['board_name' if provider == 'ashby' else 'slug'].casefold()
         name = _name_key(source['name'])
-        if key != 'ashby:' + slug or name in seen_names or slug in seen_boards:
+        if key != provider + ':' + slug or name in seen_names or (provider, slug) in seen_boards:
             continue
-        seen_names.add(name); seen_boards.add(slug); result.append(source)
+        seen_names.add(name); seen_boards.add((provider, slug)); result.append(source)
     return result
 
 
@@ -254,5 +330,7 @@ def register_completed_baseline(state, source, *, complete):
     registry = state.setdefault('auto_sources', {})
     if not isinstance(registry, dict) or len(registry) >= 100:
         return False
-    registry['ashby:' + source['config']['board_name'].casefold()] = source
+    provider = source['adapter']
+    slug = source['config']['board_name' if provider == 'ashby' else 'slug']
+    registry[provider + ':' + slug.casefold()] = source
     return True

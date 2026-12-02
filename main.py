@@ -402,25 +402,27 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     # Add previously verified sources and consider one new feed candidate.
     # A candidate is persisted only after its first complete silent scan.
     from dataclasses import asdict
-    from src.auto_discovery import (SourceRateLimited, choose_candidate,
+    from src.auto_discovery import (MAX_AUTO_SOURCES, SourceRateLimited, choose_candidate,
                                     register_completed_baseline, registered_monitors,
-                                    verify_ashby_candidate)
+                                    verify_ashby_candidate, verify_lever_candidate)
     companies = list(config.companies)
     if screening is not None:
         companies += registered_monitors(state, companies)
     pending_sources = registered_monitors(state, companies, pending=True) if screening is not None else []
     companies.extend(pending_sources)
     new_source = None
-    if screening is not None and feed_manifest and not getattr(args, 'dry_run', False) and not getattr(args, 'company', None):
+    if (screening is not None and feed_manifest and len(companies) - len(config.companies) < MAX_AUTO_SOURCES
+            and not getattr(args, 'dry_run', False) and not getattr(args, 'company', None)):
         rows = [asdict(lead) for lead in feed_leads]
         candidate = choose_candidate(rows, companies, state, run_start)
         if candidate is not None:
-            key = 'ashby:' + candidate['board_id'].casefold()
+            key = candidate['provider'] + ':' + candidate['board_id'].casefold()
             state.setdefault('auto_source_attempts', {})[key] = run_start.timestamp()
             try:
                 # A crash or rate limit must not cause repeated discovery reads.
                 write_state(state)
-                new_source = verify_ashby_candidate(candidate)
+                verify = verify_ashby_candidate if candidate['provider'] == 'ashby' else verify_lever_candidate
+                new_source = verify(candidate)
             except SourceRateLimited:
                 state['auto_source_attempts'][key] = 'blocked'
                 write_state(state)
@@ -564,7 +566,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 fetch_succeeded=baseline_complete,
             )
             if company_cfg in pending_sources and register_completed_baseline(state, company_cfg, complete=baseline_complete):
-                state['auto_source_pending'].pop('ashby:' + company_cfg['config']['board_name'].casefold(), None)
+                provider = company_cfg['adapter']
+                slug = company_cfg['config']['board_name' if provider == 'ashby' else 'slug']
+                state['auto_source_pending'].pop(provider + ':' + slug.casefold(), None)
             source_config = company_cfg.get("config", {})
             # Date filtering belongs at delivery; keep older eligible jobs available
             # for manual discovery and do not treat approximate dates as instants.
