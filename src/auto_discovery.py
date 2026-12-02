@@ -9,14 +9,17 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import re
 import socket
 import ssl
 import time
-from urllib.parse import urlsplit
-from urllib.robotparser import RobotFileParser
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import parse_qsl, urlsplit
 
 from bs4 import BeautifulSoup
+from protego import Protego
 
 from src.adapters.public_board import public_https_url, validate_public_board_config
 from src.company_intake import _name_key
@@ -26,6 +29,7 @@ MAX_BODY = 2 * 1024 * 1024
 MAX_AUTO_SOURCES = 5  # conservative until the hosted scan's headroom is measured
 USER_AGENT = 'Jobbie/1.0'
 ROLE = re.compile(r'\b(software|engineer|developer|product|machine.learning|artificial.intelligence|ai)\b', re.I)
+SOURCE_SLUG_FIELD = {'ashby': 'board_name', 'greenhouse': 'board_token', 'lever': 'slug'}
 
 
 def _safe_name(value):
@@ -55,8 +59,8 @@ def choose_candidate(leads, companies, state, now):
     known = list(companies) + registered_monitors(state, companies)
     names = _known_names(known)
     names.update(_name_key(name) for name in state.get('companies', {}) if isinstance(name, str))
-    boards = {(c.get('adapter'), str(c.get('config', {}).get('board_name' if c.get('adapter') == 'ashby' else 'slug', '')).casefold())
-              for c in known if isinstance(c, dict) and c.get('adapter') in ('ashby', 'lever')
+    boards = {(c.get('adapter'), str(c.get('config', {}).get(SOURCE_SLUG_FIELD[c['adapter']], '')).casefold())
+              for c in known if isinstance(c, dict) and c.get('adapter') in SOURCE_SLUG_FIELD
               and isinstance(c.get('config'), dict)}
     interesting = set()
     for row in leads:
@@ -68,7 +72,7 @@ def choose_candidate(leads, companies, state, now):
         provider = group['provider']
         key = provider + ':' + slug
         last = attempts.get(key)
-        if (provider not in ('ashby', 'lever') or (provider, slug) not in interesting
+        if (provider not in SOURCE_SLUG_FIELD or (provider, slug) not in interesting
                 or (provider == 'lever' and not group['board_url'].startswith('https://jobs.lever.co/'))
                 or len(group['employers']) != 1 or not _safe_name(group['employers'][0])
                 or _name_key(group['employers'][0]) in names or (provider, slug) in boards or last == 'blocked'):
@@ -80,7 +84,29 @@ def choose_candidate(leads, companies, state, now):
 
 
 class SourceRateLimited(Exception):
-    pass
+    def __init__(self, retry_after=None):
+        self.retry_after = retry_after
+        super().__init__('discovery source rate limited')
+
+
+class SourceAccessUnresolved(Exception):
+    """Access evidence was refused; don't repeat without new evidence."""
+
+
+def _retry_after(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                return None
+            seconds = max(0, (date - datetime.now(timezone.utc)).total_seconds())
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
 _last_request = {}
@@ -116,7 +142,7 @@ def get_public_page(url):
         conn.request('GET', parsed.path or '/', headers={'User-Agent': USER_AGENT, 'Accept': 'text/html,text/plain'})
         response = conn.getresponse()
         if response.status == 429:
-            raise SourceRateLimited('discovery source rate limited')
+            raise SourceRateLimited(_retry_after(response.getheader('Retry-After')))
         body = response.read(MAX_BODY + 1)
         if len(body) > MAX_BODY:
             raise ValueError('discovery page too large')
@@ -125,24 +151,44 @@ def get_public_page(url):
         conn.close()
 
 
-def _robot_allows(fetch, origin, paths):
+def _robot_allowed_paths(fetch, origin, paths):
     status, body = fetch(origin + '/robots.txt')
-    if status in (404, 410):
-        return True
+    if status == 429:
+        raise SourceRateLimited()
+    # RFC 9309 treats an unavailable robots resource (4xx) as not defining
+    # rules. This says nothing about rights or about access to the target URL.
+    if 400 <= status < 500:
+        return set(paths)
     if status != 200:
-        return False
-    parser = RobotFileParser()
-    parser.parse(body.splitlines())
+        return set()
+    parser = Protego.parse(body)
     delay = parser.crawl_delay(USER_AGENT)
-    if delay is None:
-        delay = parser.crawl_delay('*')
+    rate = parser.request_rate(USER_AGENT)
+    if parser.visit_time(USER_AGENT) is not None:
+        return set()  # This runtime does not enforce restricted visiting hours.
+    if rate is not None:
+        if rate.requests <= 0 or rate.seconds <= 0 or rate.start_time is not None or rate.end_time is not None:
+            return set()
+        delay = max(delay or 0, rate.seconds / rate.requests)
     # Large site-specific delays are unresolved instead of delaying a scan.
     if delay is not None:
-        if delay > 5:
-            return False
+        if delay > 30:
+            return set()
         host = urlsplit(origin).hostname
         _crawl_delay[host] = max(_crawl_delay.get(host, 0.0), delay)
-    return all(parser.can_fetch(USER_AGENT, origin + path) for path in paths)
+    return {path for path in paths if parser.can_fetch(origin + path, USER_AGENT)}
+
+
+def _robot_allows(fetch, origin, paths):
+    return len(_robot_allowed_paths(fetch, origin, paths)) == len(paths)
+
+
+def _target_ok(status):
+    if status in (401, 403):
+        raise SourceAccessUnresolved('target access refused')
+    if status == 429:
+        raise SourceRateLimited()
+    return status == 200
 
 
 def _employer_origin(value):
@@ -168,6 +214,26 @@ def _board_link(url, slug, host='jobs.ashbyhq.com'):
     return bool(parts and parts[0].casefold() == slug.casefold() and len(parts) <= 2)
 
 
+def _greenhouse_reference(value, slug):
+    url = public_https_url(value)
+    if not url:
+        return False
+    p = urlsplit(url)
+    if p.hostname not in {'boards.greenhouse.io', 'job-boards.greenhouse.io'}:
+        return False
+    if p.path.rstrip('/') == '/embed/job_board/js':
+        try:
+            return parse_qsl(p.query, keep_blank_values=True, strict_parsing=True,
+                             max_num_fields=2) == [('for', slug)]
+        except ValueError:
+            return False
+    if p.query:
+        return False
+    parts = [part for part in p.path.split('/') if part]
+    return bool(parts and parts[0].casefold() == slug.casefold() and
+                (len(parts) == 1 or (len(parts) == 3 and parts[1] == 'jobs' and parts[2].isdigit())))
+
+
 def _revision(name, slug, employer_url, provider='ashby'):
     key = json.dumps([name, slug.casefold(), employer_url], separators=(',', ':'))
     return 'auto-' + provider + '-' + hashlib.sha256(key.encode()).hexdigest()[:20]
@@ -187,7 +253,7 @@ def verify_lever_candidate(candidate, fetch=get_public_page):
                 not _robot_allows(fetch, 'https://api.lever.co', ['/v0/postings/' + slug])):
             return None
         status, board = fetch(board_origin + '/' + slug)
-        if status != 200:
+        if not _target_ok(status):
             return None
         anchors = BeautifulSoup(board, 'html.parser').find_all('a', href=True)
         origins = {_employer_origin(a['href']) for a in anchors
@@ -199,7 +265,7 @@ def verify_lever_candidate(candidate, fetch=get_public_page):
         if not _robot_allows(fetch, origin, ['/careers']):
             return None
         status, page = fetch(origin + '/careers')
-        if status != 200 or not any(_board_link(a['href'], slug, 'jobs.lever.co')
+        if not _target_ok(status) or not any(_board_link(a['href'], slug, 'jobs.lever.co')
                                     for a in BeautifulSoup(page, 'html.parser').find_all('a', href=True)):
             return None
         name = names[0].strip()
@@ -208,7 +274,57 @@ def verify_lever_candidate(candidate, fetch=get_public_page):
         return {'name': name, 'adapter': 'lever', 'enabled': True, 'network_priority': False,
                 'cohort': 'discovered', 'referral_status': 'unavailable',
                 'source_revision': _revision(name, slug, config['employer_careers_url'], 'lever'), 'config': config}
-    except SourceRateLimited:
+    except (SourceRateLimited, SourceAccessUnresolved):
+        raise
+    except (ValueError, TypeError, KeyError, OSError, http.client.HTTPException):
+        return None
+
+
+def verify_greenhouse_candidate(candidate, fetch=get_public_page):
+    """Match a public board's employer logo to the employer's own board link."""
+    try:
+        slug, names = candidate.get('board_id'), candidate.get('employers')
+        if (candidate.get('provider') != 'greenhouse' or not isinstance(slug, str)
+                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug)
+                or not isinstance(names, list) or len(names) != 1 or not _safe_name(names[0])
+                or candidate.get('board_url') != 'https://job-boards.greenhouse.io/' + slug):
+            return None
+        board_origin = 'https://job-boards.greenhouse.io'
+        if (not _robot_allows(fetch, board_origin, ['/' + slug]) or
+                not _robot_allows(fetch, 'https://boards-api.greenhouse.io', ['/v1/boards/' + slug + '/jobs'])):
+            return None
+        status, board = fetch(board_origin + '/' + slug)
+        if not _target_ok(status):
+            return None
+        anchors = BeautifulSoup(board, 'html.parser').select('a.logo[href]')
+        origins = {_employer_origin(a['href']) for a in anchors if a.find('img')
+                   and _name_key(a.find('img').get('alt', '')) == _name_key(names[0] + ' Logo')}
+        origins.discard(None)
+        if len(origins) != 1:
+            return None
+        origin = origins.pop()
+        paths = ('/careers/', '/careers')
+        allowed_paths = _robot_allowed_paths(fetch, origin, paths)
+        for path in paths:
+            if path not in allowed_paths:
+                continue
+            status, body = fetch(origin + path)
+            if not _target_ok(status):
+                continue
+            soup = BeautifulSoup(body, 'html.parser')
+            references = [node.get(attr) for node in soup.find_all(['a', 'script', 'iframe'])
+                          for attr in ('href', 'src', 'data-rocket-src') if node.get(attr)]
+            if not any(_greenhouse_reference(value, slug) for value in references):
+                continue
+            name = names[0].strip()
+            config = {'board_token': slug, 'board_url': board_origin + '/' + slug,
+                      'employer_careers_url': origin + path}
+            validate_public_board_config('greenhouse', config)
+            return {'name': name, 'adapter': 'greenhouse', 'enabled': True, 'network_priority': False,
+                    'cohort': 'discovered', 'referral_status': 'unavailable',
+                    'source_revision': _revision(name, slug, config['employer_careers_url'], 'greenhouse'), 'config': config}
+        return None
+    except (SourceRateLimited, SourceAccessUnresolved):
         raise
     except (ValueError, TypeError, KeyError, OSError, http.client.HTTPException):
         return None
@@ -231,7 +347,7 @@ def verify_ashby_candidate(candidate, fetch=get_public_page):
                 not _robot_allows(fetch, 'https://api.ashbyhq.com', ['/posting-api/job-board/' + slug])):
             return None
         status, body = fetch(board_origin + board_path)
-        if status != 200:
+        if not _target_ok(status):
             return None
         soup = BeautifulSoup(body, 'html.parser')
         scripts = [script.get_text() for script in soup.find_all('script') if 'window.__appData' in script.get_text()]
@@ -251,7 +367,7 @@ def verify_ashby_candidate(candidate, fetch=get_public_page):
         if not origin or not _robot_allows(fetch, origin, ['/careers']):
             return None
         status, page = fetch(origin + '/careers')
-        if status != 200:
+        if not _target_ok(status):
             return None
         links = BeautifulSoup(page, 'html.parser').find_all('a', href=True)
         if not any(_board_link(a['href'], slug) for a in links):
@@ -263,7 +379,7 @@ def verify_ashby_candidate(candidate, fetch=get_public_page):
         return {'name': name, 'adapter': 'ashby', 'enabled': True, 'network_priority': False,
                 'cohort': 'discovered', 'referral_status': 'unavailable',
                 'source_revision': _revision(name, slug, config['employer_careers_url']), 'config': config}
-    except SourceRateLimited:
+    except (SourceRateLimited, SourceAccessUnresolved):
         raise
     except (ValueError, TypeError, KeyError, OSError, http.client.HTTPException, json.JSONDecodeError):
         return None
@@ -273,16 +389,16 @@ def _valid_monitor(source):
     try:
         if (not isinstance(source, dict) or set(source) != {'name', 'adapter', 'enabled', 'network_priority',
                 'cohort', 'referral_status', 'source_revision', 'config'}
-                or source['adapter'] not in ('ashby', 'lever') or source['enabled'] is not True
+                or source['adapter'] not in SOURCE_SLUG_FIELD or source['enabled'] is not True
                 or source['network_priority'] is not False or source['cohort'] != 'discovered'
                 or source['referral_status'] != 'unavailable' or not _safe_name(source['name'])
                 or not isinstance(source['config'], dict)):
             return False
         config = source['config']
-        if source['adapter'] == 'ashby':
-            if set(config) != {'board_name', 'board_url', 'employer_careers_url'}:
+        if source['adapter'] in ('ashby', 'greenhouse'):
+            if set(config) != {SOURCE_SLUG_FIELD[source['adapter']], 'board_url', 'employer_careers_url'}:
                 return False
-            board = validate_public_board_config('ashby', config)
+            board = validate_public_board_config(source['adapter'], config)
             slug, employer = board.slug, board.employer_careers_url
         else:
             if set(config) != {'slug', 'board_url', 'employer_careers_url'}:
@@ -302,15 +418,15 @@ def registered_monitors(state, static_companies, *, pending=False):
     if not isinstance(registry, dict) or len(registry) > 100:
         return []
     seen_names = _known_names(static_companies)
-    seen_boards = {(c.get('adapter'), str(c.get('config', {}).get('board_name' if c.get('adapter') == 'ashby' else 'slug', '')).casefold())
-                   for c in static_companies if isinstance(c, dict) and c.get('adapter') in ('ashby', 'lever')
+    seen_boards = {(c.get('adapter'), str(c.get('config', {}).get(SOURCE_SLUG_FIELD[c['adapter']], '')).casefold())
+                   for c in static_companies if isinstance(c, dict) and c.get('adapter') in SOURCE_SLUG_FIELD
                    and isinstance(c.get('config'), dict)}
     result = []
     for key, source in sorted(registry.items()):
         if not _valid_monitor(source):
             continue
         provider = source['adapter']
-        slug = source['config']['board_name' if provider == 'ashby' else 'slug'].casefold()
+        slug = source['config'][SOURCE_SLUG_FIELD[provider]].casefold()
         name = _name_key(source['name'])
         if key != provider + ':' + slug or name in seen_names or (provider, slug) in seen_boards:
             continue
@@ -331,6 +447,59 @@ def register_completed_baseline(state, source, *, complete):
     if not isinstance(registry, dict) or len(registry) >= 100:
         return False
     provider = source['adapter']
-    slug = source['config']['board_name' if provider == 'ashby' else 'slug']
+    slug = source['config'][SOURCE_SLUG_FIELD[provider]]
     registry[provider + ':' + slug.casefold()] = source
     return True
+
+
+def monitor_key(source):
+    provider = source['adapter']
+    slug = source['config'][SOURCE_SLUG_FIELD[provider]]
+    return provider + ':' + slug.casefold()
+
+
+def revalidate_monitors(state, sources, now, persist, *, allow_network=True):
+    """Pause stale access evidence; refresh at most one source per scan."""
+    stamps = state.setdefault('auto_source_verified_at', {})
+    retries = state.setdefault('auto_source_recheck_after', {})
+    if not isinstance(stamps, dict) or not isinstance(retries, dict):
+        return []
+    current, checked = now.timestamp(), False
+    available = []
+    for source in sources:
+        if not _valid_monitor(source):
+            continue
+        key = monitor_key(source)
+        stamp = stamps.get(key)
+        if type(stamp) in (int, float) and math.isfinite(stamp) and 0 <= current - stamp < 86400:
+            available.append(source)
+            continue
+        retry = retries.get(key, 0)
+        if (not allow_network or checked or type(retry) not in (int, float)
+                or not math.isfinite(retry) or current < retry):
+            continue
+        checked = True
+        retries[key] = current + 86400
+        persist()  # Persist before the network read, including on crashes.
+        candidate = {'provider': source['adapter'], 'board_id': source['config'][SOURCE_SLUG_FIELD[source['adapter']]],
+                     'board_url': source['config']['board_url'], 'employers': [source['name']]}
+        try:
+            verify = {'ashby': verify_ashby_candidate, 'lever': verify_lever_candidate,
+                      'greenhouse': verify_greenhouse_candidate}[source['adapter']]
+            observed = verify(candidate)
+        except SourceAccessUnresolved:
+            retries[key] = 'blocked'
+            persist()
+            continue
+        except SourceRateLimited as error:
+            wait = (error.retry_after if type(error.retry_after) in (int, float)
+                    and math.isfinite(error.retry_after) and error.retry_after >= 0 else 0)
+            retries[key] = current + max(86400, wait)
+            persist()
+            continue
+        if observed == source:
+            stamps[key] = current
+            retries.pop(key, None)
+            persist()
+            available.append(source)
+    return available
