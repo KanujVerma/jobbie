@@ -51,3 +51,19 @@ Actual alerts require the existing `DISCORD_WEBHOOK_URL` secret configured in Gi
 Keep credentials, personal profile data and webhook URLs outside this public repository. Do not reset delivery history or send unapproved applications or outreach.
 
 The candidate screening runtime requires each enabled provider's `JOBBIE_*_VALIDATED` flag to be `true` and its corresponding `JOBBIE_*_VALIDATED_POLICY` value to match the current `POLICY` in `src/screening_gate.py` (for example, `JOBBIE_JEV_VALIDATED_POLICY`). Decisions, Responses and reasoning each require their own policy value. Set these only after validating that provider against the current contract; a policy value is an operator attestation, not proof of screening quality. Jev calibration and the other runtime and deployment prerequisites still apply.
+
+### Search and annotate retained opportunities
+
+From the checkout with the Python environment active, run `./jobbie search "engineer" --location Chicago`. Search includes older opportunities and accepts `--company`, `--role`, `--fit`, and `--posted-since YYYY-MM-DD`. A posting-date filter includes only records with a known posting date. Historical delivery receipts may have only a company, job ID, and link.
+
+For private decisions, select your existing private ledger with the same database options as the scanner. For example, in a shell where the Turso address and credential are already configured after cutover:
+
+```bash
+db=(--database-turso-url "$TURSO_DATABASE_URL" --database-writers-stopped)
+./jobbie search --company Plaid "${db[@]}"
+./jobbie skip "$job_id" "${db[@]}"
+./jobbie feedback "$job_id" "Prefer roles with more customer-facing work" "${db[@]}"
+./jobbie search --include-skipped "${db[@]}"
+```
+
+Use the writer-stop flag only after the legacy writers have stopped. A local private database can be selected with `--database-atomic-sqlite PATH`. Feedback and skips are stored in that database. The default search reads the public JSON history and cannot write owner decisions to it. Skipping hides the job in your search results. Feedback records your reason and leaves eligibility rules intact.

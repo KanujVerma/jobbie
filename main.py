@@ -786,6 +786,11 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                             if url_key:
                                 alerted_urls.add(url_key)
                                 record_alerted_url(job.url, cname, job.id, state, datetime.now(timezone.utc))
+                                if database is not None:
+                                    state["alerted_urls"][normalize_url(job.url)].update(
+                                        title=job.title, location=job.location, screening_role=job.screening_role,
+                                        screening_fit=job.screening_fit, source_posted_date=job.source_posted_date,
+                                        source_platform=job.source_platform)
                             mark_alerted([job], cname, state)
                             state.get("delivery_attempts", {}).pop(url_key, None)
                             alert_count += 1
@@ -1090,6 +1095,32 @@ def cmd_feed_search(args, *, database=None) -> int:
         return 1
 
 
+def cmd_owner_action(args, *, database=None) -> int:
+    from src.application_cli import annotate
+    try:
+        with ExitStack() as resources:
+            if database is None:
+                database = _local_database(args, resources)
+            if database is None:
+                print("Select a private Jobbie database for owner decisions.", file=sys.stderr)
+                return 1
+            database.acquire()
+            _register_database_release(resources, database)
+            state, revision = database.load()
+            try:
+                changed = annotate(state, args.command, args.id, getattr(args, "reason", None))
+            except ValueError as error:
+                print(str(error), file=sys.stderr)
+                return 1
+            if changed:
+                database.save(state, revision)
+        print("Saved." if changed else "Already recorded.")
+        return 0
+    except Exception as error:
+        print(f"Could not record decision ({type(error).__name__}).", file=sys.stderr)
+        return 1
+
+
 def cmd_review_search(args, *, database=None) -> int:
     """Search held opportunities without contacting providers or modifying state."""
     try:
@@ -1105,7 +1136,9 @@ def cmd_review_search(args, *, database=None) -> int:
                                    raise_on_corrupt=True, persist_migration=False)
             else:
                 state, _ = database.load()
-            queue = state.get('review_queue', {})
+            from src.application_cli import opportunities, matches_search
+            owner_search = getattr(args, 'command', None) == 'search'
+            queue = opportunities(state) if owner_search else state.get('review_queue', {})
             if not isinstance(queue, dict):
                 raise ValueError('invalid review queue')
             fields = ('company', 'title', 'location', 'url', 'source_platform', 'reasons', 'first_seen', 'last_seen')
@@ -1113,6 +1146,10 @@ def cmd_review_search(args, *, database=None) -> int:
             now = datetime.now(timezone.utc)
             for identity, item in queue.items():
                 if not isinstance(identity, str) or not isinstance(item, dict):
+                    continue
+                action = state.get('owner_actions', {}).get(identity, {}) if owner_search else {}
+                if owner_search and ((action.get('skipped') and not args.include_skipped)
+                                     or not matches_search(item, args, state)):
                     continue
                 searchable = ' '.join(item.get(key, '') if isinstance(item.get(key, ''), str) else ''
                                       for key in ('company', 'title', 'location'))
@@ -1124,6 +1161,10 @@ def cmd_review_search(args, *, database=None) -> int:
                 rows.append({'id': identity, **{key: item.get(key) for key in fields},
                              'freshness_verified': freshness.fresh, 'freshness_basis': freshness.basis,
                              'freshness_expires_at': freshness.expires_at.isoformat() if freshness.expires_at else None})
+                if owner_search:
+                    rows[-1].update(skipped=bool(action.get('skipped')), feedback=action.get('feedback', []),
+                                    fit=item.get('screening_fit'), role=item.get('screening_role'),
+                                    source_posted_date=item.get('source_posted_date'))
             rows.sort(key=lambda row: (row['last_seen'] if isinstance(row['last_seen'], str) else '', row['id']),
                       reverse=True)
         print(json.dumps(rows[:args.limit], ensure_ascii=False, indent=2))
@@ -1201,6 +1242,20 @@ def main():
     review_search_parser.add_argument('--text', default='')
     review_search_parser.add_argument('--limit', type=int, default=100)
     review_search_parser.add_argument('--fresh-only', action='store_true', help='Only show jobs with verified 24-hour freshness')
+    from datetime import date
+    search_parser = subparsers.add_parser("search", help="Search retained jobs and private feedback")
+    search_parser.add_argument("text", nargs="?", default="")
+    for field in ("company", "role", "location", "fit"):
+        search_parser.add_argument("--" + field)
+    search_parser.add_argument("--posted-since", type=date.fromisoformat, metavar="YYYY-MM-DD")
+    search_parser.add_argument("--include-skipped", action="store_true")
+    search_parser.add_argument("--fresh-only", action="store_true")
+    search_parser.add_argument("--limit", type=int, default=100)
+    skip_parser = subparsers.add_parser("skip", help="Hide a retained job from your search results")
+    feedback_parser = subparsers.add_parser("feedback", help="Save private feedback for a retained job")
+    for owner_parser in (skip_parser, feedback_parser):
+        owner_parser.add_argument("id")
+    feedback_parser.add_argument("reason")
     add_catalogue_parser(subparsers)
     add_shadow_parser(subparsers)
 
@@ -1270,7 +1325,8 @@ def main():
     recovery_parser.add_argument('--revision', type=int)
     recovery_parser.add_argument('--digest')
     recovery_parser.add_argument('--source', help='Compare an imported ledger to its frozen source before recovery')
-    for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser, feed_search_parser, review_search_parser):
+    for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser, feed_search_parser, review_search_parser,
+                     search_parser, skip_parser, feedback_parser):
         database_options = selected.add_mutually_exclusive_group()
         database_options.add_argument('--database-sqlite', help='Existing local experimental SQLite ledger')
         database_options.add_argument('--database-atomic-sqlite', help='Existing local atomic SQLite prototype ledger')
@@ -1302,7 +1358,9 @@ def main():
         sys.exit(cmd_feed_check(args))
     elif args.command == "feed-search":
         sys.exit(cmd_feed_search(args))
-    elif args.command == 'review-search':
+    elif args.command in ('skip', 'feedback'):
+        sys.exit(cmd_owner_action(args))
+    elif args.command in ('search', 'review-search'):
         sys.exit(cmd_review_search(args))
     elif args.command == "catalogue":
         sys.exit(cmd_catalogue(args))
