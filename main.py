@@ -399,8 +399,75 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
         if (canonical := canonical_job_url(key)) is not None
     }
 
+    # Add previously verified sources and consider one new feed candidate.
+    # A candidate is persisted only after its first complete silent scan.
+    from dataclasses import asdict
+    from src.auto_discovery import (MAX_AUTO_SOURCES, SourceAccessUnresolved, SourceRateLimited, choose_candidate, monitor_key,
+                                    register_completed_baseline, registered_monitors, revalidate_monitors,
+                                    verify_ashby_candidate, verify_greenhouse_candidate, verify_lever_candidate)
+    companies = list(config.companies)
+    if screening is not None:
+        registered = registered_monitors(state, companies)
+        all_pending = registered_monitors(state, companies + registered, pending=True)
+        all_dynamic = registered + all_pending
+        try:
+            verified_dynamic = revalidate_monitors(state, all_dynamic, run_start, lambda: write_state(state),
+                allow_network=not getattr(args, 'dry_run', False))
+        except Exception as error:
+            logger.error('Cannot persist source revalidation (%s)', type(error).__name__)
+            return 1
+        companies += verified_dynamic
+        pending_sources = [source for source in all_pending if source in verified_dynamic]
+    else:
+        all_dynamic, pending_sources, verified_dynamic = [], [], []
+    new_source = None
+    if (screening is not None and feed_manifest and len(all_dynamic) < MAX_AUTO_SOURCES
+            and not getattr(args, 'dry_run', False) and not getattr(args, 'company', None)):
+        rows = [asdict(lead) for lead in feed_leads]
+        candidate = choose_candidate(rows, list(config.companies) + all_dynamic, state, run_start)
+        if candidate is not None:
+            key = candidate['provider'] + ':' + candidate['board_id'].casefold()
+            state.setdefault('auto_source_attempts', {})[key] = run_start.timestamp()
+            try:
+                # A crash or rate limit must not cause repeated discovery reads.
+                write_state(state)
+                verify = {'ashby': verify_ashby_candidate, 'lever': verify_lever_candidate,
+                          'greenhouse': verify_greenhouse_candidate}[candidate['provider']]
+                new_source = verify(candidate)
+            except SourceAccessUnresolved:
+                state['auto_source_attempts'][key] = 'blocked'
+                write_state(state)
+                logger.warning('Automatic source verification paused for unresolved access')
+            except SourceRateLimited as error:
+                import math
+                delay = (error.retry_after if type(error.retry_after) in (int, float)
+                         and math.isfinite(error.retry_after) and error.retry_after >= 0 else 0)
+                state['auto_source_attempts'][key] = run_start.timestamp() + max(0, delay - 86400)
+                write_state(state)
+                logger.warning('Automatic source verification stopped by a rate limit')
+            except Exception as error:
+                logger.error('Cannot persist automatic discovery state (%s)', type(error).__name__)
+                return 1
+            if new_source is not None:
+                pending = state.setdefault('auto_source_pending', {})
+                if not isinstance(pending, dict) or len(pending) >= 100:
+                    logger.error('Invalid or full automatic source queue')
+                    return 1
+                pending[key] = new_source
+                stamps = state.setdefault('auto_source_verified_at', {})
+                if not isinstance(stamps, dict):
+                    logger.error('Invalid automatic source verification state')
+                    return 1
+                stamps[monitor_key(new_source)] = run_start.timestamp()
+                try:
+                    write_state(state)
+                except Exception as error:
+                    logger.error('Cannot persist verified source (%s)', type(error).__name__)
+                    return 1
+                pending_sources.append(new_source)
+                companies.append(new_source)
+
     # Determine which companies to process
-    companies = config.companies
     if getattr(args, "company", None):
         companies = [c for c in companies if c.get("name") == args.company]
 
@@ -434,6 +501,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             observation_times = {}
             companies_attempted += 1
             fetch_error: str | None = None
+            fetch_status = None
             adapter_succeeded = False
             fetch_start = time.monotonic()
             scan_started_at = datetime.now(timezone.utc)
@@ -452,6 +520,12 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     logger.error('Database outcome unknown after source fetch; stopping run')
                     return 1
                 fetch_error = str(e)
+                response = getattr(e, 'response', None)
+                fetch_status = getattr(response, 'status_code', None)
+                if fetch_status is None:
+                    import re
+                    match = re.fullmatch(r'public board (?:returned )?HTTP (401|403)', fetch_error)
+                    fetch_status = int(match.group(1)) if match else None
                 logger.error(f"{cname}: fetch failed: {e}", exc_info=True)
 
             if database is not None and database.unknown:
@@ -462,6 +536,16 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             if isinstance(query_errors, list) and query_errors:
                 adapter_succeeded = False
                 fetch_error = ", ".join(query_errors)
+            if (company_cfg in verified_dynamic + pending_sources and
+                    (fetch_status in (401, 403) or fetch_error in ('HTTP 401', 'HTTP 403'))):
+                key = monitor_key(company_cfg)
+                state.setdefault('auto_source_verified_at', {}).pop(key, None)
+                state.setdefault('auto_source_recheck_after', {})[key] = 'blocked'
+                try:
+                    write_state(state)
+                except Exception as error:
+                    logger.error('Cannot persist source access refusal (%s)', type(error).__name__)
+                    return 1
             any_company_succeeded = any_company_succeeded or adapter_succeeded
             fetch_duration = round(time.monotonic() - fetch_start, 2)
             freshness_scan_complete = adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True
@@ -521,6 +605,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 fetched, cname, company_cfg, state, datetime.now(timezone.utc),
                 fetch_succeeded=baseline_complete,
             )
+            if company_cfg in pending_sources and register_completed_baseline(state, company_cfg, complete=baseline_complete):
+                state['auto_source_pending'].pop(monitor_key(company_cfg), None)
             source_config = company_cfg.get("config", {})
             # Date filtering belongs at delivery; keep older eligible jobs available
             # for manual discovery and do not treat approximate dates as instants.

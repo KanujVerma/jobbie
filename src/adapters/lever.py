@@ -76,7 +76,7 @@ class LeverAdapter(BaseAdapter):
                 # A repeated page is not the end of a trustworthy scan.
                 return
             offset += len(postings)
-            self.http.polite_delay(0.5, 1.0)
+            self.http.polite_delay(1.0, 1.5)
         self.record_fetch_error('LEVER_PAGE_LIMIT')
 
     def _parse(self, posting: dict, detected_at: datetime) -> Job:

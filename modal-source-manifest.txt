@@ -17,6 +17,7 @@ adapters/public_board.py
 adapters/smartrecruiters.py
 adapters/workday.py
 atomic_state_prototype.py
+auto_discovery.py
 backfill.py
 browser.py
 catalogue.py
