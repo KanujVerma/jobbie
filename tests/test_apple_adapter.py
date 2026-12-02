@@ -183,12 +183,10 @@ class TestFieldMapping:
         jobs = self._single_job()
         assert "200606296" in jobs[0].id
 
-    def test_posted_at_parsed(self):
-        jobs = self._single_job()
-        assert jobs[0].posted_at is not None
-        assert jobs[0].posted_at.year == 2026
-        assert jobs[0].posted_at.month == 5
-        assert jobs[0].posted_at.day == 7
+    def test_publication_date_keeps_calendar_precision(self):
+        job = self._single_job()[0]
+        assert job.source_posted_date == "2026-05-07"
+        assert job.posted_at is None
 
     def test_raw_text_lowercase_contains_key_fields(self):
         jobs = self._single_job()
