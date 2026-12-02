@@ -299,7 +299,7 @@ def test_configured_profile_routes_authorization_through_scanner(tmp_path, monke
     assert marker not in json.dumps(saved)
 
 
-@pytest.mark.parametrize('setting', ['JOBBIE_JEV_BUDGET_VERIFIED', 'JOBBIE_JEV_VALIDATED'])
+@pytest.mark.parametrize('setting', ['JOBBIE_JEV_VALIDATED'])
 def test_screening_configuration_requires_explicit_provider_checks(tmp_path, monkeypatch, setting):
     from cryptography.fernet import Fernet
     from src.screening_runtime import configured_screening

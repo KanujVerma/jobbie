@@ -53,8 +53,8 @@ def test_withdrawn_jev_validation_does_not_reuse_cached_jev_decision():
             for option in answer['probabilities']:
                 option['probability'] = float(option['value'] == 'unrelated')
     session.post.side_effect = [Response(200, jev_payload()), Response(200, fallback)]
-    first = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
-    later = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=False,
+    first = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5)
+    later = ScreeningConfig(jev_token='j', jev_validated=False,
                             openai_token='o', openai_budget_verified=True, decisions_validated=True,
                             reasoning_credential_version='verified-v1')
     assert ScreeningGate(Screeners(session=session), first, {}, 'v1', TEST_KEY).evaluate(job(), state, lambda: None).route == 'alert'
@@ -68,7 +68,7 @@ def test_withdrawn_validation_with_no_alternative_defers_and_preserves_cache():
     from src.screening_providers import Screeners
     from tests.test_screening_providers import Response, jev_payload
     state = {}; session = MagicMock(); session.post.return_value = Response(200, jev_payload())
-    active = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
+    active = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5)
     gate1 = ScreeningGate(Screeners(session=session), active, {}, 'v1', TEST_KEY)
     assert gate1.evaluate(job(), state, lambda: None).route == 'alert'
     previous = deepcopy(state['screening'])
@@ -114,7 +114,7 @@ def test_jev_402_remains_pending_after_state_reload(tmp_path):
     path = tmp_path / 'state.json'
     session = MagicMock()
     session.post.return_value = Response(402)
-    cfg = ScreeningConfig(jev_token='test', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    cfg = ScreeningConfig(jev_token='test', jev_validated=True, jev_min_confidence=0.5,
                           openai_token='fallback', openai_budget_verified=True, decisions_validated=True)
     state = {}
     persist = lambda: path.write_text(json.dumps(state))
@@ -137,7 +137,7 @@ def test_ambiguous_jev_response_is_deferred_without_stale_pending(tmp_path):
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock()
     session.post.return_value = Response(200, body)
-    cfg = ScreeningConfig(jev_token='test', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
+    cfg = ScreeningConfig(jev_token='test', jev_validated=True, jev_min_confidence=0.5)
     path = tmp_path / 'state.json'
     state = {}
     persist = lambda: path.write_text(json.dumps(state))
@@ -161,8 +161,8 @@ def test_changing_jev_threshold_reconsiders_a_previously_deferred_result():
     body['answers']['employment_type'].update(
         confidence=0.4, probabilities={'compatible': 0.6, 'incompatible': 0.2, 'unknown': 0.2})
     session = MagicMock(); session.post.return_value = Response(200, body)
-    first = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
-    later = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.3)
+    first = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5)
+    later = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.3)
     state = {}
     assert ScreeningGate(Screeners(session=session), first, {}, 'v1', TEST_KEY).evaluate(job(), state, lambda: None).route == 'defer'
     assert ScreeningGate(Screeners(session=session), later, {}, 'v1', TEST_KEY).evaluate(job(), state, lambda: None).route == 'alert'
@@ -178,8 +178,8 @@ def test_deferred_jev_result_can_be_reconsidered_when_its_validation_is_withdraw
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock()
     session.post.side_effect = [Response(200, body), Response(200, openai_payload())]
-    first = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
-    later = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=False,
+    first = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5)
+    later = ScreeningConfig(jev_token='j', jev_validated=False,
                             openai_token='o', openai_budget_verified=True, decisions_validated=True,
                             reasoning_credential_version='verified-v1')
     state = {}
@@ -198,8 +198,8 @@ def test_reasoning_can_be_enabled_later_without_repeating_jev():
     reasoned = {'status': 'completed', 'model': 'gpt-6.2-sol', 'output': [
         {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(choices())}]}]}
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(200, reasoned)]
-    first = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
-    later = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    first = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5)
+    later = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                             openai_token='o', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
     state = {}
     assert ScreeningGate(Screeners(session=session), first, {}, 'v1', TEST_KEY).evaluate(job(), state, lambda: None).route == 'defer'
@@ -219,7 +219,7 @@ def test_corrected_reasoning_credential_retries_without_repeating_jev(status):
         {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(choices())}]}]}
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(status), Response(200, reasoned)]
     def config(token, version):
-        return ScreeningConfig(jev_token='jev-private', jev_budget_verified=True, jev_validated=True,
+        return ScreeningConfig(jev_token='jev-private', jev_validated=True,
                                jev_min_confidence=0.5, openai_token=token,
                                openai_budget_verified=True, reasoning_validated=True,
                                reasoning_credential_version=version)
@@ -246,7 +246,7 @@ def test_new_job_cannot_use_replacement_key_under_old_verification():
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock(); replies = [Response(200, body), Response(401), Response(200, body)]
     def config(token):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                                reasoning_credential_version='verified-v1')
     state = {}; snapshots = []; first = job(); second = replace(first, id='two', url='https://example.com/job/two')
@@ -276,7 +276,7 @@ def test_successful_reasoning_allows_a_new_verified_credential_version():
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(200, reasoned),
                                                        Response(200, body), Response(200, reasoned)]
     def config(token, version):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                                reasoning_credential_version=version)
     state = {}; first = job(); second = replace(first, id='two', url='https://example.com/job/two')
@@ -297,7 +297,7 @@ def test_restored_verified_key_recovers_job_blocked_by_replacement():
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(401),
                                                        Response(200, body), Response(200, reasoned)]
     def config(token):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                                reasoning_credential_version='verified-v1')
     state = {}; first = job(); second = replace(first, id='two', url='https://example.com/job/two')
@@ -320,7 +320,7 @@ def test_replacement_key_cannot_use_luna_fallback_under_old_verification():
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(401), Response(401)]
     def config(token):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                                decisions_validated=True, responses_validated=True, reasoning_credential_version='verified-v1')
     state = {}; first = job(); second = replace(first, id='two', url='https://example.com/job/two')
@@ -342,7 +342,7 @@ def test_previous_verification_version_cannot_be_reassigned_after_rotation():
     state = {}
     def evaluate(index, token, version):
         item = replace(job(), id=str(index), url=f'https://example.com/job/{index}')
-        cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                               openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                               reasoning_credential_version=version)
         return ScreeningGate(Screeners(session=session), cfg, {}, 'v1', TEST_KEY).evaluate(item, state, lambda: None).route
@@ -360,7 +360,7 @@ def test_failed_credential_binding_save_never_calls_reasoner():
     body['answers']['work_authorization'].update(choice='unknown', confidence=0.7,
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock(); session.post.return_value = Response(200, body)
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                           openai_token='o', openai_budget_verified=True, reasoning_validated=True,
                           reasoning_credential_version='v1')
     state = {}
@@ -382,7 +382,7 @@ def test_deferred_while_disabled_cannot_use_changed_key_under_old_verification()
         {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(choices())}]}]}
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(200, reasoned)]
     def config(token, enabled):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=enabled, reasoning_validated=enabled,
                                reasoning_credential_version='verified-v1')
     state = {}; item = job()
@@ -401,7 +401,7 @@ def test_legacy_deferred_record_without_key_binding_requires_new_version():
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock(); session.post.return_value = Response(200, body)
     def config(token, enabled):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=enabled, reasoning_validated=enabled,
                                reasoning_credential_version='verified-v1')
     state = {}; item = job()
@@ -443,7 +443,7 @@ def test_legacy_pending_result_without_binding_blocks_new_openai_call():
     body['answers']['work_authorization'].update(choice='unknown', confidence=0.7,
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock(); session.post.side_effect = [requests.Timeout('unknown'), Response(200, body)]
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                           openai_token='o', openai_budget_verified=True, reasoning_validated=True,
                           reasoning_credential_version='verified-v1')
     state = {}; first = job(); second = replace(first, id='two', url='https://example.com/job/two')
@@ -463,7 +463,7 @@ def test_job_recovers_when_unrelated_pending_record_is_reconciled():
         {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(choices())}]}]}
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(200, reasoned)]
     def config(token):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                                reasoning_credential_version='verified-v1')
     state = {'screening': {'unrelated': {'status': 'pending'}}}; snapshots = []
@@ -490,7 +490,7 @@ def test_corrected_key_cannot_bypass_unknown_reasoning_cooldown():
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(429)]
     def config(token):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                                reasoning_credential_version='verified-v1' if token == 'old-key' else 'verified-v2')
     state = {}
@@ -514,7 +514,7 @@ def test_corrected_key_waits_for_known_reasoning_deadline(monkeypatch):
     session = MagicMock(); session.post.side_effect = [Response(200, body),
         Response(429, headers={'Retry-After': '120'}), Response(200, reasoned)]
     def config(token):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                                reasoning_credential_version='verified-v1' if token == 'old-key' else 'verified-v2')
     state = {}
@@ -544,7 +544,7 @@ def test_restored_verified_key_recovers_job_seen_during_cooldown(monkeypatch):
     session = MagicMock(); session.post.side_effect = [Response(200, body),
         Response(429, headers={'Retry-After': '120'}), Response(200, body), Response(200, reasoned)]
     def config(token):
-        return ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        return ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                                openai_token=token, openai_budget_verified=True, reasoning_validated=True,
                                reasoning_credential_version='verified-v1')
     state = {}; first = job(); second = replace(first, id='two', url='https://example.com/job/two')
@@ -575,13 +575,13 @@ def test_disagreement_on_factual_eligibility_never_alerts(initially_ready, befor
     reasoned = {'status': 'completed', 'model': 'gpt-6.2-sol', 'output': [
         {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(resolved)}]}]}
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(200, reasoned)]
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                           openai_token='o', openai_budget_verified=True, reasoning_validated=initially_ready,
                           reasoning_credential_version='verified-v1')
     state = {}
     assert ScreeningGate(Screeners(session=session), cfg, {}, 'v1', TEST_KEY).evaluate(job(), state, lambda: None).route == 'defer'
     if not initially_ready:
-        cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+        cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                               openai_token='o', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
     assert ScreeningGate(Screeners(session=session), cfg, {}, 'v1', TEST_KEY).evaluate(job(), state, lambda: None).route == 'defer'
     assert session.post.call_count == 2
@@ -596,8 +596,8 @@ def test_unpromising_deferred_role_does_not_trigger_later_reasoning():
     body['answers']['work_authorization'].update(choice='unknown', confidence=0.7,
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock(); session.post.return_value = Response(200, body)
-    first = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
-    later = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    first = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5)
+    later = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                             openai_token='o', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
     state = {}
     assert ScreeningGate(Screeners(session=session), first, {}, 'v1', TEST_KEY).evaluate(job(), state, lambda: None).route == 'defer'
@@ -616,14 +616,14 @@ def test_unknown_reasoning_outcome_is_not_retried_after_restart(outcome):
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     failure = requests.Timeout('unknown') if outcome == 'timeout' else Response(outcome)
     session = MagicMock(); session.post.side_effect = [Response(200, body), failure]
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                           openai_token='o', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
     state = {}; snapshots = []
     persist = lambda: snapshots.append(json.dumps(state))
     assert ScreeningGate(Screeners(session=session), cfg, {}, 'v1', TEST_KEY).evaluate(job(), state, persist).route == 'defer'
     state = json.loads(snapshots[-1])
     assert next(iter(state['screening'].values()))['status'] == 'pending'
-    rotated = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    rotated = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                               openai_token='replacement', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v2')
     assert ScreeningGate(Screeners(session=session), rotated, {}, 'v1', TEST_KEY).evaluate(job(), state, persist).route == 'defer'
     assert session.post.call_count == 2
@@ -644,7 +644,7 @@ def test_reasoning_cooldown_retries_without_repeating_jev(monkeypatch):
     session = MagicMock()
     session.post.side_effect = [Response(200, body), Response(429, headers={'Retry-After': '120'}),
                                 Response(200, reasoned)]
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                           openai_token='o', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
     state = {}
     def make_gate():
@@ -671,7 +671,7 @@ def test_expired_reasoning_deadline_retries_without_repeating_jev(monkeypatch, d
     reasoned = {'status': 'completed', 'model': 'gpt-6.2-sol', 'output': [
         {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(choices())}]}]}
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(429, headers={'Retry-After': str(delay)}), Response(200, reasoned)]
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                           openai_token='o', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
     state = {}
     def persist():
@@ -693,7 +693,7 @@ def test_reasoning_429_without_deadline_does_not_retry():
         choice='unknown', confidence=0.7,
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
     session = MagicMock(); session.post.side_effect = [Response(200, body), Response(429)]
-    cfg = ScreeningConfig(jev_token='j', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5,
+    cfg = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                           openai_token='o', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
     state = {}
     assert ScreeningGate(Screeners(session=session), cfg, {}, 'v1', TEST_KEY).evaluate(job(), state, lambda: None).route == 'defer'
@@ -844,7 +844,7 @@ def test_corrected_input_is_not_blocked_by_pre_request_rejection_after_restart(t
     path = tmp_path / 'state.json'
     session = MagicMock()
     session.post.return_value = Response(200, jev_payload())
-    cfg = ScreeningConfig(jev_token='test', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
+    cfg = ScreeningConfig(jev_token='test', jev_validated=True, jev_min_confidence=0.5)
     state = {}
     persist = lambda: path.write_text(json.dumps(state))
     screening = ScreeningGate(Screeners(session=session, sleep=lambda _: None), cfg, {}, 'v1', TEST_KEY)
@@ -862,7 +862,7 @@ def test_failed_intent_save_can_recover_after_later_successful_save_and_restart(
     path = tmp_path / 'state.json'
     session = MagicMock()
     session.post.return_value = Response(200, jev_payload())
-    cfg = ScreeningConfig(jev_token='test', jev_budget_verified=True, jev_validated=True, jev_min_confidence=0.5)
+    cfg = ScreeningConfig(jev_token='test', jev_validated=True, jev_min_confidence=0.5)
     state = {}
     def failed_save():
         path.write_text(json.dumps(state))
