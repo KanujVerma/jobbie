@@ -131,7 +131,7 @@ def test_redirect_does_not_forward_alert_or_acknowledge_it(tmp_path, monkeypatch
         def do_POST(self):
             self.rfile.read(int(self.headers['Content-Length']))
             requests_seen.append(self.path)
-            if self.path == '/webhook':
+            if self.path == '/webhook?wait=true':
                 self.send_response(status)
                 if status == 307:
                     self.send_header('Location', '/redirected')
@@ -151,11 +151,11 @@ def test_redirect_does_not_forward_alert_or_acknowledge_it(tmp_path, monkeypatch
         monkeypatch.setenv('DISCORD_WEBHOOK_URL', f'http://127.0.0.1:{server.server_port}/webhook')
         assert main.do_run(args) == 0
         saved = json.loads(path.read_text())
-        assert requests_seen == ['/webhook']
+        assert requests_seen == ['/webhook?wait=true']
         assert saved['delivery_attempts'][item.url]['status'] == 'uncertain'
         assert not saved['companies']['Acme']['seen_jobs']['a']['alerted']
         assert main.do_run(args) == 0
-        assert requests_seen == ['/webhook']
+        assert requests_seen == ['/webhook?wait=true']
     finally:
         server.shutdown()
         thread.join()

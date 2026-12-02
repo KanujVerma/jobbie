@@ -4,6 +4,7 @@ import time
 import threading
 import logging
 import math
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import requests
 
@@ -284,7 +285,10 @@ def build_review_digest(items: list[dict], total: int) -> str:
 
 class Notifier:
     def __init__(self, webhook_url: str):
-        self._url = webhook_url
+        url = urlsplit(webhook_url)
+        query = [(k, v) for k, v in parse_qsl(url.query, keep_blank_values=True) if k != 'wait']
+        query.append(('wait', 'true'))
+        self._url = url._replace(query=urlencode(query)).geturl()
         self._bucket = TokenBucket()
         self._rate_state = {}
         self._persist_rate_state = lambda: None
@@ -374,7 +378,10 @@ class Notifier:
                 if guard is not None and not guard():
                     self._finish_request()
                     return False
-                resp = requests.post(self._url, json=payload, timeout=10, allow_redirects=False)
+                resp = requests.post(
+                    self._url, json=payload, timeout=10, allow_redirects=False,
+                    headers={"User-Agent": "DiscordBot (https://github.com/KanujVerma/jobbie, 1.0)"},
+                )
                 if resp.status_code == 429:
                     retry_after = self._record_rate_limit(resp)
                     if retry_after is None or retry_after > 30 or attempt:
@@ -385,8 +392,18 @@ class Notifier:
                     continue
                 self._finish_request()
                 if 200 <= resp.status_code < 300:
-                    logger.info("Discord webhook acknowledged (HTTP %d)", resp.status_code)
-                    return True
+                    try:
+                        message = resp.json()
+                    except ValueError:
+                        message = None
+                    message_id = message.get("id") if isinstance(message, dict) else None
+                    if resp.status_code == 200 and isinstance(message_id, str) and re.fullmatch(r"[1-9][0-9]{0,19}", message_id):
+                        logger.info("Discord confirmed webhook message")
+                        return True
+                    if job_delivery:
+                        raise DeliveryUncertain("Discord did not return a message receipt")
+                    logger.warning("Discord did not return a message receipt")
+                    return False
                 if job_delivery and (300 <= resp.status_code < 400 or resp.status_code == 408 or resp.status_code >= 500):
                     raise DeliveryUncertain("Discord response does not establish delivery outcome")
                 logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
