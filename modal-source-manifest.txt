@@ -53,3 +53,4 @@ turso_atomic_lab.py
 turso_migration.py
 turso_runtime.py
 private_files.py
+application_cli.py
