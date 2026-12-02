@@ -399,8 +399,50 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
         if (canonical := canonical_job_url(key)) is not None
     }
 
+    # Add previously verified sources and consider one new feed candidate.
+    # A candidate is persisted only after its first complete silent scan.
+    from dataclasses import asdict
+    from src.auto_discovery import (SourceRateLimited, choose_candidate,
+                                    register_completed_baseline, registered_monitors,
+                                    verify_ashby_candidate)
+    companies = list(config.companies)
+    if screening is not None:
+        companies += registered_monitors(state, companies)
+    pending_sources = registered_monitors(state, companies, pending=True) if screening is not None else []
+    companies.extend(pending_sources)
+    new_source = None
+    if screening is not None and feed_manifest and not getattr(args, 'dry_run', False) and not getattr(args, 'company', None):
+        rows = [asdict(lead) for lead in feed_leads]
+        candidate = choose_candidate(rows, companies, state, run_start)
+        if candidate is not None:
+            key = 'ashby:' + candidate['board_id'].casefold()
+            state.setdefault('auto_source_attempts', {})[key] = run_start.timestamp()
+            try:
+                # A crash or rate limit must not cause repeated discovery reads.
+                write_state(state)
+                new_source = verify_ashby_candidate(candidate)
+            except SourceRateLimited:
+                state['auto_source_attempts'][key] = 'blocked'
+                write_state(state)
+                logger.warning('Automatic source verification stopped by a rate limit')
+            except Exception as error:
+                logger.error('Cannot persist automatic discovery state (%s)', type(error).__name__)
+                return 1
+            if new_source is not None:
+                pending = state.setdefault('auto_source_pending', {})
+                if not isinstance(pending, dict) or len(pending) >= 100:
+                    logger.error('Invalid or full automatic source queue')
+                    return 1
+                pending[key] = new_source
+                try:
+                    write_state(state)
+                except Exception as error:
+                    logger.error('Cannot persist verified source (%s)', type(error).__name__)
+                    return 1
+                pending_sources.append(new_source)
+                companies.append(new_source)
+
     # Determine which companies to process
-    companies = config.companies
     if getattr(args, "company", None):
         companies = [c for c in companies if c.get("name") == args.company]
 
@@ -521,6 +563,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 fetched, cname, company_cfg, state, datetime.now(timezone.utc),
                 fetch_succeeded=baseline_complete,
             )
+            if company_cfg in pending_sources and register_completed_baseline(state, company_cfg, complete=baseline_complete):
+                state['auto_source_pending'].pop('ashby:' + company_cfg['config']['board_name'].casefold(), None)
             source_config = company_cfg.get("config", {})
             # Date filtering belongs at delivery; keep older eligible jobs available
             # for manual discovery and do not treat approximate dates as instants.
