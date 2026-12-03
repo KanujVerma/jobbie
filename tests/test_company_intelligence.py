@@ -47,3 +47,32 @@ def test_alert_distinguishes_role_specific_interview_from_anecdote(monkeypatch):
     assert {"name": "Interview format for this role", "value": "Pair programming",
             "inline": False} in captured[0]["fields"]
     assert "Unverified account" not in str(captured[0])
+
+
+def test_late_research_edits_the_receipted_message_without_creating_another(monkeypatch):
+    from unittest.mock import Mock
+    import src.notifier as module
+    from tests.test_notifier_throttle import make_job
+
+    response = Mock(status_code=200)
+    response.json.return_value = {"id": "98765"}
+    post, patch = Mock(return_value=response), Mock(return_value=response)
+    monkeypatch.setattr(module.requests, "post", post)
+    monkeypatch.setattr(module.requests, "patch", patch)
+    sender = module.Notifier("https://discord.com/api/webhooks/123/fixture?thread_id=456")
+    job = make_job()
+    assert sender.send_job_alert(job)
+    receipt = sender.last_alert_receipt
+    note = fact("interview_format", job_id=job.id, summary="Pair programming")
+    assert sender.refresh_alert(receipt, job.id, [note])
+    assert patch.call_args.args[0].endswith("/messages/98765?thread_id=456")
+    assert patch.call_args.kwargs["json"]["embeds"][0]["title"] == post.call_args.kwargs["json"]["embeds"][0]["title"]
+    assert patch.call_args.kwargs["json"]["embeds"][0]["fields"][-1]["value"] == "Pair programming"
+    assert sender.refresh_alert(receipt, job.id, [note])
+    assert not module.Notifier("https://discord.com/api/webhooks/124/other").refresh_alert(receipt, job.id, [note])
+    assert post.call_count == patch.call_count == 1
+    assert "fixture" not in str(receipt)
+    response.json.return_value = {"id": "11111"}
+    with pytest.raises(module.DeliveryUncertain):
+        sender.refresh_alert(receipt, job.id, [])
+    assert len(receipt["research_fields"]) == 1

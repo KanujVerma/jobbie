@@ -283,12 +283,30 @@ def build_review_digest(items: list[dict], total: int) -> str:
     return "\n".join(lines)
 
 
+def _research_fields(research, job_id):
+    fields = []
+    for topic in ("interview_format", "product"):
+        eligible = [note for note in research if note["topic"] == topic
+                    and note.get("confidence") == "employer_reported"]
+        if eligible:
+            note = next((entry for entry in eligible if entry.get("job_id") == job_id), eligible[0])
+            label = "Company product" if topic == "product" else (
+                "Interview format for this role" if note.get("job_id") else "Company interview format")
+            fields.append({"name": label, "value": _safe_text(note["summary"], 250), "inline": False})
+    return fields
+
+
 class Notifier:
     def __init__(self, webhook_url: str):
         url = urlsplit(webhook_url)
         query = [(k, v) for k, v in parse_qsl(url.query, keep_blank_values=True) if k != 'wait']
         query.append(('wait', 'true'))
         self._url = url._replace(query=urlencode(query)).geturl()
+        hook = re.fullmatch(r"/api/(?:v[0-9]+/)?webhooks/([1-9][0-9]{0,19})/[A-Za-z0-9_-]+", url.path)
+        self._webhook_id = hook[1] if hook and url.scheme == "https" and url.netloc == "discord.com" else None
+        self._thread_id = dict(query).get("thread_id")
+        self._confirmed_id = None
+        self.last_alert_receipt = None
         self._bucket = TokenBucket()
         self._rate_state = {}
         self._persist_rate_state = lambda: None
@@ -357,16 +375,34 @@ class Notifier:
     def send_job_alert(self, job: Job, *, guard=None, freshness=None, research=()) -> bool:
         """Send one Discord embed for a job. Returns True on success."""
         embed = build_job_embed(job, freshness=freshness)
-        # All research is optional. Reading these cached facts makes no network requests.
-        for topic in ("interview_format", "product"):
-            eligible = [note for note in research if note["topic"] == topic
-                        and note.get("confidence") == "employer_reported"]
-            if eligible:
-                note = next((entry for entry in eligible if entry.get("job_id") == job.id), eligible[0])
-                label = "Company product" if topic == "product" else (
-                    "Interview format for this role" if note.get("job_id") else "Company interview format")
-                embed["fields"].append({"name": label, "value": _safe_text(note["summary"], 250), "inline": False})
-        return self._send_embed(embed, guard=guard, job_delivery=True)
+        self.last_alert_receipt = None
+        fields = _research_fields(research, job.id)
+        sent = self._send_embed({**embed, "fields": [*embed["fields"], *fields]}, guard=guard, job_delivery=True)
+        if sent and self._webhook_id and self._confirmed_id:
+            self.last_alert_receipt = {"message_id": self._confirmed_id, "webhook_id": self._webhook_id,
+                                       "thread_id": self._thread_id, "base_embed": embed, "research_fields": fields}
+        return sent
+
+    def refresh_alert(self, receipt, job_id, research):
+        """Replace the research fields of a confirmed message. No new message is created."""
+        message_id = receipt.get("message_id")
+        if (not self._webhook_id or receipt.get("webhook_id") != self._webhook_id
+                or receipt.get("thread_id") != self._thread_id or not isinstance(message_id, str)
+                or not re.fullmatch(r"[1-9][0-9]{0,19}", message_id)):
+            return False
+        base = receipt["base_embed"]
+        fields = _research_fields(research, job_id)
+        if fields == receipt["research_fields"]:
+            return True
+        url = urlsplit(self._url)
+        query = urlencode({"thread_id": self._thread_id}) if self._thread_id else ""
+        target = url._replace(path=url.path + "/messages/" + message_id, query=query).geturl()
+        embed = {**base, "fields": [*base["fields"], *fields]}
+        if self._send_payload(requests.patch, target, {"embeds": [embed], "allowed_mentions": {"parse": []}},
+                              job_delivery=True, expected_id=message_id):
+            receipt["research_fields"] = fields
+            return True
+        return False
 
     def send_operations(self, title: str, description: str) -> bool:
         """Require a message receipt before advancing the operations report."""
@@ -380,10 +416,13 @@ class Notifier:
 
     def _send_embed(self, embed: dict, *, guard=None, job_delivery=False) -> bool:
         """POST once, with one bounded retry and a persisted 429 cooldown."""
+        return self._send_payload(requests.post, self._url, {"embeds": [embed]}, guard=guard, job_delivery=job_delivery)
+
+    def _send_payload(self, request, url, payload, *, guard=None, job_delivery=False, expected_id=None):
+        self._confirmed_id = None
         if self._rate_limited():
             return False
         self._bucket.consume()
-        payload = {"embeds": [embed]}
         try:
             for attempt in range(2):
                 if guard is not None and not guard():
@@ -392,8 +431,8 @@ class Notifier:
                 if guard is not None and not guard():
                     self._finish_request()
                     return False
-                resp = requests.post(
-                    self._url, json=payload, timeout=10, allow_redirects=False,
+                resp = request(
+                    url, json=payload, timeout=10, allow_redirects=False,
                     headers={"User-Agent": "DiscordBot (https://github.com/KanujVerma/jobbie, 1.0)"},
                 )
                 if resp.status_code == 429:
@@ -412,6 +451,9 @@ class Notifier:
                         message = None
                     message_id = message.get("id") if isinstance(message, dict) else None
                     if resp.status_code == 200 and isinstance(message_id, str) and re.fullmatch(r"[1-9][0-9]{0,19}", message_id):
+                        if expected_id is not None and message_id != expected_id:
+                            raise DeliveryUncertain("Discord returned a different message receipt")
+                        self._confirmed_id = message_id
                         logger.info("Discord confirmed webhook message")
                         return True
                     if job_delivery:
