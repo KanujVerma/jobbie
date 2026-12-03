@@ -370,6 +370,19 @@ companies:
       board_url: https://jobs.ashbyhq.com/netic
       employer_careers_url: https://www.netic.ai/company
 
+  # Linear uses matching posting IDs on its careers site and public Ashby board.
+  - name: Linear
+    adapter: ashby
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: linear-ashby-2026-12-02
+    config:
+      board_name: linear
+      board_url: https://jobs.ashbyhq.com/linear
+      employer_careers_url: https://linear.app/careers
+
   - name: Snowflake
     adapter: phenom_people
     # Disabled: searchJobs API requires authenticated browser session (session cookies).
