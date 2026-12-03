@@ -1193,7 +1193,9 @@ def cmd_owner_action(args, *, database=None) -> int:
                 print(json.dumps(prepared, ensure_ascii=True, indent=2))
                 return 0
             try:
-                changed = annotate(state, args.command, args.id, getattr(args, "reason", None))
+                preference = next(((direction, getattr(args, direction)) for direction in ("prefer", "avoid", "clear")
+                                   if getattr(args, direction, None)), None)
+                changed = annotate(state, args.command, args.id, getattr(args, "reason", None), preference=preference)
             except ValueError as error:
                 print(str(error), file=sys.stderr)
                 return 1
@@ -1221,7 +1223,7 @@ def cmd_review_search(args, *, database=None) -> int:
                                    raise_on_corrupt=True, persist_migration=False)
             else:
                 state, _ = database.load()
-            from src.application_cli import opportunities, matches_search
+            from src.application_cli import opportunities, matches_search, preference_matches
             owner_search = getattr(args, 'command', None) == 'search'
             queue = opportunities(state) if owner_search else state.get('review_queue', {})
             if not isinstance(queue, dict):
@@ -1247,11 +1249,14 @@ def cmd_review_search(args, *, database=None) -> int:
                              'freshness_verified': freshness.fresh, 'freshness_basis': freshness.basis,
                              'freshness_expires_at': freshness.expires_at.isoformat() if freshness.expires_at else None})
                 if owner_search:
+                    matches = preference_matches(state, item)
+                    rows[-1]["preference_matches"] = matches
+                    rows[-1]["preference_score"] = sum(1 if value == "prefer" else -1 for value in matches.values())
                     rows[-1].update(skipped=bool(action.get('skipped')), feedback=action.get('feedback', []),
                                     submission_recorded_at=action.get('submission_recorded_at'),
                                     fit=item.get('screening_fit'), role=item.get('screening_role'),
                                     source_posted_date=item.get('source_posted_date'))
-            rows.sort(key=lambda row: (row['last_seen'] if isinstance(row['last_seen'], str) else '', row['id']),
+            rows.sort(key=lambda row: (row.get('preference_score', 0), row['last_seen'] if isinstance(row['last_seen'], str) else '', row['id']),
                       reverse=True)
         print(json.dumps(rows[:args.limit], ensure_ascii=False, indent=2))
         return 0
@@ -1352,6 +1357,12 @@ def main():
     for owner_parser in (skip_parser, feedback_parser, apply_parser, research_parser):
         owner_parser.add_argument("id")
     feedback_parser.add_argument("reason")
+    from src.application_cli import PREFERENCE_FIELDS
+    preferences = feedback_parser.add_mutually_exclusive_group()
+    for direction, description in (("prefer", "Move matching jobs up"), ("avoid", "Move matching jobs down"),
+                                   ("clear", "Remove an earlier preference")):
+        preferences.add_argument("--" + direction, choices=PREFERENCE_FIELDS,
+                                 help=description + " in search for this job's selected attribute")
     add_catalogue_parser(subparsers)
     add_shadow_parser(subparsers)
 

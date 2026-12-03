@@ -73,3 +73,17 @@ def test_submission_is_owner_recorded_and_idempotent():
     first = state["owner_actions"]["one"]["submission_recorded_at"]
     assert not annotate(state, "apply", "one")
     assert state["owner_actions"]["one"]["submission_recorded_at"] == first
+
+
+def test_rank_feedback_changes_similar_jobs_and_can_be_reversed():
+    from src.application_cli import preference_matches
+    state = {"review_queue": {"one": {"company": "Acme", "title": "Engineer"}}}
+    new_job = {"company": "ACME", "title": "Senior Engineer"}
+    assert annotate(state, "feedback", "one", "Love their work", preference=("prefer", "company"))
+    assert preference_matches(state, new_job) == {"company": "prefer"}
+    assert not annotate(state, "feedback", "one", "Love their work", preference=("prefer", "company"))
+    assert annotate(state, "feedback", "one", "Changed my mind", preference=("avoid", "company"))
+    assert preference_matches(state, new_job) == {"company": "avoid"}
+    assert annotate(state, "feedback", "one", "No preference now", preference=("clear", "company"))
+    assert preference_matches(state, new_job) == {}
+    assert not state["owner_actions"]["one"].get("skipped")

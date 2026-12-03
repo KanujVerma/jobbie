@@ -114,7 +114,25 @@ def prepare_application(state, identity, config, http, adapters, *, questions=Fa
     raise ApplicationUnavailable("The employer source did not confirm this exact posting. Availability is unknown.")
 
 
-def annotate(state, command, identity, reason=None):
+PREFERENCE_FIELDS = {"company": "company", "location": "location", "role": "screening_role", "title": "title"}
+
+
+def _preference_value(item, field):
+    value = item.get(PREFERENCE_FIELDS[field])
+    return " ".join(value.casefold().split()) if isinstance(value, str) else ""
+
+
+def preference_matches(state, item):
+    matches = {}
+    for field, values in state.get("search_preferences", {}).items():
+        if field in PREFERENCE_FIELDS:
+            direction = values.get(_preference_value(item, field))
+            if direction in {"prefer", "avoid"}:
+                matches[field] = direction
+    return matches
+
+
+def annotate(state, command, identity, reason=None, *, preference=None):
     item = opportunities(state).get(identity)
     if item is None:
         raise ValueError("Unknown job ID. Use jobbie search to find a retained opportunity.")
@@ -122,6 +140,20 @@ def annotate(state, command, identity, reason=None):
         reason = reason.strip()
         if not reason or len(reason) > 2000:
             raise ValueError("Feedback must contain between 1 and 2,000 characters.")
+    changed_preference = False
+    if preference:
+        direction, field = preference
+        if command != "feedback" or direction not in {"prefer", "avoid", "clear"} or field not in PREFERENCE_FIELDS:
+            raise ValueError("Invalid search preference.")
+        value = _preference_value(item, field)
+        if not value or (field == "role" and value == "unknown"):
+            raise ValueError(f"This job has no known {field} to use for ranking.")
+        values = state.setdefault("search_preferences", {}).setdefault(field, {})
+        if direction == "clear":
+            changed_preference = values.pop(value, None) is not None
+        elif values.get(value) != direction:
+            values[value] = direction
+            changed_preference = True
     actions = state.setdefault("owner_actions", {})
     if identity not in actions:
         keep = ("company", "title", "location", "url", "source_platform", "last_seen",
@@ -135,7 +167,7 @@ def annotate(state, command, identity, reason=None):
     elif command == "feedback":
         feedback = action.setdefault("feedback", [])
         if reason in feedback:
-            return False
+            return changed_preference
         feedback.append(reason)
     elif command == "apply":
         if action.get("submission_recorded_at"):
