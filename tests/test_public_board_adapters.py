@@ -558,3 +558,20 @@ def test_greenhouse_detail_429_marks_scan_failed_and_stops_extra_details():
     assert len(jobs) == 2
     assert instance.fetch_errors
     assert len(responses.calls) == 2
+
+
+@responses.activate
+def test_application_questions_use_public_get_and_verify_post_identity():
+    job = first_job("greenhouse")
+    instance = adapter("greenhouse")
+    endpoint = f"{GH_URL}/{job.source_job_id}"
+    question = {"label": "What is your preferred start date?", "required": True,
+                "fields": [{"name": "question_2", "type": "input_text"}]}
+    data = {"absolute_url": job.url, "id": int(job.source_job_id), "questions": [question]}
+    responses.add(responses.GET, endpoint, json=data)
+    assert instance.application_questions(job) == [question]
+    assert parse_qs(urlsplit(responses.calls[-1].request.url).query) == {"questions": ["true"]}
+    assert responses.calls[-1].request.body is None
+    responses.replace(responses.GET, endpoint, json={**data, "id": 1 + int(job.source_job_id)})
+    with pytest.raises(PublicBoardError):
+        instance.application_questions(job)

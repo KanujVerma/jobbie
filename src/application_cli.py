@@ -2,7 +2,7 @@
 from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 
-from src.adapters.public_board import public_https_url, validate_public_board_config
+from src.adapters.public_board import PublicBoardError, public_https_url, validate_public_board_config
 from src.auto_discovery import registered_monitors, revalidate_monitors
 from src.job_identity import canonical_job_url
 from src.company_intelligence import cached_research
@@ -60,7 +60,7 @@ def _application_hosts(source):
     }.get(platform, set())
 
 
-def prepare_application(state, identity, config, http, adapters):
+def prepare_application(state, identity, config, http, adapters, *, questions=False):
     retained = opportunities(state).get(identity)
     if not retained:
         raise ApplicationUnavailable("Unknown job ID. Use jobbie search to find an opportunity.")
@@ -86,12 +86,22 @@ def prepare_application(state, identity, config, http, adapters):
     for job in adapter.fetch():
         url = public_https_url(job.url, hosts)
         if job.id == identity and url and expected and canonical_job_url(url) == expected:
-            return {"id": identity, "title": job.title, "company": job.company, "location": job.location,
+            packet = {"id": identity, "title": job.title, "company": job.company, "location": job.location,
                     "application_url": url, "verified_at": datetime.now(timezone.utc).isoformat(),
                     "employment_type": job.employment_type, "salary": job.salary,
                     "research": cached_research(state, job.company, identity),
                     "description": job.raw_text, "description_complete": job.description_complete,
                     "submission_recorded_at": state.get("owner_actions", {}).get(identity, {}).get("submission_recorded_at")}
+            if questions:
+                lookup = getattr(adapter, "application_questions", None)
+                if lookup is None:
+                    packet["question_status"] = "Review the application form at the verified link."
+                else:
+                    try:
+                        packet["application_questions"] = lookup(job)
+                    except PublicBoardError:
+                        packet["question_status"] = "Questions could not be verified. Review the employer form."
+            return packet
     raise ApplicationUnavailable("The employer source did not confirm this exact posting. Availability is unknown.")
 
 

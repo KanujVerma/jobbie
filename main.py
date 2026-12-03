@@ -1175,7 +1175,8 @@ def cmd_owner_action(args, *, database=None) -> int:
 
                 http.configure_rate_limit(state, persist_safety)
                 try:
-                    prepared = prepare_application(state, args.id, config, http, ADAPTER_REGISTRY)
+                    prepared = prepare_application(state, args.id, config, http, ADAPTER_REGISTRY,
+                                                   questions=getattr(args, "questions", False))
                 except ApplicationUnavailable as error:
                     print(str(error), file=sys.stderr)
                     return 1
@@ -1343,6 +1344,7 @@ def main():
                               help="Record that you already submitted this application")
     apply_parser.add_argument("--resume", help="Existing private résumé PDF or LaTeX source")
     apply_parser.add_argument("--resume-output", help="New private PDF path for a LaTeX source")
+    apply_parser.add_argument("--questions", action="store_true", help="Read supported public application questions")
     apply_parser.add_argument("--profile-file", help="Owner-only verified profile for application facts")
     research_parser = subparsers.add_parser("research", help="View or update sourced company and interview notes")
     research_parser.add_argument("--update-alert", action="store_true", help="Refresh the original private job alert")
@@ -1431,7 +1433,7 @@ def main():
 
     args = parser.parse_args()
     if args.command == "apply":
-        if args.confirm_submitted and (args.resume or args.profile_file or args.resume_output):
+        if args.confirm_submitted and (args.resume or args.profile_file or args.resume_output or args.questions):
             parser.error("Prepare documents separately from confirming submission.")
         if args.resume_output and not args.resume:
             parser.error("--resume-output requires --resume.")
