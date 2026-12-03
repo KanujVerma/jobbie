@@ -94,6 +94,21 @@ class ScreeningGate:
             pass
         return None
 
+    def configure_bound_reasoning(self, state):
+        """Use an existing approved binding and honor limits without writing screening state."""
+        if not _reasoning_ready(self.config):
+            return False
+        tag = self._bound_openai_key_tag(state)
+        current_tag = self._reasoning_key_tag()
+        limits = state.get("screening_provider_limits", {})
+        if not tag or not current_tag or not hmac.compare_digest(tag, current_tag) or not isinstance(limits, dict):
+            return False
+        self.screener.configure_limits(
+            {"screening_provider_limits": limits.copy()}, lambda: None,
+            openai_guard=lambda token: "allowed" if token == self.config.openai_token else "blocked",
+        )
+        return True
+
     def _authorize_openai(self, state, persist, token, current_identity, prior_record=None):
         version = self.config.reasoning_credential_version
         tag = self._reasoning_key_tag()

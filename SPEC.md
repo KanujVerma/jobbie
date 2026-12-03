@@ -490,17 +490,17 @@ Verify that an opportunity remains available before proceeding with an applicati
 
 Use the owner's existing private resume template and verified profile.
 
-Generate tailored one-page LaTeX resumes using GPT-6.2 Sol and Tectonic.
+Every résumé Jobbie creates or tailors must originate in editable LaTeX compiled by Overleaf
+or a local LaTeX engine. This requirement applies to all current and future Jobbie features.
+Retain the editable source privately. Before releasing a generated or tailored PDF, verify it
+has exactly one page and meaningful extractable text suitable for ATS reading. Check reading order,
+formatting and factual consistency with the verified profile. Pre-existing PDFs can still be verified
+and used as supplied.
 
-Allow natural rewriting, selection and prioritization of verified accomplishments.
-
-Never invent qualifications, credentials, responsibilities, skills or performance metrics.
-
-Verify:
-- Exactly one page.
-- Extractable text.
-- Appropriate formatting.
-- Factual consistency with the private profile.
+Use GPT-6.2 Sol for semantic tailoring when the approved integration is available. Select and
+prioritize verified accomplishments. Any rewriting must preserve verified facts. Never invent
+qualifications, credentials, responsibilities, skills or performance metrics. Keep model output
+out of executable LaTeX.
 
 Show important changes and prepare relevant application answers.
 

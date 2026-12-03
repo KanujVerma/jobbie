@@ -42,7 +42,7 @@ Actual alerts require the existing `DISCORD_WEBHOOK_URL` secret configured in Gi
 - **This does not mean it runs every 15 minutes.** Observed gaps have reached many hours. No near-real-time or SLA claim is justified.
 - Production job history: `state/seen_jobs.json`. **Never delete or reset it to force new alerts**; that risks lost history or spam. Follow [Operations](docs/OPERATIONS.md) for safe migration, rollback and diagnostic procedures.
 - Diagnostics distinguish a failed fetch (e.g. Plaid Lever 404) from a genuinely empty source. Source outages should not stop other company checks.
-- The app currently sends **webhooks only**. It does NOT yet receive Discord commands or resume uploads, tailor resumes, run a dot/computer-use executor, submit employer applications, send founder emails, or manage private application records.
+- Jobbie sends Discord webhooks. Application preparation, résumé tailoring and recording confirmed submissions run in the local CLI.
 
 ## Current development
 
@@ -76,7 +76,33 @@ Use `./jobbie research "$job_id" "${db[@]}"` to read cached research. To add or 
 
 The application view includes the current notes. Initial job alerts can include cached employer-reported product and interview information without waiting for a research request.
 
-To prepare private materials, add `--resume /private/resume.pdf` to `jobbie apply` or supply `--resume /private/resume.tex --resume-output /private/new-resume.pdf`. LaTeX rendering uses Tectonic in untrusted mode. Both paths check for one page and extractable text and return file hashes. Existing PDFs can be used directly. Add `--profile-file /private/profile.json` to include verified education, graduation, skills and other supplied facts for form filling. The resulting CLI output can contain personal information. Document preparation is local and does not submit forms or call a model.
+#### Résumé preparation
+
+Add `--resume /private/resume.pdf` to `jobbie apply` to verify an existing PDF. To compile your own trusted
+LaTeX template, use `--resume /private/resume.tex --resume-output /private/new-resume.pdf`.
+Install pdfLaTeX and Poppler (`pdfinfo`, `pdftotext`) on PATH. Jobbie disables shell escape,
+checks for one page and meaningful searchable text, and returns the paths and hashes. Tectonic
+can render compatible templates from a local cache when pdfLaTeX is unavailable. Choose a new
+output path in an owner-controlled directory outside Git checkouts. The original LaTeX stays in place.
+
+For tailoring, add a standalone `% JOBBIE_ACCOMPLISHMENTS` line inside a LaTeX bullet list in
+the template. Supply `--resume-accomplishments /private/accomplishments.json` with a JSON
+object mapping short IDs to approved, plain-text accomplishments. For example,
+`{"queues":"Built Python queues for the lab's reporting workflow."}`. Set the file to mode
+`600`. Jobbie selects up to four relevant items based on the verified posting, renders them verbatim
+as bullets, and checks that they can be extracted in the same order. It saves an owner-only
+`.tex` beside the PDF and reports selected and omitted IDs for review. Keep the output beside
+the template if it depends on relative local assets.
+
+Local tailoring uses keyword overlap. Add `--tailoring-model` to let GPT-6.2 Sol select and order
+the approved IDs through the existing configured OpenAI integration. This sends the public
+job title and description and the approved accomplishment text to OpenAI. The existing validated
+reasoning settings, spending controls and matching bound credential must already be in place.
+An unavailable provider or invalid selection stops that run. The local path stays available by
+omitting the flag.
+
+Add `--profile-file /private/profile.json` to include supplied facts for form filling. CLI output
+can contain private information. These commands prepare files locally and stop before submission.
 
 For separate Discord destinations, configure the existing job webhook for `#job-alerts` and `DISCORD_OPS_WEBHOOK_URL` for `#jobbie-ops`. Full live scans group source failures, prolonged empty results, scheduler gaps and job-delivery problems into a change report. Repeated identical conditions stay quiet. A later confirmed job delivery clears a delivery problem. Dry runs do not send operational notices.
 

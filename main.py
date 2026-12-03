@@ -1186,7 +1186,11 @@ def cmd_owner_action(args, *, database=None) -> int:
                     if getattr(args, "profile_file", None):
                         prepared["application_facts"] = application_facts(args.profile_file, prepared)
                     if getattr(args, "resume", None):
-                        prepared["resume"] = verified_resume(args.resume, args.resume_output)
+                        prepared["resume"] = verified_resume(
+                            args.resume, args.resume_output, opening=prepared,
+                            accomplishments=getattr(args, "resume_accomplishments", None),
+                            model_state=state if getattr(args, "tailoring_model", False) else None,
+                        )
                 except ValueError as error:
                     print(str(error), file=sys.stderr)
                     return 1
@@ -1349,6 +1353,10 @@ def main():
                               help="Record that you already submitted this application")
     apply_parser.add_argument("--resume", help="Existing private résumé PDF or LaTeX source")
     apply_parser.add_argument("--resume-output", help="New private PDF path for a LaTeX source")
+    apply_parser.add_argument("--resume-accomplishments",
+                              help="Owner-only JSON of approved accomplishments for LaTeX tailoring")
+    apply_parser.add_argument("--tailoring-model", action="store_true",
+                              help="Send approved accomplishments to the configured GPT-6.2 Sol API for ranking")
     apply_parser.add_argument("--questions", action="store_true", help="Read supported public application questions")
     apply_parser.add_argument("--profile-file", help="Owner-only verified profile for application facts")
     research_parser = subparsers.add_parser("research", help="View or update sourced company and interview notes")
@@ -1444,10 +1452,15 @@ def main():
 
     args = parser.parse_args()
     if args.command == "apply":
-        if args.confirm_submitted and (args.resume or args.profile_file or args.resume_output or args.questions):
+        if args.confirm_submitted and any((args.resume, args.profile_file, args.resume_output,
+                                           args.resume_accomplishments, args.tailoring_model, args.questions)):
             parser.error("Prepare documents separately from confirming submission.")
         if args.resume_output and not args.resume:
             parser.error("--resume-output requires --resume.")
+        if args.resume_accomplishments and not args.resume_output:
+            parser.error("--resume-accomplishments requires a LaTeX source and --resume-output.")
+        if args.tailoring_model and not args.resume_accomplishments:
+            parser.error("--tailoring-model requires --resume-accomplishments.")
     setup_logging(verbose=getattr(args, "verbose", False))
 
     if args.command == "validate-config":
