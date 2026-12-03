@@ -207,7 +207,11 @@ class Catalogue(ObservationHistory):
                       'status_events','conflicts','classifications','leads','lead_history',
                       'shadow_runs','shadow_sources','shadow_delivery','legacy_history','observation_spans','scan_memberships'}
             actual={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if actual!=expected:
+            # A verified cutover image keeps the original archive available for read-only queries.
+            if readonly and actual == expected | {'atomic_state', 'atomic_identity', 'atomic_history', 'atomic_delivery'}:
+                from src.remote_atomic_import import _require_schema
+                _require_schema(self.db)
+            elif actual!=expected:
                 raise CatalogueError('unsupported catalogue schema')
             columns={r[1] for r in self.db.execute('PRAGMA table_info(source_state)')}
             if not {'latest_observation_id','last_listing_at','adapter_posted_at'}<=columns:
