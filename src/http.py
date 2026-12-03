@@ -207,7 +207,7 @@ class HTTPClient:
                                            host, method, resp.status_code, delay, attempt + 1, self.max_retries)
                         else:
                             logger.warning(
-                                f"{method} {url} → {resp.status_code}; "
+                                f"{method} {host} → {resp.status_code}; "
                                 f"retrying in {delay}s (attempt {attempt + 1}/{self.max_retries})"
                             )
                         time.sleep(delay)

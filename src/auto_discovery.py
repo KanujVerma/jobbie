@@ -49,7 +49,7 @@ def _known_names(companies):
     return result
 
 
-def choose_candidate(leads, companies, state, now):
+def choose_candidate(leads, companies, state, now, *, directory=()):
     """Choose at most one relevant candidate, at most once a day per board."""
     if not isinstance(state, dict) or not isinstance(leads, list):
         return None
@@ -67,12 +67,15 @@ def choose_candidate(leads, companies, state, now):
         if isinstance(row, dict) and isinstance(row.get('title'), str) and ROLE.search(row['title']):
             for group in candidate_boards([row]):
                 interesting.add((group['provider'], group['board_id'].casefold()))
-    for group in candidate_boards(leads):
+    feed = [g for g in candidate_boards(leads) if (g['provider'], g['board_id'].casefold()) in interesting]
+    # Give an untried directory board a turn before reconsidering an older unsuccessful one.
+    ordered = sorted(directory, key=lambda g: g['provider'] + ':' + g['board_id'].casefold() in attempts)
+    for group in [*ordered, *feed]:
         slug = group['board_id'].casefold()
         provider = group['provider']
         key = provider + ':' + slug
         last = attempts.get(key)
-        if (provider not in SOURCE_SLUG_FIELD or (provider, slug) not in interesting
+        if (provider not in SOURCE_SLUG_FIELD
                 or (provider == 'lever' and not group['board_url'].startswith('https://jobs.lever.co/'))
                 or len(group['employers']) != 1 or not _safe_name(group['employers'][0])
                 or _name_key(group['employers'][0]) in names or (provider, slug) in boards or last == 'blocked'):

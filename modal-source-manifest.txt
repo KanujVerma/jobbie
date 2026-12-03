@@ -50,6 +50,7 @@ screening_providers.py
 screening_runtime.py
 source_migration.py
 storage.py
+startup_directory.py
 turso_atomic_lab.py
 turso_migration.py
 turso_runtime.py

@@ -178,7 +178,8 @@ def test_discovery_never_connects_to_a_private_resolved_address(monkeypatch):
     assert verify_ashby_candidate(CANDIDATE, lambda url: data.get(url, (404, ''))) is None
 
 
-def test_scanner_persists_pending_then_silently_registers_complete_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("use_directory", [False, True])
+def test_scanner_persists_pending_then_silently_registers_complete_source(tmp_path, monkeypatch, use_directory):
     from datetime import timedelta
     from unittest.mock import MagicMock
     from src.models import Job
@@ -196,6 +197,15 @@ def test_scanner_persists_pending_then_silently_registers_complete_source(tmp_pa
                     'Software Engineer', 'US', 'https://jobs.ashbyhq.com/example/job-1',
                     now, 'a' * 64)
     monkeypatch.setattr(main, 'collect_feeds', lambda *a, **k: ([lead], []))
+    if use_directory:
+        import src.startup_directory as directory
+        cfg.defaults['rocketlist_discovery'] = True
+        monkeypatch.setattr(main, 'collect_feeds', lambda *a, **k: ([], []))
+        def refresh(cache, http, now, persist):
+            cache.update(boards=[dict(CANDIDATE, source_ids=['rocketlist'])],
+                         attribution='RocketList', digest='test-release')
+            persist()
+        monkeypatch.setattr(directory, 'refresh_directory', refresh)
     class Adapter:
         complete = False
         def __init__(self, *a, **kw):
@@ -211,6 +221,9 @@ def test_scanner_persists_pending_then_silently_registers_complete_source(tmp_pa
     gate = MagicMock()
     assert main.do_run(args, screening=gate) == 0
     first = json.loads(path.read_text())
+    if use_directory:
+        assert first['auto_source_origins']['ashby:example'] == {'source': 'RocketList', 'digest': 'test-release'}
+        assert first['rocketlist_directory']['next_candidate'] > now.timestamp()
     assert 'ashby:example' in first['auto_source_pending']
     assert first.get('auto_sources', {}) == {}
     Adapter.complete = True
