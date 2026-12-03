@@ -1219,30 +1219,47 @@ def cmd_owner_action(args, *, database=None) -> int:
                 except ApplicationUnavailable as error:
                     print(str(error), file=sys.stderr)
                     return 1
-                from src.application_materials import application_facts, model_resume_selection, verified_resume
+                from functools import partial
+                from src.application_answers import prepare_answers
+                from src.application_materials import (
+                    application_facts, model_answer_selection, model_resume_selection, verified_resume,
+                )
+
+                def run_model(select, *inputs):
+                    model_state, model_revision = database.load()
+
+                    def save_limits():
+                        nonlocal model_revision
+                        model_revision = database.save(model_state, model_revision)
+
+                    return select(*inputs, state=model_state, persist=save_limits)
 
                 resume_options = {}
                 if getattr(args, "tailoring_model", False):
                     def rank_for_resume(opening, facts, limit):
                         try:
-                            model_state, model_revision = database.load()
-
-                            def persist_model_limits():
-                                nonlocal model_revision
-                                model_revision = database.save(model_state, model_revision)
-
-                            return model_resume_selection(
-                                opening, facts, limit, state=model_state, persist=persist_model_limits,
-                            )
+                            return run_model(model_resume_selection, opening, facts, limit)
                         finally:
                             resources.close()
-
                     resume_options["ranker"] = rank_for_resume
-                else:
-                    resources.close()  # Local document preparation does not need the scanner's writer lock.
+
                 try:
                     if getattr(args, "profile_file", None):
-                        prepared["application_facts"] = application_facts(args.profile_file, prepared)
+                        profile = application_facts(args.profile_file, prepared)
+                        prepared["application_facts"] = {k: profile[k] for k in ("source", "facts")}
+                        if "application_questions" in prepared:
+                            draft = partial(run_model, model_answer_selection) if getattr(args, "answer_model", False) else None
+                            questions = prepared["application_questions"]
+                            try:
+                                answers = prepare_answers(questions, profile, draft=draft)
+                            except ValueError as error:
+                                if draft is None:
+                                    raise
+                                prepared["answer_model_status"] = str(error)
+                                answers = prepare_answers(questions, profile)
+                            prepared["application_answers"] = answers
+                    if not getattr(args, "tailoring_model", False):
+                        resources.close()  # Finish database work before compiling private documents.
                     if getattr(args, "resume", None):
                         prepared["resume"] = verified_resume(
                             args.resume, args.resume_output, opening=prepared,
@@ -1419,6 +1436,8 @@ def main():
     apply_parser.add_argument("--tailoring-model", action="store_true",
                               help="Send approved accomplishments to the configured GPT-6.2 Sol API for ranking")
     apply_parser.add_argument("--questions", action="store_true", help="Read supported public application questions")
+    apply_parser.add_argument("--answer-model", action="store_true",
+                              help="Use verified GPT-6.2 Sol to select approved statements for open questions")
     apply_parser.add_argument("--profile-file", help="Owner-only verified profile for application facts")
     research_parser = subparsers.add_parser("research", help="View or update sourced company and interview notes")
     research_parser.add_argument("--update-alert", action="store_true", help="Refresh the original private job alert")
@@ -1517,6 +1536,8 @@ def main():
                                            args.resume_accomplishments, args.tailor_resume,
                                            args.tailoring_model, args.questions)):
             parser.error("Prepare documents separately from confirming submission.")
+        if args.answer_model and not (args.profile_file and args.questions):
+            parser.error("--answer-model requires --questions and --profile-file.")
         if args.resume_output and not args.resume:
             parser.error("--resume-output requires --resume.")
         if (args.resume_accomplishments or args.tailor_resume) and not args.resume_output:
