@@ -40,13 +40,16 @@ GitHub Actions alerts use the existing `DISCORD_WEBHOOK_URL` secret. **Never exp
 Discord feedback is an opt-in for the private database-backed scanner. Use the existing Modal
 workspace only after verifying enforceable spending controls. Install the Discord app bot with
 access to view the private alerts channel, send messages and embed links. Register its signed
-interaction handler by enabling `JOBBIE_DISCORD_ENDPOINT_DEPLOY=true` when deploying the existing
+interaction handler before the first scanner cutover with `JOBBIE_DISCORD_ENDPOINT_DEPLOY=only` when deploying the existing
 Modal app. Give the handler's `jobbie-discord-feedback` secret the application ID and public key
 (`DISCORD_APPLICATION_ID`, `DISCORD_PUBLIC_KEY`), channel and owner IDs
 (`DISCORD_ALERT_CHANNEL_ID`, `DISCORD_OWNER_ID`), and access to the scanner's Turso ledger
 (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`). Set the resulting HTTPS URL as the app's Interactions
 Endpoint URL. Verify Discord accepts the signed PING and measure response time across cold starts
-before enabling delivery with buttons.
+before enabling delivery with buttons. In this mode the Modal app contains only the receiver.
+Once the frozen Turso ledger has been verified and the legacy writer is stopped, deploy the same
+app with `JOBBIE_DISCORD_ENDPOINT_DEPLOY=true` to include the scanner on its 15-minute schedule.
+Redeploying a running scanner with `only` removes its schedule.
 
 For the scanner, supply the same Discord IDs and public key, `DISCORD_BOT_TOKEN`, and
 `JOBBIE_DISCORD_FEEDBACK_READY=true` in its runtime configuration once verified.
