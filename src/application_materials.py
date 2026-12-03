@@ -1,5 +1,6 @@
 """Prepare and validate local application materials."""
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -131,15 +132,25 @@ def _local_selection(opening, facts, limit):
     return [key for key in ranked[:limit] if scores[key]], {"method": "local"}
 
 
-def model_resume_selection(opening, facts, limit, *, state, persist):
+@contextmanager
+def _application_model(state, persist):
     import requests
     from src.screening_providers import Screeners
     from src.screening_runtime import configure_resume_reasoning
 
-    job = {"title": opening["title"], "description": opening["description"]}
     with requests.Session() as session:
         screener = Screeners(session=session)
-        config = configure_resume_reasoning(screener, state, persist)
+        yield screener, configure_resume_reasoning(screener, state, persist)
+
+
+def model_answer_selection(questions, statements, *, state, persist):
+    with _application_model(state, persist) as (screener, config):
+        return screener.select_answer_evidence(questions, statements, config)
+
+
+def model_resume_selection(opening, facts, limit, *, state, persist):
+    job = {"title": opening["title"], "description": opening["description"]}
+    with _application_model(state, persist) as (screener, config):
         status, selected, reported = screener.select_resume_accomplishments(job, facts, config, limit=limit)
     if status != "ok":
         raise ValueError(f"OpenAI tailoring did not return a usable result ({status}).")
@@ -248,8 +259,13 @@ def verified_resume(source, output=None, *, opening=None, accomplishments=None, 
 
 def application_facts(path, opening):
     raw = _token_from_file(path)
-    profile = json.loads(raw)
+    profile = json.loads(raw, object_pairs_hook=_unique_pairs)
+    if not isinstance(profile, dict):
+        raise ValueError("Expected a private profile object.")
+    app = profile.pop("application", {})
+    from src.application_answers import validate_application_profile
+    validate_application_profile(app)
     evidence = {"title": opening["title"], "description": opening["description"]}
-    if not profile or not _input_ok(evidence, profile):
+    if not (profile or app) or not _input_ok(evidence, profile):
         raise ValueError("The private profile must use supported factual fields.")
-    return {"source": str(Path(path).resolve()), "facts": profile}
+    return {"source": str(Path(path).resolve()), "facts": profile, **({"application": app} if app else {})}

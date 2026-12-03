@@ -446,3 +446,41 @@ def test_model_cooldown_is_persisted_and_blocks_the_next_apply(
     code, captured = run(*args, state_expected=persisted)
     assert code == 1 and "(rate_limited)" in captured.err
     assert not dest.exists() and not dest.with_suffix(".tex").exists()
+
+
+def test_apply_prepares_verified_answers_and_keeps_them_when_model_unavailable(
+    apply_resume, configure_resume_model, tmp_path, monkeypatch,
+):
+    run, _, _ = apply_resume
+    bind, _, state = configure_resume_model
+    bind()
+    profile = tmp_path / "application.json"
+    profile.write_text(json.dumps({"application": {"email": "local@example.com",
+                                                   "statements": ["I built a compiler."]}}))
+    profile.chmod(0o600)
+
+    def employer(http):
+        http.get(BOARD_URL + "/101", json={
+            "id": 101, "absolute_url": "https://job-boards.greenhouse.io/example/jobs/101",
+            "questions": [{"label": label, "required": True, "fields": [{"type": kind}]}
+                          for label, kind in (("Email", "input_text"), ("Describe a project", "textarea"))],
+        })
+
+    def network(http):
+        employer(http)
+        body = _model_result()
+        body["output"][0]["content"][0]["text"] = '{"1":[0]}'
+        http.post(RESPONSES_URL, json=body)
+
+    options = ("--questions", "--profile-file", profile, "--answer-model")
+    code, captured = run(*options, state_expected=state, network=network)
+    assert code == 0, captured.err
+    answers = json.loads(captured.out)["application_answers"]
+    assert [r["answer"] for r in answers] == ["local@example.com", "I built a compiler."]
+    monkeypatch.delenv("JOBBIE_OPENAI_BUDGET_VERIFIED")
+    code, captured = run(*options, state_expected=state, network=employer)
+    assert code == 0, captured.err
+    result = json.loads(captured.out)
+    assert result["application_answers"][0] == answers[0]
+    assert result["application_answers"][1]["status"] == "needs_owner"
+    assert "verified spending" in result["answer_model_status"]
