@@ -79,6 +79,30 @@ def test_scheduled_entry_rejects_missing_webhook_before_scanner(monkeypatch, web
     assert calls == []
 
 
+def test_scheduled_entry_accepts_ready_discord_app_without_webhook(monkeypatch):
+    import main
+    import modal_app
+
+    calls = []
+    monkeypatch.setattr(main, 'do_run', lambda args: calls.append(args) or 0)
+    monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
+    for name, value in {
+        'JOBBIE_CUTOVER_READY': 'true',
+        'JOBBIE_LEGACY_WRITERS_STOPPED': 'true',
+        'TURSO_DATABASE_URL': 'libsql://example.turso.io',
+        'JOBBIE_DISCORD_FEEDBACK_READY': 'true',
+        'DISCORD_APPLICATION_ID': '123',
+        'DISCORD_ALERT_CHANNEL_ID': '234',
+        'DISCORD_OWNER_ID': '345',
+        'DISCORD_PUBLIC_KEY': 'AB' * 32,
+        'DISCORD_BOT_TOKEN': 'synthetic.bot.token',
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    assert modal_app.run_jobbie.local() is None
+    assert len(calls) == 1
+
+
 def test_modal_source_filter_excludes_untracked_and_external_files(tmp_path):
     import modal_app
     root = tmp_path / 'src'; root.mkdir()
@@ -268,3 +292,14 @@ def test_sdk_generated_mount_inventory_contains_nested_runtime_files(tmp_path, m
     result = subprocess.run([sys.executable, '-c', 'import modal_app; import main'], cwd=tmp_path,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
     assert result.returncode == 0, result.stderr.decode()
+
+
+def test_discord_endpoint_registration_is_opt_in(monkeypatch):
+    import modal_app
+
+    command = [sys.executable, '-c', 'import modal_app; print(hasattr(modal_app, "discord_interactions"))']
+    for enabled in (False, True):
+        monkeypatch.setenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", str(enabled).lower())
+        result = subprocess.run(command, cwd=modal_app.ROOT, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == str(enabled)

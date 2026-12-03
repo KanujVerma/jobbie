@@ -21,6 +21,7 @@ class ScreeningDecision:
     route: str
     role_category: str | None = None
     profile_fit: str | None = None
+    hard_eligible: bool = False
 
 
 def _digest(value):
@@ -83,9 +84,10 @@ def _decision(choices, network, description_complete=False):
         return ScreeningDecision('defer')
     if description_complete is not True and any(choices[name] == 'not_stated' for name in ('required_experience', 'graduation')):
         return ScreeningDecision('defer')
-    if choices['role_category'] == 'unknown' or (not network and choices['profile_fit'] != 'strong'):
+    if choices['role_category'] == 'unknown':
         return ScreeningDecision('defer')
-    return ScreeningDecision('alert', choices['role_category'], choices['profile_fit'])
+    route = 'alert' if network or choices['profile_fit'] == 'strong' else 'defer'
+    return ScreeningDecision(route, choices['role_category'], choices['profile_fit'], hard_eligible=True)
 
 
 class ScreeningGate:

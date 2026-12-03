@@ -310,12 +310,13 @@ class Notifier:
         url = urlsplit(webhook_url)
         query = [(k, v) for k, v in parse_qsl(url.query, keep_blank_values=True) if k != 'wait']
         query.append(('wait', 'true'))
-        self._url = url._replace(query=urlencode(query)).geturl()
+        self._url = url._replace(query=urlencode(query)).geturl() if webhook_url else ""
         hook = re.fullmatch(r"/api/(?:v[0-9]+/)?webhooks/([1-9][0-9]{0,19})/[A-Za-z0-9_-]+", url.path)
         self._webhook_id = hook[1] if hook and url.scheme == "https" and url.netloc == "discord.com" else None
         self._thread_id = dict(query).get("thread_id")
         self._confirmed_id = None
         self.last_alert_receipt = None
+        self._feedback = None
         self._bucket = TokenBucket()
         self._rate_state = {}
         self._persist_rate_state = lambda: None
@@ -381,15 +382,35 @@ class Notifier:
             self._rate_state["discord_request_pending"] = True
             raise
 
+    def configure_feedback(self, config):
+        self._feedback = config
+
+    def _send_app_message(self, request, target, payload, *, guard=None, expected_id=None):
+        config = self._feedback
+        return self._send_payload(
+            request, target, payload, guard=guard, job_delivery=True, expected_id=expected_id,
+            authorization=f"Bot {config.token}",
+            verify_receipt=lambda message: config.owns_message(message) and message.get("channel_id") == config.channel_id,
+        )
+
     def send_job_alert(self, job: Job, *, guard=None, freshness=None, research=()) -> bool:
-        """Send one Discord embed for a job. Returns True on success."""
+        """Send one Discord embed and retain the confirmed message target."""
         embed = build_job_embed(job, freshness=freshness)
         self.last_alert_receipt = None
         fields = _research_fields(research, job.id)
-        sent = self._send_embed({**embed, "fields": [*embed["fields"], *fields]}, guard=guard, job_delivery=True)
-        if sent and self._webhook_id and self._confirmed_id:
-            self.last_alert_receipt = {"message_id": self._confirmed_id, "webhook_id": self._webhook_id,
-                                       "thread_id": self._thread_id, "base_embed": embed, "research_fields": fields}
+        rendered = {**embed, "fields": [*embed["fields"], *fields]}
+        if self._feedback is not None:
+            from src.discord_feedback import alert_components
+
+            payload = {"embeds": [rendered], "components": alert_components(job), "allowed_mentions": {"parse": []}}
+            sent = self._send_app_message(requests.post, self._feedback.message_url, payload, guard=guard)
+            route = {"application_id": self._feedback.application_id, "channel_id": self._feedback.channel_id}
+        else:
+            sent = self._send_embed(rendered, guard=guard, job_delivery=True)
+            route = {"webhook_id": self._webhook_id, "thread_id": self._thread_id} if self._webhook_id else None
+        if sent and route and self._confirmed_id:
+            self.last_alert_receipt = {**route, "message_id": self._confirmed_id,
+                                       "base_embed": embed, "research_fields": fields}
         return sent
 
     def can_refresh_alert(self, receipt):
@@ -397,11 +418,15 @@ class Notifier:
             return False
         message_id = receipt.get("message_id")
         base = receipt.get("base_embed")
+        if (not isinstance(message_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", message_id)
+                or not isinstance(base, dict) or not isinstance(base.get("fields"), list)
+                or not isinstance(receipt.get("research_fields"), list)):
+            return False
+        if "application_id" in receipt:
+            return (self._feedback is not None and receipt["application_id"] == self._feedback.application_id
+                    and receipt.get("channel_id") == self._feedback.channel_id)
         return (bool(self._webhook_id) and receipt.get("webhook_id") == self._webhook_id
-                and receipt.get("thread_id") == self._thread_id and isinstance(message_id, str)
-                and re.fullmatch(r"[1-9][0-9]{0,19}", message_id) is not None
-                and isinstance(base, dict) and isinstance(base.get("fields"), list)
-                and isinstance(receipt.get("research_fields"), list))
+                and receipt.get("thread_id") == self._thread_id)
 
     def refresh_alert(self, receipt, job_id, research):
         """Replace the research fields of a confirmed message. No new message is created."""
@@ -412,12 +437,17 @@ class Notifier:
         fields = _research_fields(research, job_id)
         if fields == receipt["research_fields"]:
             return True
-        url = urlsplit(self._url)
-        query = urlencode({"thread_id": self._thread_id}) if self._thread_id else ""
-        target = url._replace(path=url.path + "/messages/" + message_id, query=query).geturl()
         embed = {**base, "fields": [*base["fields"], *fields]}
-        if self._send_payload(requests.patch, target, {"embeds": [embed], "allowed_mentions": {"parse": []}},
-                              job_delivery=True, expected_id=message_id):
+        payload = {"embeds": [embed], "allowed_mentions": {"parse": []}}
+        if "application_id" in receipt:
+            target = f"{self._feedback.message_url}/{message_id}"
+            updated = self._send_app_message(requests.patch, target, payload, expected_id=message_id)
+        else:
+            url = urlsplit(self._url)
+            query = urlencode({"thread_id": self._thread_id}) if self._thread_id else ""
+            target = url._replace(path=url.path + "/messages/" + message_id, query=query).geturl()
+            updated = self._send_payload(requests.patch, target, payload, job_delivery=True, expected_id=message_id)
+        if updated:
             receipt["research_fields"] = fields
             return True
         return False
@@ -434,13 +464,19 @@ class Notifier:
 
     def _send_embed(self, embed: dict, *, guard=None, job_delivery=False) -> bool:
         """POST once, with one bounded retry and a persisted 429 cooldown."""
-        return self._send_payload(requests.post, self._url, {"embeds": [embed]}, guard=guard, job_delivery=job_delivery)
+        return bool(self._url) and self._send_payload(
+            requests.post, self._url, {"embeds": [embed]}, guard=guard, job_delivery=job_delivery,
+        )
 
-    def _send_payload(self, request, url, payload, *, guard=None, job_delivery=False, expected_id=None):
+    def _send_payload(self, request, url, payload, *, guard=None, job_delivery=False, expected_id=None,
+                      authorization=None, verify_receipt=None):
         self._confirmed_id = None
         if self._rate_limited():
             return False
         self._bucket.consume()
+        headers = {"User-Agent": "DiscordBot (https://github.com/KanujVerma/jobbie, 1.0)"}
+        if authorization:
+            headers["Authorization"] = authorization
         try:
             for attempt in range(2):
                 if guard is not None and not guard():
@@ -451,7 +487,7 @@ class Notifier:
                     return False
                 resp = request(
                     url, json=payload, timeout=10, allow_redirects=False,
-                    headers={"User-Agent": "DiscordBot (https://github.com/KanujVerma/jobbie, 1.0)"},
+                    headers=headers,
                 )
                 if resp.status_code == 429:
                     retry_after = self._record_rate_limit(resp)
@@ -471,6 +507,8 @@ class Notifier:
                     if resp.status_code == 200 and isinstance(message_id, str) and re.fullmatch(r"[1-9][0-9]{0,19}", message_id):
                         if expected_id is not None and message_id != expected_id:
                             raise DeliveryUncertain("Discord returned a different message receipt")
+                        if verify_receipt is not None and not verify_receipt(message):
+                            raise DeliveryUncertain("Discord returned a different application or channel")
                         self._confirmed_id = message_id
                         logger.info("Discord confirmed webhook message")
                         return True

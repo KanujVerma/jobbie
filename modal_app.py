@@ -65,7 +65,10 @@ def run_jobbie():
     if not url:
         raise RuntimeError('Turso database URL is required')
     if not os.getenv('DISCORD_WEBHOOK_URL', '').strip():
-        raise RuntimeError('Discord webhook is required')
+        from src.discord_feedback import FeedbackConfig
+
+        if FeedbackConfig.from_environment() is None:
+            raise RuntimeError('Discord app configuration or webhook is required')
     import sys
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
@@ -74,3 +77,21 @@ def run_jobbie():
                            database_turso_url=url, database_writers_stopped=True)
     if main.do_run(args) != 0:
         raise RuntimeError('Jobbie scan failed')
+
+
+# Register only after verifying that the existing account can host the endpoint
+# within approved spending controls. The scanner's schedule is unchanged.
+if os.getenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY") == "true":
+    @app.function(image=image.env({"JOBBIE_DISCORD_ENDPOINT_DEPLOY": "true"}),
+                  secrets=[modal.Secret.from_name("jobbie-discord-feedback")],
+                  timeout=10, max_containers=1)
+    @modal.asgi_app()
+    def discord_interactions():
+        from src.discord_feedback import FeedbackConfig, discord_feedback_app, open_feedback_ledger
+
+        from src.turso_atomic_lab import TursoLabState
+
+        def load_snapshot(db):
+            return TursoLabState(db).load()[0]
+
+        return discord_feedback_app(FeedbackConfig.from_environment(endpoint=True), open_feedback_ledger, load_snapshot)
