@@ -46,7 +46,13 @@ _OPTIONAL_REQUIREMENT = {**_ELIGIBILITY,
 QUESTIONS = (
     Question('employment_type', 'Is the role compatible with a full-time new graduate position? Internships and co-ops are incompatible.', _ELIGIBILITY),
     Question('education', 'Are mandatory education requirements compatible with a bachelor\'s degree? Preferred requirements are not mandatory.', _ELIGIBILITY),
-    Question('required_experience', 'Is required full-time experience compatible with 0–1 years? Distinguish mandatory from preferred experience. Use not_stated only when no mandatory experience requirement appears; use unknown for ambiguous requirements.', _OPTIONAL_REQUIREMENT),
+    Question('required_experience',
+             'Is mandatory experience compatible with 0–1 years of full-time work? '
+             'Mark incompatible if the employer requires two or more years. '
+             'A preferred specialty does not make a separately stated minimum optional. '
+             'Mark compatible when academic projects or internships explicitly satisfy an experience requirement. '
+             'Use not_stated when no prior experience is required or only skills are specified. '
+             'Use unknown when the mandatory requirement is ambiguous.', _OPTIONAL_REQUIREMENT),
     Question('graduation', 'Are mandatory graduation timing requirements compatible with the provided graduation? Use not_stated only when no mandatory graduation timing appears; use unknown for ambiguous requirements or missing profile facts.', _OPTIONAL_REQUIREMENT),
     Question('work_authorization', 'Are explicit work authorization, sponsorship, citizenship, residency or US-person requirements compatible with the supplied profile? Distinguish them; missing profile facts are unknown.', _ELIGIBILITY),
     Question('geographic_eligibility', 'Is the role in the United States or remote and eligible to work from the United States? Missing evidence is unknown.', _ELIGIBILITY),

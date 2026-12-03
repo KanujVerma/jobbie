@@ -194,7 +194,7 @@ def test_scheduled_entry_runs_real_scanner_with_mocked_providers(tmp_path, monke
     monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     session = MagicMock(); session.post.return_value = Response(200, jev_payload())
     monkeypatch.setattr(providers.requests, 'Session', lambda: session)
