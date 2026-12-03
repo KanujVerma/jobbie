@@ -26,13 +26,25 @@ def _openai_settings():
 
 def configure_resume_reasoning(screener, state, persist):
     """Authorize the existing bound reasoning credential and durably share Responses cooldowns."""
-    from cryptography.fernet import Fernet
-
     config = ScreeningConfig(**_openai_settings())
     if not config.openai_budget_verified:
         raise ValueError("OpenAI tailoring requires verified spending controls.")
     if not config.reasoning_validated:
         raise ValueError("OpenAI tailoring requires the validated GPT-6.2 Sol configuration.")
+    limits = state.get("screening_provider_limits", {})
+    if not isinstance(limits, dict):
+        raise ValueError("OpenAI tailoring cooldown state is invalid.")
+    if not configure_bound_responses(screener, config, state, persist):
+        raise ValueError("Tailoring requires an existing verified, bound OpenAI credential.")
+    return config
+
+
+def configure_bound_responses(screener, config, state, persist):
+    """Reuse the verified credential and existing Responses cooldown ledger."""
+    from cryptography.fernet import Fernet
+
+    if not config.openai_budget_verified:
+        return False
     key = os.getenv("JOBBIE_SCREENING_CACHE_KEY", "")
     try:
         bound_tag = bound_openai_key_tag(Fernet(key), state, config.reasoning_credential_version)
@@ -40,11 +52,11 @@ def configure_resume_reasoning(screener, state, persist):
         bound_tag = None
     current_tag = reasoning_key_tag(key, config.openai_token)
     if not bound_tag or not current_tag or not hmac.compare_digest(bound_tag, current_tag):
-        raise ValueError("Tailoring requires an existing verified, bound OpenAI credential.")
+        return False
 
     limits = state.get("screening_provider_limits", {})
     if not isinstance(limits, dict):
-        raise ValueError("OpenAI tailoring cooldown state is invalid.")
+        return False
     updated_limits = limits.copy()
 
     def persist_limits():
@@ -56,7 +68,7 @@ def configure_resume_reasoning(screener, state, persist):
         {"screening_provider_limits": updated_limits}, persist_limits,
         openai_guard=lambda token: "allowed" if token == config.openai_token else "blocked",
     )
-    return config
+    return True
 
 
 def configured_screening():

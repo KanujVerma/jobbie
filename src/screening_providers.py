@@ -286,6 +286,10 @@ class Screeners:
         self._persist_limits = persist
         self._openai_guard = openai_guard
 
+    def research_public_sources(self, payload, config):
+        return self._post(_RESPONSES_URL, config.openai_token, payload,
+                          attempts=1, require_retry_after=True)
+
     def select_resume_accomplishments(self, job, facts, config, *, limit):
         evidence = json.dumps({"job": job, "approved_accomplishments": facts}, ensure_ascii=False)
         if len(evidence.encode("utf-8")) > 32768:
