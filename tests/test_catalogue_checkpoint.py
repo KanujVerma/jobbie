@@ -161,3 +161,35 @@ def test_retention_removes_only_redundant_owned_copies_preserving_current_parent
     assert set(deleted)=={1,2,3,4,5}
     assert 100 not in deleted and 101 not in deleted and 200 not in deleted and 201 not in deleted
     with pytest.raises(CatalogueError):redundant_transport_ids(cp,[r for r in rows if r['id']!=100])
+
+
+def test_stage_catalogue_and_legacy_preserves_both_and_retains_lock(bundle, tmp_path):
+    from contextlib import closing
+    import sqlite3
+    pytest.importorskip("libsql")
+    from scripts.stage_catalogue_migration import stage
+    from src.atomic_state_prototype import AtomicState
+    db, legacy, key = bundle
+    cipher = tmp_path / "sealed.bin"
+    cp = seal(db, cipher, key, legacy_path=legacy)
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text(json.dumps(cp))
+    image = tmp_path / "combined.sqlite"
+    receipt = stage(checkpoint, cipher, legacy, image, key)
+    assert receipt["catalogue"]["runs"] == 1 and receipt["lock_retained"]
+    with closing(sqlite3.connect(image, isolation_level=None)) as conn:
+        store = AtomicState(conn)
+        assert store.load() == (json.loads(legacy.read_bytes()), 0)
+        assert store.recovery_checkpoint()["revision"] == 0
+        assert conn.execute("SELECT count(*) FROM shadow_runs").fetchone() == (1,)
+    with Catalogue(image, readonly=True) as archive:
+        assert archive.stats() == receipt["catalogue"]
+    with pytest.raises(CatalogueError):
+        Catalogue(image)
+    assert image.stat().st_mode & 0o077 == 0
+    with pytest.raises(ValueError):
+        stage(checkpoint, cipher, legacy, image, key)
+    legacy.write_text(json.dumps(json.loads(legacy.read_text()), indent=2))
+    with pytest.raises(CatalogueError):
+        stage(checkpoint, cipher, legacy, tmp_path / "mismatched.sqlite", key)
+    assert not (tmp_path / "mismatched.sqlite").exists()
