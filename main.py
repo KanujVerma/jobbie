@@ -451,12 +451,23 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     else:
         all_dynamic, pending_sources, verified_dynamic = [], [], []
     new_source = None
-    if (screening is not None and feed_manifest and len(all_dynamic) < MAX_AUTO_SOURCES
+    directory_enabled = config.defaults.get("rocketlist_discovery") is True
+    if (screening is not None and (feed_manifest or directory_enabled) and len(all_dynamic) < MAX_AUTO_SOURCES
             and not getattr(args, 'dry_run', False) and not getattr(args, 'company', None)):
         rows = [asdict(lead) for lead in feed_leads]
-        candidate = choose_candidate(rows, list(config.companies) + all_dynamic, state, run_start)
+        directory = ()
+        if directory_enabled:
+            from src.startup_directory import refresh_directory
+            cache = state.setdefault("rocketlist_directory", {})
+            if run_start.timestamp() >= cache.get("next_candidate", 0):
+                refresh_directory(cache, http, run_start.timestamp(), lambda: write_state(state))
+                directory = cache.get("boards", ())
+        candidate = choose_candidate(rows, list(config.companies) + all_dynamic, state, run_start, directory=directory)
         if candidate is not None:
             key = candidate['provider'] + ':' + candidate['board_id'].casefold()
+            from_directory = candidate in directory
+            if from_directory:
+                cache["next_candidate"] = run_start.timestamp() + 86400
             state.setdefault('auto_source_attempts', {})[key] = run_start.timestamp()
             try:
                 # A crash or rate limit must not cause repeated discovery reads.
@@ -484,6 +495,10 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     logger.error('Invalid or full automatic source queue')
                     return 1
                 pending[key] = new_source
+                if from_directory:
+                    state.setdefault("auto_source_origins", {})[key] = {
+                        "source": cache["attribution"], "digest": cache["digest"],
+                    }
                 stamps = state.setdefault('auto_source_verified_at', {})
                 if not isinstance(stamps, dict):
                     logger.error('Invalid automatic source verification state')

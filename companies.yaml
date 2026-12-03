@@ -4,6 +4,7 @@ defaults:
   user_agent_base: "job-alert-bot/0.1"
   state_path: state/seen_jobs.json
   public_feeds_manifest: public-feeds.yaml
+  rocketlist_discovery: true
   timezone: America/Los_Angeles
   max_alerts_per_run: 25
   first_seen_ttl_days: 180
