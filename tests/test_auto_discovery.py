@@ -355,3 +355,14 @@ def test_api_refusal_pauses_dynamic_monitor_without_repeated_reads(tmp_path, mon
     saved = json.loads(path.read_text())
     assert saved['auto_source_recheck_after']['greenhouse:example'] == 'blocked'
     assert calls == ['read']
+
+
+@pytest.mark.parametrize("status", [404, 307])
+def test_ashby_accepts_exact_board_link_on_official_homepage(status):
+    data = pages()
+    data['https://example.com/'] = data['https://example.com/careers']
+    data['https://example.com/careers'] = (status, '')
+    lookup = lambda url: data.get(url, (404, ''))
+    assert verify_ashby_candidate(CANDIDATE, lookup)['config']['employer_careers_url'] == 'https://example.com/'
+    data['https://example.com/'] = (200, '<a href="https://jobs.ashbyhq.com/other">Jobs</a>')
+    assert verify_ashby_candidate(CANDIDATE, lookup) is None

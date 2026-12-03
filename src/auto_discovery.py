@@ -364,16 +364,27 @@ def verify_ashby_candidate(candidate, fetch=get_public_page):
                 or org['hostedJobsPageSlug'].casefold() != slug.casefold()):
             return None
         origin = _employer_origin(org.get('publicWebsite'))
-        if not origin or not _robot_allows(fetch, origin, ['/careers']):
+        if not origin:
             return None
-        status, page = fetch(origin + '/careers')
-        if not _target_ok(status):
+        allowed = _robot_allowed_paths(fetch, origin, ['/careers', '/'])
+        if '/careers' not in allowed:
             return None
-        links = BeautifulSoup(page, 'html.parser').find_all('a', href=True)
-        if not any(_board_link(a['href'], slug) for a in links):
+        for path in ('/careers', '/'):
+            if path not in allowed:
+                continue
+            employer_url = origin + path
+            status, page = fetch(employer_url)
+            if not _target_ok(status):
+                if status in (301, 302, 303, 307, 308, 404, 410):
+                    continue
+                return None
+            links = BeautifulSoup(page, 'html.parser').find_all('a', href=True)
+            if any(_board_link(a['href'], slug) for a in links):
+                break
+        else:
             return None
         config = {'board_name': slug, 'board_url': board_origin + board_path,
-                  'employer_careers_url': origin + '/careers'}
+                  'employer_careers_url': employer_url}
         validate_public_board_config('ashby', config)
         name = names[0].strip()
         return {'name': name, 'adapter': 'ashby', 'enabled': True, 'network_priority': False,
