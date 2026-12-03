@@ -27,6 +27,7 @@ catalogue_cli.py
 catalogue_fallback.py
 catalogue_history.py
 catalogue_operations.py
+catalogue_search.py
 catalogue_shadow.py
 company_intake.py
 config.py
