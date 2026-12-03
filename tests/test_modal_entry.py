@@ -310,3 +310,29 @@ def test_discord_endpoint_registration_is_opt_in(monkeypatch):
     monkeypatch.setenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", "invalid")
     result = subprocess.run(command, cwd=modal_app.ROOT, capture_output=True, text=True, timeout=15)
     assert result.returncode != 0
+
+
+def test_image_keeps_deployment_modes_for_container_import(monkeypatch):
+    monkeypatch.setenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", "true")
+    monkeypatch.setenv("JOBBIE_OPENAI_DEPLOY", "true")
+    project = Path(__file__).resolve().parents[1]
+    command = """
+import modal
+env = modal.Image.env
+add_local_dir = modal.Image.add_local_dir
+captured = {}
+def record(image, variables):
+    captured.update(variables)
+    return env(image, variables)
+def verify_mount(image, *args, **kwargs):
+    assert captured['JOBBIE_OPENAI_DEPLOY'] == 'true'
+    return add_local_dir(image, *args, **kwargs)
+modal.Image.env = record
+modal.Image.add_local_dir = verify_mount
+import modal_app
+assert captured['JOBBIE_DISCORD_ENDPOINT_DEPLOY'] == 'true'
+assert captured['JOBBIE_OPENAI_DEPLOY'] == 'true'
+assert len(modal_app.run_jobbie._spec_.secrets) == 2
+"""
+    result = subprocess.run([sys.executable, "-c", command], cwd=project, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
