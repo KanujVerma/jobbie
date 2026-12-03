@@ -58,7 +58,7 @@ With the app installed in the alerts server and its credentials loaded securely,
 `python -m src.discord_feedback --register-missed-command GUILD_ID` once to register
 `/what-did-i-miss` in that server. The command replies privately to the configured owner in the
 alerts channel with up to three recent, eligible near matches and the evidence for each.
-It reads the last saved scan and checks freshness again when invoked.
+Tap a work-type or employer button on the private reply to see more eligible matches. Undo is available on the confirmation. Jobbie reads the last saved scan and checks freshness again when invoked.
 
 ## Actual deployment and cadence
 - Monitor: `.github/workflows/job-alerts.yml` uses a scheduled 15-minute cron expression and `workflow_dispatch`.
