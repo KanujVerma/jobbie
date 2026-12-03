@@ -57,10 +57,15 @@ for relative in PACKAGED_FILES:
 endpoint_mode = os.getenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", "false")
 if endpoint_mode not in ("", "false", "true", "only"):
     raise ValueError("JOBBIE_DISCORD_ENDPOINT_DEPLOY must be false, true or only")
+openai_mode = os.getenv("JOBBIE_OPENAI_DEPLOY", "false")
+image = image.env({
+    "JOBBIE_DISCORD_ENDPOINT_DEPLOY": endpoint_mode,
+    "JOBBIE_OPENAI_DEPLOY": openai_mode,
+})
 
 if endpoint_mode != "only":
     runtime_secrets = [modal.Secret.from_name("jobbie-runtime")]
-    if os.getenv("JOBBIE_OPENAI_DEPLOY") == "true":
+    if openai_mode == "true":
         runtime_secrets.append(modal.Secret.from_name("jobbie-openai-verified"))
 
     @app.function(image=image, schedule=modal.Cron('*/15 * * * *'),
@@ -89,7 +94,7 @@ if endpoint_mode != "only":
 
 
 if endpoint_mode in ("only", "true"):
-    @app.function(image=image.env({"JOBBIE_DISCORD_ENDPOINT_DEPLOY": endpoint_mode}),
+    @app.function(image=image,
                   secrets=[modal.Secret.from_name("jobbie-discord-feedback")],
                   timeout=10, max_containers=1)
     @modal.asgi_app()
