@@ -86,12 +86,23 @@ def prepare_application(state, identity, config, http, adapters, *, questions=Fa
     for job in adapter.fetch():
         url = public_https_url(job.url, hosts)
         if job.id == identity and url and expected and canonical_job_url(url) == expected:
+            enrich = getattr(adapter, "enrich_for_screening", None)
+            if job.description_complete is not True and callable(enrich):
+                detailed = enrich(job)
+                if detailed is not None:
+                    detail_url = public_https_url(detailed.url, hosts)
+                    if (detailed.id != identity or detailed.company != job.company or not detail_url
+                            or canonical_job_url(detail_url) != expected):
+                        raise ApplicationUnavailable("The employer detail does not match the verified posting.")
+                    job = detailed
             packet = {"id": identity, "title": job.title, "company": job.company, "location": job.location,
                     "application_url": url, "verified_at": datetime.now(timezone.utc).isoformat(),
                     "employment_type": job.employment_type, "salary": job.salary,
                     "research": cached_research(state, job.company, identity),
                     "description": job.raw_text, "description_complete": job.description_complete,
                     "submission_recorded_at": state.get("owner_actions", {}).get(identity, {}).get("submission_recorded_at")}
+            if job.description_complete is not True:
+                packet["description_status"] = "Only a listing summary was available. Review the employer posting for full qualifications."
             host = urlsplit(url).hostname
             if source["adapter"] == "ashby" and host == "jobs.ashbyhq.com":
                 packet["autofill"] = ("On the Application tab, use Autofill from resume if offered. "
