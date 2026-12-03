@@ -135,6 +135,10 @@ def alert_components(job):
 class AlertPreferences:
     directions: dict
 
+    def with_target_roles(self):
+        defaults = {("work", "forward-deployed"): "more", ("work", "ai-engineering"): "more"}
+        return AlertPreferences({**defaults, **self.directions})
+
     def adjust(self, job, decision, profile):
         """Return the alert decision and evidence for an eligible soft-fit miss."""
         baseline = decision.route == "alert"

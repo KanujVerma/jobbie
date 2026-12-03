@@ -80,6 +80,34 @@ def test_explicit_internship_is_excluded_before_screening(tmp_path, monkeypatch)
     sender.send_job_alert.assert_not_called()
 
 
+@pytest.mark.parametrize(("title", "should_alert"), [
+    ("Forward Deployed Engineer, New Grad", True),
+    ("Applied AI Engineer, New Grad", True),
+    ("Software Engineer, New Grad", False),
+])
+def test_webhook_scans_prioritize_eligible_roles_without_discord_app(
+    tmp_path, monkeypatch, title, should_alert,
+):
+    body = jev_payload()
+    body["answers"]["profile_fit"].update(
+        choice="weak", confidence=1.0, probabilities={"weak": 1.0, "strong": 0.0, "unknown": 0.0},
+    )
+    main, _, _, item, sender, args, _, store, session, make_gate = prepare(
+        tmp_path, monkeypatch, response=Response(200, body),
+    )
+    monkeypatch.delenv("JOBBIE_DISCORD_FEEDBACK_READY", raising=False)
+    object.__setattr__(item, "title", title)
+    object.__setattr__(item, "description_complete", True)
+    object.__setattr__(item, "raw_text", "Full-time in the US, 0–1 years. Build Python services and SQL integrations.")
+    gate = make_gate()
+    gate.profile = {"skills": ["Python", "SQL"]}
+    sender.send_job_alert.return_value = True
+
+    assert main.do_run(args, database=store, screening=gate) == 0
+    assert session.post.call_count == 1
+    assert sender.send_job_alert.call_count == int(should_alert)
+
+
 _INTERNSHIP = "As our platform engineering intern, you'll build deployment tools in Python and SQL."
 _POOL = 'We consider applications for several teams. A current vacancy or interview is not guaranteed.'
 
