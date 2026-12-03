@@ -102,6 +102,11 @@ class AshbyAdapter(BaseAdapter):
                    for u in (url, job_url)):
                 bad += 1
                 continue
+            # A valid employer board can still link to a different opening.
+            # Prefer the listing itself when its hosted application cannot be matched.
+            if (urlsplit(job_url).hostname == "jobs.ashbyhq.com"
+                    and canonical_job_url(url) != canonical_job_url(job_url)):
+                url = job_url
             identity, source_id = _identity(row, job_url, cfg.slug)
             if identity in seen:
                 self.record_fetch_error("Ashby duplicate listing")
