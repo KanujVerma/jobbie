@@ -59,8 +59,12 @@ if endpoint_mode not in ("", "false", "true", "only"):
     raise ValueError("JOBBIE_DISCORD_ENDPOINT_DEPLOY must be false, true or only")
 
 if endpoint_mode != "only":
+    runtime_secrets = [modal.Secret.from_name("jobbie-runtime")]
+    if os.getenv("JOBBIE_OPENAI_DEPLOY") == "true":
+        runtime_secrets.append(modal.Secret.from_name("jobbie-openai-verified"))
+
     @app.function(image=image, schedule=modal.Cron('*/15 * * * *'),
-                  secrets=[modal.Secret.from_name('jobbie-runtime')],
+                  secrets=runtime_secrets,
                   timeout=900, max_containers=1, retries=0)
     def run_jobbie():
         if (os.getenv('JOBBIE_CUTOVER_READY') != 'true' or
