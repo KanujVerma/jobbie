@@ -354,9 +354,18 @@ class Notifier:
             self._rate_state["discord_request_pending"] = True
             raise
 
-    def send_job_alert(self, job: Job, *, guard=None, freshness=None) -> bool:
+    def send_job_alert(self, job: Job, *, guard=None, freshness=None, research=()) -> bool:
         """Send one Discord embed for a job. Returns True on success."""
         embed = build_job_embed(job, freshness=freshness)
+        # All research is optional. Reading these cached facts makes no network requests.
+        for topic in ("interview_format", "product"):
+            eligible = [note for note in research if note["topic"] == topic
+                        and note.get("confidence") == "employer_reported"]
+            if eligible:
+                note = next((entry for entry in eligible if entry.get("job_id") == job.id), eligible[0])
+                label = "Company product" if topic == "product" else (
+                    "Interview format for this role" if note.get("job_id") else "Company interview format")
+                embed["fields"].append({"name": label, "value": _safe_text(note["summary"], 250), "inline": False})
         return self._send_embed(embed, guard=guard, job_delivery=True)
 
     def send_summary(self, title: str, description: str) -> bool:

@@ -1,0 +1,36 @@
+{
+  "company": "Secureframe",
+  "facts": [
+    {
+      "topic": "product",
+      "summary": "Secureframe helps companies automate security and privacy compliance, including collecting evidence for audits.",
+      "source_url": "https://secureframe.com/about",
+      "checked_on": "2026-12-02",
+      "confidence": "employer_reported"
+    },
+    {
+      "topic": "funding",
+      "summary": "Secureframe announced a $56 million Series B led by Accomplice Ventures in February 2022.",
+      "source_url": "https://secureframe.com/blog/series-b",
+      "as_of": "2022-02-23",
+      "checked_on": "2026-12-02",
+      "confidence": "employer_reported"
+    },
+    {
+      "job_id": "Secureframe::ashby::secureframe:ab69f040-9b87-4420-9150-edc6e4f54cfb",
+      "topic": "compensation",
+      "summary": "The New York new-grad posting lists a $100,000–$120,000 compensation range.",
+      "source_url": "https://jobs.ashbyhq.com/secureframe/ab69f040-9b87-4420-9150-edc6e4f54cfb",
+      "checked_on": "2026-12-02",
+      "confidence": "employer_reported"
+    },
+    {
+      "job_id": "Secureframe::ashby::secureframe:ab69f040-9b87-4420-9150-edc6e4f54cfb",
+      "topic": "equity",
+      "summary": "The posting offers equity. Grant size and vesting terms are undisclosed.",
+      "source_url": "https://jobs.ashbyhq.com/secureframe/ab69f040-9b87-4420-9150-edc6e4f54cfb",
+      "checked_on": "2026-12-02",
+      "confidence": "employer_reported"
+    }
+  ]
+}

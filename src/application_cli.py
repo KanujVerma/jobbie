@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from src.adapters.public_board import public_https_url, validate_public_board_config
 from src.auto_discovery import registered_monitors, revalidate_monitors
 from src.job_identity import canonical_job_url
+from src.company_intelligence import cached_research
 
 
 def opportunities(state):
@@ -88,6 +89,7 @@ def prepare_application(state, identity, config, http, adapters):
             return {"id": identity, "title": job.title, "company": job.company, "location": job.location,
                     "application_url": url, "verified_at": datetime.now(timezone.utc).isoformat(),
                     "employment_type": job.employment_type, "salary": job.salary,
+                    "research": cached_research(state, job.company, identity),
                     "description": job.raw_text, "description_complete": job.description_complete,
                     "submission_recorded_at": state.get("owner_actions", {}).get(identity, {}).get("submission_recorded_at")}
     raise ApplicationUnavailable("The employer source did not confirm this exact posting. Availability is unknown.")
