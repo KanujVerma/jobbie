@@ -1083,7 +1083,7 @@ def cmd_feed_check(args) -> int:
 
 def cmd_feed_search(args, *, database=None) -> int:
     """Search retained unverified feed leads without contacting providers."""
-    from src.public_feeds import CandidateAmbiguity, all_cached_leads_for_candidate, candidate_boards, load_manifest, propose_candidate, search_cached_leads
+    from src.public_feeds import CandidateAmbiguity, all_cached_leads_for_candidate, candidate_boards, load_manifest, observe_employer_links, propose_candidate, search_cached_leads
     try:
         with ExitStack() as resources:
             config=load_config(args.config)
@@ -1104,10 +1104,14 @@ def cmd_feed_search(args, *, database=None) -> int:
             if getattr(args, 'boards', False):
                 raise ValueError('boards and proposal-evidence cannot be combined')
             evidence = _intake_file(args.proposal_evidence)
+            observation = (observe_employer_links(_intake_file(args.ownership_observation), evidence)
+                           if getattr(args, 'ownership_observation', None) else None)
             output = propose_candidate(rows, config.companies, evidence, live_check=args.live_check)
+            if observation is not None:
+                output['employer_link_observation'] = observation
         else:
-            if getattr(args, 'live_check', False):
-                raise ValueError('live-check requires proposal-evidence')
+            if getattr(args, 'live_check', False) or getattr(args, 'ownership_observation', None):
+                raise ValueError('live-check and ownership-observation require proposal-evidence')
             output = candidate_boards(rows) if getattr(args, 'boards', False) else rows
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
@@ -1351,6 +1355,7 @@ def main():
     feed_search_parser.add_argument("--limit", type=int, default=100)
     feed_search_parser.add_argument("--boards", action="store_true", help="Group unverified employer board candidates")
     feed_search_parser.add_argument("--proposal-evidence", help="Independently reviewed source evidence JSON; never activates")
+    feed_search_parser.add_argument("--ownership-observation", help="Local JSON page URL and links; provenance remains unverified")
     feed_search_parser.add_argument("--live-check", action="store_true", help="Read the fixed ATS API after evidence and rights checks")
     review_search_parser = subparsers.add_parser('review-search', help='Search locally held opportunities')
     review_search_parser.add_argument('--text', default='')
