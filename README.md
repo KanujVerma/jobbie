@@ -35,7 +35,24 @@ python main.py run --company Microsoft --dry-run --verbose
 
 The dry run does not send webhooks or persist job observations, but it persists provider request and rate-limit safety state because it makes real source requests. See [rate-limit recovery](docs/RATE_LIMIT_RECOVERY.md). Do not run a real alert scan with a new/empty state unless backfill and delivery are explicitly reviewed.
 
-Actual alerts require the existing `DISCORD_WEBHOOK_URL` secret configured in GitHub Actions. **Never expose webhook credentials** in public issues, commits or logs. `python main.py test-discord` sends a REAL message; use only with an owner-approved test destination.
+GitHub Actions alerts use the existing `DISCORD_WEBHOOK_URL` secret. **Never expose Discord credentials** in public issues, commits or logs. `python main.py test-discord` sends a REAL message. Use it only with an owner-approved test destination.
+
+Discord feedback is an opt-in for the private database-backed scanner. Use the existing Modal
+workspace only after verifying enforceable spending controls. Install the Discord app bot with
+access to view the private alerts channel, send messages and embed links. Register its signed
+interaction handler by enabling `JOBBIE_DISCORD_ENDPOINT_DEPLOY=true` when deploying the existing
+Modal app. Give the handler's `jobbie-discord-feedback` secret the application ID and public key
+(`DISCORD_APPLICATION_ID`, `DISCORD_PUBLIC_KEY`), channel and owner IDs
+(`DISCORD_ALERT_CHANNEL_ID`, `DISCORD_OWNER_ID`), and access to the scanner's Turso ledger
+(`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`). Set the resulting HTTPS URL as the app's Interactions
+Endpoint URL. Verify Discord accepts the signed PING and measure response time across cold starts
+before enabling delivery with buttons.
+
+For the scanner, supply the same Discord IDs and public key, `DISCORD_BOT_TOKEN`, and
+`JOBBIE_DISCORD_FEEDBACK_READY=true` in its runtime configuration once verified.
+The scanner creates the preference table in its existing private ledger before it first
+posts buttons. Preferences affect the next scan. Clear the readiness flag to resume ordinary
+webhook delivery if the app or endpoint is unavailable.
 
 ## Actual deployment and cadence
 - Monitor: `.github/workflows/job-alerts.yml` uses a scheduled 15-minute cron expression and `workflow_dispatch`.

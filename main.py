@@ -348,6 +348,15 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     if notifier is not None:
         notifier.configure_rate_limit(state, write_safety)
 
+    feedback = None
+    if (database is not None and notifier is not None and not getattr(args, "dry_run", False)
+            and os.getenv("JOBBIE_DISCORD_FEEDBACK_READY") == "true"):
+        from src.discord_feedback import load_alert_feedback
+
+        feedback_config, feedback = load_alert_feedback(database.db)
+        if feedback_config is not None:
+            notifier.configure_feedback(feedback_config)
+
     ops_url = os.getenv("DISCORD_OPS_WEBHOOK_URL", "").strip()
     ops_notifier = None
     if ops_url and not getattr(args, "dry_run", False):
@@ -722,6 +731,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 verbose=getattr(args, "verbose", False),
             )
             shadow.compare(company_cfg, matched, alert_candidates, projection, state)
+            if feedback is not None:
+                alert_candidates.sort(key=feedback.priority, reverse=True)
 
             for job in matched:
                 if not adapter_succeeded:
@@ -777,6 +788,10 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                 continue
                             job = dataclasses.replace(job, screening_role=decision.role_category,
                                                       screening_fit=decision.profile_fit)
+                        if feedback is not None and feedback.suppresses(job):
+                            record_review_job(state, job, ["owner feedback: retained for manual discovery"], loop_now)
+                            shadow.delivery(company_cfg, job, "skipped", now)
+                            continue
                         sent = False
                         uncertain = False
                         if notifier is not None:
@@ -1158,6 +1173,10 @@ def cmd_owner_action(args, *, database=None) -> int:
 
                         sender = Notifier(os.environ["DISCORD_WEBHOOK_URL"])
                         sender.configure_rate_limit(state, persist_safety)
+                        if "application_id" in receipt:
+                            from src.discord_feedback import FeedbackConfig
+
+                            sender.configure_feedback(FeedbackConfig.from_environment())
                         before = receipt["research_fields"]
                         try:
                             updated = sender.refresh_alert(receipt, args.id, notes)

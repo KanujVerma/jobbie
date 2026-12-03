@@ -520,6 +520,15 @@ Record a job as applied only after confirmed submission.
 
 Record lightweight owner feedback to improve personalized fit preferences over time.
 
+Jobbie's Discord app offers more or less of an identified work type and more from the employer.
+An alert with an unclear work type offers employer feedback only. Choices and undo are available
+only to the owner and confirmed privately. Other messages and ignored alerts produce no signal.
+
+An explicit less preference keeps otherwise matching roles available for manual discovery.
+An explicit employer preference keeps matching roles from that employer eligible for alerts.
+A more preference on a work type reverses less and moves matching candidates earlier within
+a source. Apply preferences only within existing screening, freshness and delivery rules.
+
 Do not silently change hard eligibility requirements.
 
 Do not introduce vector databases, additional agents or complex memory systems for this functionality.
