@@ -44,24 +44,20 @@ def _ignore_source(root, allowed, relative):
             or not path.resolve().is_relative_to(root.resolve()))
 
 
-app = modal.App('jobbie')
-image = (modal.Image.debian_slim(python_version='3.12')
-         .pip_install_from_requirements(str(ROOT / 'requirements.txt'))
-         .pip_install_from_requirements(str(ROOT / 'requirements-turso.txt'))
-         .add_local_dir(str(ROOT / 'src'), '/root/src',
-                        ignore=lambda path: _ignore_source(ROOT / 'src', SOURCE_FILES, path)))
-for relative in PACKAGED_FILES:
-    image = image.add_local_file(str(ROOT / relative), '/root/' + relative)
-
-
 endpoint_mode = os.getenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", "false")
 if endpoint_mode not in ("", "false", "true", "only"):
     raise ValueError("JOBBIE_DISCORD_ENDPOINT_DEPLOY must be false, true or only")
 openai_mode = os.getenv("JOBBIE_OPENAI_DEPLOY", "false")
-image = image.env({
-    "JOBBIE_DISCORD_ENDPOINT_DEPLOY": endpoint_mode,
-    "JOBBIE_OPENAI_DEPLOY": openai_mode,
-})
+
+app = modal.App('jobbie')
+image = (modal.Image.debian_slim(python_version='3.12')
+         .pip_install_from_requirements(str(ROOT / 'requirements.txt'))
+         .pip_install_from_requirements(str(ROOT / 'requirements-turso.txt'))
+         .env({"JOBBIE_DISCORD_ENDPOINT_DEPLOY": endpoint_mode, "JOBBIE_OPENAI_DEPLOY": openai_mode})
+         .add_local_dir(str(ROOT / 'src'), '/root/src',
+                        ignore=lambda path: _ignore_source(ROOT / 'src', SOURCE_FILES, path)))
+for relative in PACKAGED_FILES:
+    image = image.add_local_file(str(ROOT / relative), '/root/' + relative)
 
 if endpoint_mode != "only":
     runtime_secrets = [modal.Secret.from_name("jobbie-runtime")]

@@ -319,11 +319,16 @@ def test_image_keeps_deployment_modes_for_container_import(monkeypatch):
     command = """
 import modal
 env = modal.Image.env
+add_local_dir = modal.Image.add_local_dir
 captured = {}
 def record(image, variables):
     captured.update(variables)
     return env(image, variables)
+def verify_mount(image, *args, **kwargs):
+    assert captured['JOBBIE_OPENAI_DEPLOY'] == 'true'
+    return add_local_dir(image, *args, **kwargs)
 modal.Image.env = record
+modal.Image.add_local_dir = verify_mount
 import modal_app
 assert captured['JOBBIE_DISCORD_ENDPOINT_DEPLOY'] == 'true'
 assert captured['JOBBIE_OPENAI_DEPLOY'] == 'true'
