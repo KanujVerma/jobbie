@@ -1,10 +1,16 @@
-name: Verify frozen catalogue migration
-'on': workflow_dispatch
+name: Export the Jobbie cutover image
+'on':
+  workflow_dispatch:
+    inputs:
+      recipient:
+        description: Public certificate for the owner-only cutover export
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/codex/jobbie-turso-transfer-20261203'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -23,11 +29,33 @@ jobs:
           path: state/catalogue-shadow/sealed.bin
           key: ${{ steps.checkpoint.outputs.cache_key }}
           fail-on-cache-miss: true
-      - name: Verify the combined image and remove the private temporary files
+      - name: Stage and encrypt the verified cutover image
         env:
           JOBBIE_CATALOGUE_KEY: ${{ secrets.CATALOGUE_SHADOW_KEY }}
+          RECIPIENT_CERT: ${{ inputs.recipient }}
         run: |
           umask 077
           directory="$(mktemp -d)"
           trap 'rm -rf -- "$directory"' EXIT
+          printf '%s\n' "$RECIPIENT_CERT" > "$directory/recipient.pem"
+          openssl x509 -in "$directory/recipient.pem" -noout
           python -m scripts.stage_catalogue_migration --output "$directory/verified.sqlite"
+          python - "$directory/verified.sqlite" <<'PY'
+          import sqlite3
+          import sys
+          with sqlite3.connect(sys.argv[1], isolation_level=None) as db:
+              if db.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+                  raise SystemExit("Turso export must use WAL mode")
+              busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+              if busy:
+                  raise SystemExit("Could not consolidate the cutover image")
+          PY
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in "$directory/verified.sqlite" -out "$RUNNER_TEMP/jobbie-cutover.cms" \
+            "$directory/recipient.pem"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-jobbie-cutover
+          path: ${{ runner.temp }}/jobbie-cutover.cms
+          if-no-files-found: error
+          retention-days: 1
