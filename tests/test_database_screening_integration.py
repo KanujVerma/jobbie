@@ -1,8 +1,11 @@
 """Combined local SQLite and injected screening checks; no external calls."""
 import json
 import sqlite3
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
+import pytest
 from cryptography.fernet import Fernet
 from src.database_state import DatabaseState
 from src.screening_gate import ScreeningGate
@@ -74,6 +77,128 @@ def test_explicit_internship_is_excluded_before_screening(tmp_path, monkeypatch)
     object.__setattr__(item, 'employment_type', 'internship')
     assert main.do_run(args, database=store, screening=gate()) == 0
     session.post.assert_not_called()
+    sender.send_job_alert.assert_not_called()
+
+
+_INTERNSHIP = "As our platform engineering intern, you'll build deployment tools in Python and SQL."
+_POOL = 'We consider applications for several teams. A current vacancy or interview is not guaranteed.'
+
+
+@pytest.mark.parametrize(('title', 'description', 'reason', 'detail_only'), [
+    pytest.param('Software Engineer, New Grad', _INTERNSHIP, 'full_time_internship_conflict', False,
+                 id='board-conflict'),
+    pytest.param('Software Engineer, New Grad', _INTERNSHIP, 'full_time_internship_conflict', True,
+                 id='detail-conflict'),
+    pytest.param('Software Engineer I', _POOL, 'recruiting_pool_no_confirmed_opening', False,
+                 id='board-pool'),
+    pytest.param('Software Engineer I', _POOL, 'recruiting_pool_no_confirmed_opening', True,
+                 id='detail-pool'),
+    pytest.param('Software Engineering | Expression of Interest', 'We would like to hear from you.',
+                 'recruiting_pool_no_confirmed_opening', False, id='pool-title'),
+])
+def test_source_hold_stays_in_review_for_network_employers(
+    tmp_path, monkeypatch, title, description, reason, detail_only,
+):
+    from src.discord_feedback import AlertPreferences, FeedbackConfig, _employer_key, _missed_results
+
+    body = jev_payload()
+    body['answers']['profile_fit'].update(
+        choice='weak', confidence=1.0, probabilities={'strong': 0.0, 'weak': 1.0, 'unknown': 0.0})
+    main, _, _, item, sender, args, _, store, session, gate = prepare(
+        tmp_path, monkeypatch, response=Response(200, body))
+    main.load_config('unused').companies[0]['network_priority'] = True
+    monkeypatch.setenv('JOBBIE_DISCORD_FEEDBACK_READY', 'true')
+    monkeypatch.setattr(FeedbackConfig, 'from_environment', lambda: object())
+    monkeypatch.setattr('src.discord_feedback.load_alert_preferences',
+                        lambda _: AlertPreferences({('employer', _employer_key(item.company)): 'more'}))
+    sender.send_job_alert.return_value = True
+    detail_reads = []
+
+    class Adapter:
+        complete_scan_evidence = True
+
+        def __init__(self, *args, **kwargs):
+            self.fetch_errors = []
+
+        def fetch(self):
+            yield replace(item, title=title,
+                          raw_text='US software engineering' if detail_only else description,
+                          employment_type='full_time', description_complete=not detail_only)
+
+        def enrich_for_screening(self, job):
+            detail_reads.append(job.id)
+            return replace(job, raw_text=description, description_complete=True)
+
+    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert session.post.call_count == 0
+    assert sender.send_job_alert.call_count == 0
+    assert detail_reads == ([item.id] if detail_only else [])
+    state, _ = store.load()
+    retained = state['review_queue'][item.id]
+    assert retained['network_priority'] is True
+    assert retained['raw_text'] == description
+    assert any(reason in value.lower() for value in retained['reasons'])
+    assert _missed_results(state, datetime.now(timezone.utc)) == ([], [])
+
+    if detail_only:
+        clock = MagicMock(wraps=datetime)
+        clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=2)
+        monkeypatch.setattr(main, 'datetime', clock)
+        assert main.do_run(args, database=store, screening=gate()) == 0
+        next_state, _ = store.load()
+        assert next_state['review_queue'][item.id]['reasons'] == retained['reasons']
+        assert next_state['review_queue'][item.id]['raw_text'] == description
+        assert detail_reads == [item.id]
+
+
+@pytest.mark.parametrize('description', [
+    'This is an open full-time role. A past internship is helpful. You will mentor interns.',
+    'A current full-time position on our platform team. Help plan for future headcount.',
+    'This is an open position. Experience as an intern counts. An interview is not guaranteed.',
+    "As our team welcomes an intern, you'll help mentor them. This is a full-time opening.",
+])
+def test_current_full_time_vacancy_reaches_screening(tmp_path, monkeypatch, description):
+    main, _, _, item, sender, args, _, store, session, gate = prepare(tmp_path, monkeypatch)
+    object.__setattr__(item, 'employment_type', 'full_time')
+    object.__setattr__(item, 'description_complete', True)
+    object.__setattr__(item, 'raw_text', description)
+    sender.send_job_alert.return_value = True
+
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert session.post.call_count == 1
+    assert sender.send_job_alert.call_count == 1
+    assert item.id not in store.load()[0]['review_queue']
+
+
+def test_source_hold_replaces_an_existing_near_miss(tmp_path, monkeypatch):
+    from src.discord_feedback import AlertPreferences, FeedbackConfig, _missed_results
+
+    body = jev_payload()
+    body['answers']['profile_fit'].update(
+        choice='weak', confidence=1.0, probabilities={'strong': 0.0, 'weak': 1.0, 'unknown': 0.0})
+    main, _, _, item, sender, args, _, store, session, gate = prepare(
+        tmp_path, monkeypatch, response=Response(200, body))
+    monkeypatch.setenv('JOBBIE_DISCORD_FEEDBACK_READY', 'true')
+    monkeypatch.setattr(FeedbackConfig, 'from_environment', lambda: object())
+    monkeypatch.setattr('src.discord_feedback.load_alert_preferences', lambda _: AlertPreferences({}))
+    object.__setattr__(item, 'employment_type', 'full_time')
+    object.__setattr__(item, 'description_complete', True)
+    object.__setattr__(item, 'raw_text', 'Open full-time software engineering job with Python and SQL.')
+    screening = gate()
+    screening.profile['skills'] = ['Python', 'SQL']
+    assert main.do_run(args, database=store, screening=screening) == 0
+    embeds, controls = _missed_results(store.load()[0], datetime.now(timezone.utc))
+    assert [entry['url'] for entry in embeds] == [item.url]
+    assert controls
+
+    object.__setattr__(item, 'raw_text', _POOL)
+    assert main.do_run(args, database=store, screening=screening) == 0
+    state, _ = store.load()
+    assert _missed_results(state, datetime.now(timezone.utc)) == ([], [])
+    assert state['review_queue'][item.id]['raw_text'] == _POOL
+    assert 'SOURCE_RECRUITING_POOL_NO_CONFIRMED_OPENING' in state['review_queue'][item.id]['reasons'][0]
+    assert session.post.call_count == 1
     sender.send_job_alert.assert_not_called()
 
 

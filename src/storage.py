@@ -242,7 +242,7 @@ def record_review_job(
             entry["department"] = job.department
         if job.category and not entry.get("category"):
             entry["category"] = job.category
-        if job.raw_text and not entry.get("raw_text"):
+        if job.raw_text and (job.description_complete is True or not entry.get("raw_text")):
             entry["raw_text"] = job.raw_text
 
 

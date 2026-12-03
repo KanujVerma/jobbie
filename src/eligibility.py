@@ -37,6 +37,8 @@ REASON_EXPERIENCE_PATHWAY_UNKNOWN = "EXPERIENCE_PATHWAY_UNKNOWN"
 REASON_LOCATION_UNKNOWN = "LOCATION_UNKNOWN"
 REASON_WORK_AUTH_UNKNOWN = "WORK_AUTH_UNKNOWN"
 REASON_FULL_TIME_UNSPECIFIED = "FULL_TIME_UNSPECIFIED"
+REASON_RECRUITING_POOL = "SOURCE_RECRUITING_POOL_NO_CONFIRMED_OPENING"
+REASON_EMPLOYMENT_CONFLICT = "SOURCE_FULL_TIME_INTERNSHIP_CONFLICT"
 
 REASON_CONFIRMED_NEW_GRAD = "CONFIRMED_NEW_GRAD"
 REASON_ENTRY_LEVEL_TITLE = "ENTRY_LEVEL_TITLE"
@@ -173,6 +175,25 @@ _NEW_GRAD_PATTERN = _NEW_GRAD_TITLE_PATTERN
 
 _INTERN_TITLE_PATTERN = re.compile(
     r"\b(?:intern(?:ship)?|co-?op|student (?:intern|placement|trainee))\b",
+    re.IGNORECASE,
+)
+
+_POOL_TYPE = r"(?:talent (?:community|pool|network)|expressions? of interest|general application)"
+_POOL_TITLE = re.compile(
+    r"(?:^|[|:(–—-]\s*)(?:join (?:our |the )?)?" + _POOL_TYPE
+    + r"(?=\s*(?:$|[|:()–—-]))", re.IGNORECASE,
+)
+_POOL_DESCRIPTION = re.compile(
+    r"\bthis\s+(?:posting|listing|application)\s+is\s+(?:an?\s+)?" + _POOL_TYPE + r"\b"
+    r"|\bthis(?:\s+(?:posting|listing|application))?\s+is\s+not\s+(?:an?\s+)?"
+    r"(?:active|current|specific)\s+(?:job\s+)?(?:opening|vacancy)\b"
+    r"|\b(?:an?\s+)?(?:immediate|current|specific)\s+(?:job\s+)?(?:opening|vacancy)"
+    r"(?:\s+or\s+(?:an?\s+)?interview)?\s+is\s+not\s+guaranteed(?=\s*(?:[.!?]|$))",
+    re.IGNORECASE,
+)
+_APPLICANT_INTERNSHIP = re.compile(
+    r"(?:^|[.!?\n])\s*as\s+(?:our|an?)\s+(?:(?!an?\b|the\b)[\w-]+\s+){0,4}intern\s*,\s*you\b"
+    r"|\bthis(?:\s+(?:role|position))?\s+is\s+an?\s+(?:(?:paid|unpaid|summer)\s+)?internship\b",
     re.IGNORECASE,
 )
 
@@ -333,11 +354,26 @@ def _is_us_location(location: str, raw_text: str) -> tuple[bool, bool, bool, str
     return False, False, False, "Location unconfirmed"
 
 
+def source_review_reason(job: Job) -> str | None:
+    """Recognize explicit vacancy and employment conflicts on the employer posting."""
+    raw = job.raw_text or ""
+    if _POOL_TITLE.search(job.title or "") or _POOL_DESCRIPTION.search(raw):
+        return REASON_RECRUITING_POOL
+    if job.employment_type == "full_time" and _APPLICANT_INTERNSHIP.search(raw):
+        return REASON_EMPLOYMENT_CONFLICT
+    return None
+
+
 def classify_eligibility(job: Job, filters: dict | None = None) -> EligibilityVerdict:
     """
     Deterministic evaluation of job eligibility for a December 2026 CS graduate
     seeking full-time US software engineering roles starting January 2027 onward.
     """
+    source_reason = source_review_reason(job)
+    if source_reason:
+        return EligibilityVerdict(job.id, POLICY_VERSION, "needs_review", "unknown", "unknown",
+                                  (source_reason,), (), ())
+
     title = job.title or ""
     title_lower = title.lower()
     raw = job.raw_text or ""
