@@ -85,21 +85,24 @@ checks for one page and meaningful searchable text, and returns the paths and ha
 can render compatible templates from a local cache when pdfLaTeX is unavailable. Choose a new
 output path in an owner-controlled directory outside Git checkouts. The original LaTeX stays in place.
 
-For tailoring, add a standalone `% JOBBIE_ACCOMPLISHMENTS` line inside a LaTeX bullet list in
-the template. Supply `--resume-accomplishments /private/accomplishments.json` with a JSON
-object mapping short IDs to approved, plain-text accomplishments. For example,
-`{"queues":"Built Python queues for the lab's reporting workflow."}`. Set the file to mode
-`600`. Jobbie selects up to four relevant items based on the verified posting, renders them verbatim
-as bullets, and checks that they can be extracted in the same order. It saves an owner-only
-`.tex` beside the PDF and reports selected and omitted IDs for review. Keep the output beside
-the template if it depends on relative local assets.
+Add `--tailor-resume` to prioritize bullets already in your LaTeX résumé. It recognizes
+`\resumeItem{...}` entries inside `\resumeItemListStart` and `\resumeItemListEnd` in Experience
+and Projects sections. It keeps every bullet under its original heading, preserves the other
+sections, and checks that the extracted words are preserved after reordering. The receipt
+lists each changed group's original and updated bullet IDs.
 
-Local tailoring uses keyword overlap. Add `--tailoring-model` to let GPT-6.2 Sol select and order
-the approved IDs through the existing configured OpenAI integration. This sends the public
-job title and description and the approved accomplishment text to OpenAI. The existing validated
-reasoning settings, spending controls and matching bound credential must already be in place.
-An unavailable provider or invalid selection stops that run. The local path stays available by
-omitting the flag.
+For a custom bullet list, add a standalone `% JOBBIE_ACCOMPLISHMENTS` line inside the list
+and use `--resume-accomplishments /private/accomplishments.json`. The file must be an owner-only
+JSON object mapping short IDs to approved plain-text accomplishments, such as
+`{"queues":"Built Python queues for the lab's reporting workflow."}`. Jobbie selects up to
+four items, checks that their text can be extracted in order, and reports selected and omitted IDs.
+
+Both tailoring modes save an owner-only `.tex` beside the PDF. Keep the output beside the
+template if it depends on relative local assets. Local tailoring uses keyword overlap.
+Add `--tailoring-model` to send the verified public job title and description and the candidate
+bullet text to GPT-6.2 Sol for ranking. The reasoning configuration, spending controls and
+matching credential binding must already be verified. Jobbie saves provider cooldowns in the
+private ledger and stops the model run on failed validation, a cooldown, or an invalid selection.
 
 Add `--profile-file /private/profile.json` to include supplied facts for form filling. CLI output
 can contain private information. These commands prepare files locally and stop before submission.

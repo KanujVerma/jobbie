@@ -316,7 +316,10 @@ class Screeners:
         result = _responses_object(body, model=REASONING_MODEL)
         if result is None or set(result) != {"selected_ids"}:
             return "invalid", None, None
-        return "ok", result["selected_ids"], body["model"]
+        reported = body["model"]
+        if not re.fullmatch(re.escape(REASONING_MODEL) + r"(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?", reported):
+            return "invalid", None, None
+        return "ok", result["selected_ids"], reported
 
     def _reason(self, evidence, config):
         if not (config.openai_token and config.openai_budget_verified and config.reasoning_validated

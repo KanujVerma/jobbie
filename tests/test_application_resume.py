@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 
 import pytest
 import responses
@@ -76,8 +77,9 @@ companies:
                 network(http)
             with pytest.raises(SystemExit) as result:
                 main.main()
-        with closing(sqlite3.connect(db_path, isolation_level=None)) as db:
-            assert AtomicState(db).load()[0] == state_expected
+        if state_expected is not None:
+            with closing(sqlite3.connect(db_path, isolation_level=None)) as db:
+                assert AtomicState(db).load()[0] == state_expected
         return result.value.code, capsys.readouterr()
 
     return run, db_path, state
@@ -175,15 +177,14 @@ def configure_resume_model(apply_resume, monkeypatch):
     token, version, key = "synthetic-token", "test-v1", Fernet.generate_key()
     monkeypatch.setenv("OPENAI_API_KEY", token)
     monkeypatch.setenv("JOBBIE_OPENAI_BUDGET_VERIFIED", "true")
-    monkeypatch.setenv("JOBBIE_OPENAI_RESPONSES_VALIDATED", "true")
-    monkeypatch.setenv("JOBBIE_OPENAI_RESPONSES_VALIDATED_POLICY", POLICY)
     monkeypatch.setenv("JOBBIE_OPENAI_REASONING_VALIDATED", "true")
     monkeypatch.setenv("JOBBIE_OPENAI_REASONING_VALIDATED_POLICY", POLICY)
     monkeypatch.setenv("JOBBIE_OPENAI_REASONING_CREDENTIAL_VERSION", version)
     monkeypatch.setenv("JOBBIE_SCREENING_CACHE_KEY", key.decode())
-    monkeypatch.setenv("JOBBIE_SCREENING_PROFILE_VERSION", "synthetic")
-    monkeypatch.setenv("JOBBIE_SCREENING_PROFILE_JSON", '{"skills":["private synthetic screening profile"]}')
-    monkeypatch.delenv("JOBBIE_SCREENING_PROFILE_FILE", raising=False)
+    for setting in ("JOBBIE_JEV_VALIDATED", "JOBBIE_OPENAI_RESPONSES_VALIDATED",
+                    "JOBBIE_OPENAI_DECISIONS_VALIDATED", "JOBBIE_SCREENING_PROFILE_FILE",
+                    "JOBBIE_SCREENING_PROFILE_JSON", "JOBBIE_SCREENING_PROFILE_VERSION"):
+        monkeypatch.delenv(setting, raising=False)
 
     def bind():
         config = ScreeningConfig(openai_token=token, openai_budget_verified=True, reasoning_validated=True,
@@ -200,7 +201,7 @@ def configure_resume_model(apply_resume, monkeypatch):
 
 
 def _model_result(*selected):
-    return {"status": "completed", "model": "gpt-6.2-sol-fixture",
+    return {"status": "completed", "model": "gpt-6.2-sol-2026-12-02",
             "output": [{"type": "message", "content": [
                 {"type": "output_text", "text": json.dumps({"selected_ids": selected})},
             ]}]}
@@ -237,7 +238,7 @@ def test_apply_model_ranks_only_approved_ids(
     assert code == 0, captured.err
     receipt = json.loads(captured.out)["resume"]["tailoring"]
     assert receipt == {"method": "openai", "requested_model": "gpt-6.2-sol",
-                       "reported_model": "gpt-6.2-sol-fixture", "selected_ids": ["deploy", "queues"],
+                       "reported_model": "gpt-6.2-sol-2026-12-02", "selected_ids": ["deploy", "queues"],
                        "omitted_ids": ["poster"]}
     text = subprocess.check_output(["pdftotext", str(dest), "-"], text=True)
     assert text.index("Deployed Python") < text.index("Built Python")
@@ -272,3 +273,176 @@ def test_tailoring_preserves_an_existing_editable_source(apply_resume, resume_in
     code, captured = run("--resume", base, "--resume-output", dest, "--resume-accomplishments", facts)
     assert code == 1 and "no existing LaTeX source" in captured.err
     assert editable.read_text() == "Existing draft" and not dest.exists()
+
+
+ORIGINAL_TEMPLATE = r"""\documentclass{article}
+\input{glyphtounicode}
+\pdfgentounicode=1
+\newcommand{\resumeItemListStart}{\begin{itemize}}
+\newcommand{\resumeItemListEnd}{\end{itemize}}
+\newcommand{\resumeItem}[1]{\item #1}
+\begin{document}
+\section{Education}
+\resumeItemListStart
+\resumeItem{Completed a bachelor's degree in computing at North Example University.}
+\resumeItemListEnd
+\section{Technical Skills}
+\resumeItemListStart
+\resumeItem{Research documentation and reproducible analysis.}
+\resumeItem{Python services and PostgreSQL reporting queues.}
+\resumeItem{Technical writing for lab volunteers.}
+\resumeItemListEnd
+\section{Experience}
+\subsection*{North Lab}
+\resumeItemListStart
+\resumeItem{Presented an operations poster to the research club.}
+% Synthetic inter-item comment.
+\resumeItem{Built \textbf{Python {\emph{queues}}} for reporting,
+  improving throughput by 20\%.}
+\resumeItem{Documented onboarding steps for new lab volunteers.}
+\resumeItemListEnd
+\subsection*{South Studio}
+\resumeItemListStart
+\resumeItem{Presented research findings to the design team.}
+\resumeItem{Maintained \texttt{PostgreSQL} services for internal records.}
+\resumeItemListEnd
+\section{Projects}
+\subsection*{Notebook}
+\resumeItemListStart
+\resumeItem{Prepared synthetic sample data for demonstrations.}
+\resumeItem{Automated Python reporting for a university lab.}
+\resumeItem{Collected requirements from student researchers.}
+\resumeItemListEnd
+\subsection*{Translation}
+\resumeItemListStart
+\resumeItem{Edited public translations for a student organization.}
+\resumeItem{Maintained cultural archives for a student organization.}
+\resumeItemListEnd
+\end{document}
+"""
+
+
+@pytest.mark.skipif(not all(shutil.which(x) for x in ("pdflatex", "pdfinfo", "pdftotext")),
+                    reason="requires local pdfLaTeX and Poppler")
+@pytest.mark.parametrize("mode", ["local", "openai"])
+def test_apply_tailors_original_bullets_within_their_groups(
+    apply_resume, configure_resume_model, tmp_path, mode,
+):
+    run, _, _ = apply_resume
+    bind, _, state = configure_resume_model
+    template = tmp_path / "owner.tex"
+    template.write_text(ORIGINAL_TEMPLATE)
+    dest = tmp_path / "original-tailored.pdf"
+    options = ["--resume", template, "--resume-output", dest, "--tailor-resume"]
+    network = None
+    if mode == "openai":
+        bind()
+        options.append("--tailoring-model")
+
+        def network(http):
+            def reply(request):
+                payload = json.loads(request.body)
+                data = json.loads(payload["input"][1]["content"])
+                candidates = data["approved_accomplishments"]
+                assert candidates["group-3-item-2"] == "Built Python queues for reporting, improving throughput by 20%."
+                assert "group-1-item-1" not in candidates
+                assert "group-2-item-2" not in candidates
+                result = _model_result("group-5-item-2", "group-4-item-2", "group-3-item-2")
+                return 200, {}, json.dumps(result)
+
+            http.add_callback(responses.POST, RESPONSES_URL, callback=reply, content_type="application/json")
+
+    code, captured = run(*options, network=network, state_expected=state)
+    assert code == 0, captured.err
+    receipt = json.loads(captured.out)["resume"]
+    assert [group["group"] for group in receipt["tailoring"]["reordered_groups"]] == [3, 4, 5]
+    assert template.read_text() == ORIGINAL_TEMPLATE
+    editable = dest.with_suffix(".tex").read_text()
+    assert r"\resumeItem{Built \textbf{Python {\emph{queues}}} for reporting," in editable
+    text = " ".join(subprocess.check_output(["pdftotext", str(dest), "-"], text=True).split())
+    assert text.index("Research documentation") < text.index("Python services and PostgreSQL reporting queues")
+    assert text.index("North Lab") < text.index("Built Python queues") < text.index("Presented an operations poster")
+    assert text.index("Documented onboarding steps") < text.index("South Studio")
+    assert text.index("South Studio") < text.index("Maintained PostgreSQL services") < text.index("Presented research findings")
+    assert text.index("Notebook") < text.index("Automated Python reporting") < text.index("Prepared synthetic sample data")
+    assert text.index("Translation") < text.index("Edited public translations") < text.index("Maintained cultural archives")
+
+
+def test_apply_rejects_unsupported_bullet_structure(apply_resume, tmp_path):
+    run, _, _ = apply_resume
+    template = tmp_path / "broken.tex"
+    template.write_text(ORIGINAL_TEMPLATE.replace(r"\resumeItem{Built", r"\item{Built"))
+    dest = tmp_path / "rejected-layout.pdf"
+    code, captured = run("--resume", template, "--resume-output", dest, "--tailor-resume")
+    assert code == 1 and "Unsupported LaTeX bullet layout" in captured.err
+    assert not dest.exists() and not dest.with_suffix(".tex").exists()
+
+
+@pytest.mark.parametrize(("override", "value", "expected"), [
+    ("JOBBIE_OPENAI_BUDGET_VERIFIED", "false", "verified spending controls"),
+    ("JOBBIE_OPENAI_REASONING_VALIDATED_POLICY", "another-policy", "validated GPT-6.2 Sol"),
+    ("OPENAI_API_KEY", "replacement-token", "bound OpenAI credential"),
+])
+def test_model_refuses_unapproved_configuration(
+    apply_resume, resume_inputs, configure_resume_model, monkeypatch, tmp_path, override, value, expected,
+):
+    run, _, _ = apply_resume
+    bind, _, state = configure_resume_model
+    bind()
+    monkeypatch.setenv(override, value)
+    base, facts = resume_inputs
+    dest = tmp_path / "blocked.pdf"
+    code, captured = run("--resume", base, "--resume-output", dest, "--resume-accomplishments",
+                         facts, "--tailoring-model", state_expected=state)
+    assert code == 1 and expected in captured.err
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.2-sol-pro"])
+def test_model_refuses_a_response_from_another_model(
+    apply_resume, resume_inputs, configure_resume_model, tmp_path, model,
+):
+    run, _, _ = apply_resume
+    bind, _, state = configure_resume_model
+    bind()
+    base, facts = resume_inputs
+    dest = tmp_path / "wrong-model.pdf"
+    result = _model_result("deploy")
+    result["model"] = model
+
+    def network(http):
+        http.post(RESPONSES_URL, json=result)
+
+    code, captured = run("--resume", base, "--resume-output", dest, "--resume-accomplishments",
+                         facts, "--tailoring-model", network=network, state_expected=state)
+    assert code == 1 and "(invalid)" in captured.err
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("retry_after", [None, "120"])
+def test_model_cooldown_is_persisted_and_blocks_the_next_apply(
+    apply_resume, resume_inputs, configure_resume_model, tmp_path, retry_after,
+):
+    run, db_path, _ = apply_resume
+    bind, _, state = configure_resume_model
+    bind()
+    base, facts = resume_inputs
+    dest = tmp_path / "limited.pdf"
+    args = ("--resume", base, "--resume-output", dest, "--resume-accomplishments", facts, "--tailoring-model")
+
+    def network(http):
+        http.post(RESPONSES_URL, status=429, headers={"Retry-After": retry_after} if retry_after else {})
+
+    code, captured = run(*args, network=network, state_expected=None)
+    assert code == 1 and "(rate_limited)" in captured.err
+    with closing(sqlite3.connect(db_path, isolation_level=None)) as db:
+        persisted, _ = AtomicState(db).load()
+    deadline = persisted["screening_provider_limits"][RESPONSES_URL]
+    if retry_after:
+        assert 0 < deadline - time.time() <= int(retry_after)
+    else:
+        assert deadline is None
+    assert {key: value for key, value in persisted.items() if key != "screening_provider_limits"} == state
+    code, captured = run(*args, state_expected=persisted)
+    assert code == 1 and "(rate_limited)" in captured.err
+    assert not dest.exists() and not dest.with_suffix(".tex").exists()

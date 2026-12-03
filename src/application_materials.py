@@ -1,4 +1,5 @@
 """Prepare and validate local application materials."""
+from collections import Counter
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import tempfile
 import unicodedata
 
 from src.private_files import _token_from_file
+from src.resume_template import original_bullet_groups, prioritize_original_bullets
 from src.screening_providers import REASONING_MODEL, _input_ok
 from src.turso_migration import _unique_pairs
 
@@ -121,34 +123,40 @@ def _approved_accomplishments(path):
     return facts
 
 
-def _local_selection(opening, facts):
+def _local_selection(opening, facts, limit):
     role_terms = {word for word in _resume_words(opening["title"] + " " + opening["description"])
                   if len(word) >= 3 and word not in _COMMON_WORDS}
     scores = {key: len(role_terms.intersection(_resume_words(line))) for key, line in facts.items()}
     ranked = sorted(scores, key=scores.get, reverse=True)
-    return [key for key in ranked[:_MAX_SELECTED] if scores[key]], {"method": "local"}
+    return [key for key in ranked[:limit] if scores[key]], {"method": "local"}
 
 
-def _model_selection(opening, facts, state):
-    from src.screening_runtime import configured_screening
+def model_resume_selection(opening, facts, limit, *, state, persist):
+    import requests
+    from src.screening_providers import Screeners
+    from src.screening_runtime import configure_resume_reasoning
 
-    try:
-        gate = configured_screening()
-        bound = gate.configure_bound_reasoning(state)
-    except (OSError, ValueError):
-        bound = False
-    if not bound:
-        raise ValueError("Tailoring requires an existing verified, bound OpenAI credential.")
     job = {"title": opening["title"], "description": opening["description"]}
-    status, selected, reported = gate.screener.select_resume_accomplishments(
-        job, facts, gate.config, limit=_MAX_SELECTED,
-    )
+    with requests.Session() as session:
+        screener = Screeners(session=session)
+        config = configure_resume_reasoning(screener, state, persist)
+        status, selected, reported = screener.select_resume_accomplishments(job, facts, config, limit=limit)
     if status != "ok":
         raise ValueError(f"OpenAI tailoring did not return a usable result ({status}).")
     return selected, {"method": "openai", "requested_model": REASONING_MODEL, "reported_model": reported}
 
 
-def verified_resume(source, output=None, *, opening=None, accomplishments=None, model_state=None):
+def _select_tailoring(opening, facts, limit, ranker):
+    selected, details = ranker(opening, facts, limit)
+    if (not isinstance(selected, list) or len(selected) > limit
+            or any(not isinstance(key, str) or key not in facts for key in selected)
+            or len(set(selected)) != len(selected)):
+        raise ValueError("Tailoring did not select a valid set of approved accomplishments.")
+    return selected, details
+
+
+def verified_resume(source, output=None, *, opening=None, accomplishments=None, tailor_original=False,
+                    ranker=_local_selection):
     """Verify an existing PDF or render an owner template and keep its LaTeX source."""
     try:
         source = Path(source).expanduser().resolve(strict=True)
@@ -160,7 +168,8 @@ def verified_resume(source, output=None, *, opening=None, accomplishments=None, 
         raise ValueError("Choose a LaTeX source or an existing PDF.")
     if bool(output) != (suffix == ".tex"):
         raise ValueError("Provide --resume-output only when rendering a LaTeX source.")
-    if accomplishments and not output:
+    tailored = bool(accomplishments) or tailor_original
+    if tailored and not output:
         raise ValueError("Tailoring requires a LaTeX template and new output.")
     source_hash = hashlib.sha256(source_data).hexdigest()
     if not output:
@@ -171,8 +180,8 @@ def verified_resume(source, output=None, *, opening=None, accomplishments=None, 
                 "pdf_sha256": source_hash, "pages": 1, "extracted_words": len(text.split())}
 
     dest = _new_output(output)
-    source_dest = dest.with_suffix(".tex") if accomplishments else source
-    if accomplishments and os.path.lexists(source_dest):
+    source_dest = dest.with_suffix(".tex") if tailored else source
+    if tailored and os.path.lexists(source_dest):
         raise ValueError("Choose an output basename with no existing LaTeX source.")
     tailoring = None
     required_text = []
@@ -182,20 +191,21 @@ def verified_resume(source, output=None, *, opening=None, accomplishments=None, 
         if len(_MARKER.findall(template)) != 1:
             raise ValueError("Place one standalone % JOBBIE_ACCOMPLISHMENTS marker inside the template's bullet list.")
         facts = _approved_accomplishments(accomplishments)
-        if model_state is None:
-            selected, details = _local_selection(opening, facts)
-        else:
-            selected, details = _model_selection(opening, facts, model_state)
-        if selected == []:
+        selected, details = _select_tailoring(opening, facts, _MAX_SELECTED, ranker)
+        if not selected:
             raise ValueError("No relevant approved accomplishments were selected.")
-        if (not isinstance(selected, list) or len(selected) > _MAX_SELECTED
-                or any(not isinstance(key, str) or key not in facts for key in selected)
-                or len(set(selected)) != len(selected)):
-            raise ValueError("Tailoring did not select a valid set of approved accomplishments.")
         required_text = [facts[key].strip() for key in selected]
         items = "\n".join(r"\item " + line.translate(_TEX_ESCAPES) for line in required_text)
         rendered_data = _MARKER.sub(lambda _: items, template).encode("utf-8")
         tailoring = {**details, "selected_ids": selected, "omitted_ids": [key for key in facts if key not in selected]}
+    elif tailor_original:
+        template = source_data.decode("utf-8")
+        groups = original_bullet_groups(template)
+        facts = {bullet.id: bullet.text for bullets in groups.values() for bullet in bullets}
+        selected, details = _select_tailoring(opening, facts, len(facts), ranker)
+        reordered, changes = prioritize_original_bullets(template, groups, selected)
+        rendered_data = reordered.encode("utf-8")
+        tailoring = {**details, "selected_ids": selected, "reordered_groups": changes}
 
     with tempfile.TemporaryDirectory(prefix=".jobbie-resume-", dir=dest.parent) as directory:
         staged_tex = Path(directory) / "resume.tex"
@@ -204,13 +214,22 @@ def verified_resume(source, output=None, *, opening=None, accomplishments=None, 
         engine = _compile(staged_tex, source.parent)
         pdf = staged_tex.with_suffix(".pdf")
         text = _pdf_text(pdf, generated=True, required_text=required_text)
+        if tailor_original and rendered_data != source_data:
+            original = Path(directory) / "original" / "resume.tex"
+            original.parent.mkdir(mode=0o700)
+            original.write_bytes(source_data)
+            _compile(original, source.parent)
+            original_text = _pdf_text(original.with_suffix(".pdf"), generated=True)
+            if Counter(_resume_words(text)) != Counter(_resume_words(original_text)):
+                raise ValueError("Tailoring changed the extractable text. Review the original layout.")
+
         if source.read_bytes() != source_data or staged_tex.read_bytes() != rendered_data:
             raise ValueError("The LaTeX source changed during preparation.")
         pdf_hash = hashlib.sha256(pdf.read_bytes()).hexdigest()
         pdf.chmod(0o600)
         linked_source = False
         try:
-            if accomplishments:
+            if tailored:
                 os.link(staged_tex, source_dest)
                 linked_source = True
             os.link(pdf, dest)

@@ -1180,8 +1180,27 @@ def cmd_owner_action(args, *, database=None) -> int:
                 except ApplicationUnavailable as error:
                     print(str(error), file=sys.stderr)
                     return 1
-                resources.close()  # Local document preparation does not need the scanner's writer lock.
-                from src.application_materials import application_facts, verified_resume
+                from src.application_materials import application_facts, model_resume_selection, verified_resume
+
+                resume_options = {}
+                if getattr(args, "tailoring_model", False):
+                    def rank_for_resume(opening, facts, limit):
+                        try:
+                            model_state, model_revision = database.load()
+
+                            def persist_model_limits():
+                                nonlocal model_revision
+                                model_revision = database.save(model_state, model_revision)
+
+                            return model_resume_selection(
+                                opening, facts, limit, state=model_state, persist=persist_model_limits,
+                            )
+                        finally:
+                            resources.close()
+
+                    resume_options["ranker"] = rank_for_resume
+                else:
+                    resources.close()  # Local document preparation does not need the scanner's writer lock.
                 try:
                     if getattr(args, "profile_file", None):
                         prepared["application_facts"] = application_facts(args.profile_file, prepared)
@@ -1189,7 +1208,7 @@ def cmd_owner_action(args, *, database=None) -> int:
                         prepared["resume"] = verified_resume(
                             args.resume, args.resume_output, opening=prepared,
                             accomplishments=getattr(args, "resume_accomplishments", None),
-                            model_state=state if getattr(args, "tailoring_model", False) else None,
+                            tailor_original=getattr(args, "tailor_resume", False), **resume_options,
                         )
                 except ValueError as error:
                     print(str(error), file=sys.stderr)
@@ -1353,8 +1372,11 @@ def main():
                               help="Record that you already submitted this application")
     apply_parser.add_argument("--resume", help="Existing private résumé PDF or LaTeX source")
     apply_parser.add_argument("--resume-output", help="New private PDF path for a LaTeX source")
-    apply_parser.add_argument("--resume-accomplishments",
-                              help="Owner-only JSON of approved accomplishments for LaTeX tailoring")
+    tailoring_mode = apply_parser.add_mutually_exclusive_group()
+    tailoring_mode.add_argument("--tailor-resume", action="store_true",
+                                help="Prioritize original LaTeX bullets within their existing job or project")
+    tailoring_mode.add_argument("--resume-accomplishments",
+                                help="Owner-only JSON of approved accomplishments for LaTeX tailoring")
     apply_parser.add_argument("--tailoring-model", action="store_true",
                               help="Send approved accomplishments to the configured GPT-6.2 Sol API for ranking")
     apply_parser.add_argument("--questions", action="store_true", help="Read supported public application questions")
@@ -1453,14 +1475,15 @@ def main():
     args = parser.parse_args()
     if args.command == "apply":
         if args.confirm_submitted and any((args.resume, args.profile_file, args.resume_output,
-                                           args.resume_accomplishments, args.tailoring_model, args.questions)):
+                                           args.resume_accomplishments, args.tailor_resume,
+                                           args.tailoring_model, args.questions)):
             parser.error("Prepare documents separately from confirming submission.")
         if args.resume_output and not args.resume:
             parser.error("--resume-output requires --resume.")
-        if args.resume_accomplishments and not args.resume_output:
-            parser.error("--resume-accomplishments requires a LaTeX source and --resume-output.")
-        if args.tailoring_model and not args.resume_accomplishments:
-            parser.error("--tailoring-model requires --resume-accomplishments.")
+        if (args.resume_accomplishments or args.tailor_resume) and not args.resume_output:
+            parser.error("Tailoring requires a LaTeX source and --resume-output.")
+        if args.tailoring_model and not (args.resume_accomplishments or args.tailor_resume):
+            parser.error("--tailoring-model requires --tailor-resume or --resume-accomplishments.")
     setup_logging(verbose=getattr(args, "verbose", False))
 
     if args.command == "validate-config":
