@@ -921,6 +921,11 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     if ops_notifier and not getattr(args, "company", None):
         publish_operations(ops_notifier, ops_state, diag, state["companies"], lambda: write_state(state))
 
+    if database is not None and notifier is not None and not getattr(args, "dry_run", False):
+        from src.automatic_research import enrich_delivered_alert
+        enrich_delivered_alert(state, lambda: write_state(state), notifier, companies,
+                               company_filter=getattr(args, "company", None))
+
     # Backstop against silent death.
     if not any_company_succeeded:
         if companies_attempted == 0:

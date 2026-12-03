@@ -44,7 +44,7 @@ def test_alert_distinguishes_role_specific_interview_from_anecdote(monkeypatch):
              fact("interview_format", job_id=job.id, summary="Pair programming"),
              fact("candidate_experience", confidence="anecdotal", summary="Unverified account")]
     assert notifier.send_job_alert(job, research=notes)
-    assert {"name": "Interview format for this role", "value": "Pair programming",
+    assert {"name": "Interview format for this role", "value": "Pair programming\n[Source](<https://example.com/careers>)",
             "inline": False} in captured[0]["fields"]
     assert "Unverified account" not in str(captured[0])
 
@@ -67,7 +67,7 @@ def test_late_research_edits_the_receipted_message_without_creating_another(monk
     assert sender.refresh_alert(receipt, job.id, [note])
     assert patch.call_args.args[0].endswith("/messages/98765?thread_id=456")
     assert patch.call_args.kwargs["json"]["embeds"][0]["title"] == post.call_args.kwargs["json"]["embeds"][0]["title"]
-    assert patch.call_args.kwargs["json"]["embeds"][0]["fields"][-1]["value"] == "Pair programming"
+    assert patch.call_args.kwargs["json"]["embeds"][0]["fields"][-1]["value"] == "Pair programming\n[Source](<https://example.com/careers>)"
     assert sender.refresh_alert(receipt, job.id, [note])
     assert not module.Notifier("https://discord.com/api/webhooks/124/other").refresh_alert(receipt, job.id, [note])
     assert post.call_count == patch.call_count == 1

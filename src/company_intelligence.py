@@ -5,7 +5,8 @@ from src.adapters.public_board import public_https_url
 
 
 TOPICS = {"product", "funding", "team_size", "investors", "compensation", "equity",
-          "interview_format", "interview_difficulty", "candidate_experience"}
+          "interview_format", "interview_difficulty", "candidate_experience", "interview_preparation"}
+CONFIDENCE = {"employer_reported", "independently_reported", "anecdotal"}
 
 
 def _recent(value, today):
@@ -46,7 +47,8 @@ def save_research(state, company, job_id, document, *, today=None):
             raise ValueError("Unknown topic or mismatched job ID.")
         source = public_https_url(row.get("source_url"))
         confidence = row.get("confidence")
-        if not source or confidence not in ("employer_reported", "independently_reported", "anecdotal"):
+        allowed = {"inferred"} if key[1] == "interview_preparation" else CONFIDENCE
+        if not source or not isinstance(confidence, str) or confidence not in allowed:
             raise ValueError("Each fact needs a public source and a confidence label.")
         summary = row.get("summary")
         if not isinstance(summary, str) or not 1 <= len(summary.strip()) <= 500:

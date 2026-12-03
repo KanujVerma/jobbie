@@ -76,6 +76,10 @@ Use `./jobbie research "$job_id" "${db[@]}"` to read cached research. To add or 
 
 The application view includes the current notes. Initial job alerts can include cached employer-reported product and interview information without waiting for a research request.
 
+Once a private database scan has confirmed its alerts, it can research one recent alert per run using GPT-6 Luna and OpenAI web search. The request contains the employer, public posting details and any configured public careers link. Company facts are reused across openings. Preparation suggestions are labeled as inferences and cite a supporting fact. The original alert can be edited with cited employer-reported facts, and the private research view retains the full notes.
+
+Enable this only after verifying that the existing bound OpenAI credential supports Luna web search and that account controls prevent out-of-pocket charges. Set `JOBBIE_OPENAI_RESEARCH_VALIDATED_POLICY=public-research-v1` with the existing `JOBBIE_OPENAI_BUDGET_VERIFIED=true`, credential version and screening cache key. The scanner considers confirmed alerts from the last seven days. It shares the Responses API cooldown and skips another lookup for the same alert after an uncertain outcome. Dry runs and legacy JSON scans skip automatic research.
+
 #### Résumé preparation
 
 Add `--resume /private/resume.pdf` to `jobbie apply` to verify an existing PDF. To compile your own trusted

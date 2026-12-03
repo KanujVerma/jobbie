@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import requests
 
+from src.adapters.public_board import public_https_url
 from src.models import Job
 
 logger = logging.getLogger(__name__)
@@ -292,7 +293,11 @@ def _research_fields(research, job_id):
             note = next((entry for entry in eligible if entry.get("job_id") == job_id), eligible[0])
             label = "Company product" if topic == "product" else (
                 "Interview format for this role" if note.get("job_id") else "Company interview format")
-            fields.append({"name": label, "value": _safe_text(note["summary"], 250), "inline": False})
+            value = _safe_text(note["summary"], 250)
+            url = public_https_url(note.get("source_url"))
+            if url and len(url.encode("utf-16-le", "surrogatepass")) <= 1000:
+                value += f"\n[Source](<{url}>)"
+            fields.append({"name": label, "value": value, "inline": False})
     return fields
 
 
