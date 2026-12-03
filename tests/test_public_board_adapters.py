@@ -130,6 +130,14 @@ def test_greenhouse_full_description_post_identity_prospect_and_unknown_date():
 
 
 @responses.activate
+def test_ashby_uses_listing_when_apply_url_points_at_a_different_post():
+    data = payload('ashby')
+    row = data['jobs'][0]
+    row['applyUrl'] = 'https://jobs.ashbyhq.com/example/different-post/application'
+    assert first_job('ashby', data).url == row['jobUrl']
+
+
+@responses.activate
 def test_ashby_listed_only_multilocation_salary_and_last_published_label():
     job = first_job('ashby')
     assert job.id == 'Example::ashby::example:abc-101'

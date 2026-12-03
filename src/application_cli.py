@@ -92,6 +92,15 @@ def prepare_application(state, identity, config, http, adapters, *, questions=Fa
                     "research": cached_research(state, job.company, identity),
                     "description": job.raw_text, "description_complete": job.description_complete,
                     "submission_recorded_at": state.get("owner_actions", {}).get(identity, {}).get("submission_recorded_at")}
+            host = urlsplit(url).hostname
+            if source["adapter"] == "ashby" and host == "jobs.ashbyhq.com":
+                packet["autofill"] = ("On the Application tab, use Autofill from resume if offered. "
+                                      "Upload the verified PDF, then review the parsed fields and "
+                                      "answer any remaining employer questions before submitting.")
+            elif source["adapter"] == "greenhouse" and host in {"boards.greenhouse.io", "job-boards.greenhouse.io"}:
+                packet["autofill"] = ("If the form offers Autofill my application, use your existing "
+                                      "MyGreenhouse profile and review its saved resume and answers. "
+                                      "You can also complete the employer form directly.")
             if questions:
                 lookup = getattr(adapter, "application_questions", None)
                 if lookup is None:

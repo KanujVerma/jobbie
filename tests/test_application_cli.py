@@ -59,6 +59,7 @@ def test_prepare_requires_current_matching_employer_id_and_official_link():
         return prepare_application(state, "abc", config, None, {"ashby": Board})
 
     assert prepare()["application_url"] == url
+    assert "Autofill from resume" in prepare()["autofill"]
     assert "owner_actions" not in state
     for mismatch in [[], [replace(job, id="other")], [replace(job, url="https://example.org/elsewhere")]]:
         latest[:] = mismatch
