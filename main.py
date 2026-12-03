@@ -43,6 +43,7 @@ from src.http import HTTPClient, recover_workday_probe_deadlines
 from src.browser import BrowserClient
 from src.notifier import AlertRefreshUnavailable, Notifier
 from src.filtering import apply_filter_pipeline, apply_screening_prefilter
+from src.eligibility import source_review_reason
 from src.scheduler import run_loop
 from src.source_migration import apply_source_baseline, validate_source_revision
 from src.freshness import observe_scan, assess_freshness, source_key
@@ -52,6 +53,8 @@ from src.catalogue_cli import add_catalogue_parser, cmd_catalogue
 from src.catalogue_shadow import ShadowBridge
 from src.catalogue_operations import add_shadow_parser, cmd_shadow
 from contextlib import ExitStack
+
+_SOURCE_REVIEW_PREFIX = "source eligibility: needs_review: "
 
 
 def _register_database_close(resources, db):
@@ -662,13 +665,17 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             referral_status = str(company_cfg.get("referral_status", "unconfirmed" if is_network else "unavailable"))
 
             matched = []
+            pending_detail_review = set()
             review_count = 0
             excluded_count = 0
             filter_reasons = {}
             reason_counts = Counter()
             loop_now = datetime.now(timezone.utc)
             for job in fetched:
-                if screening is not None:
+                source_reason = source_review_reason(job)
+                if source_reason:
+                    filtered_job, reasons = None, [_SOURCE_REVIEW_PREFIX + source_reason]
+                elif screening is not None:
                     filtered_job, reasons = apply_screening_prefilter(job, discovery_filters)
                 else:
                     filtered_job, reasons = apply_filter_pipeline(job, discovery_filters, source_config)
@@ -680,7 +687,13 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                         referral_status=referral_status,
                     )
                     matched.append(filtered_job)
-                    if adapter_succeeded:
+                    prior_review = state.get("review_queue", {}).get(job.id, {})
+                    if job.description_complete is not True and any(
+                        reason.startswith(_SOURCE_REVIEW_PREFIX) for reason in prior_review.get("reasons", ())
+                    ):
+                        # A board summary cannot clear a hold from employer detail.
+                        pending_detail_review.add(job.id)
+                    elif adapter_succeeded:
                         remove_review_job(state, job.id)
                 else:
                     # Check why filtered_job was None
@@ -726,7 +739,6 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 "error": fetch_error,
                 "fetched": len(fetched),
                 "matched": len(matched),
-                "review": review_count,
                 "excluded": excluded_count,
                 "fetch_duration_seconds": fetch_duration,
                 "freshness_scan_complete": freshness_scan_complete,
@@ -753,6 +765,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             shadow.compare(company_cfg, matched, alert_candidates, projection, state)
 
             for job in matched:
+                if job.id in pending_detail_review:
+                    continue
                 if not adapter_succeeded:
                     record_review_job(state, job, ["source: partial scan; retained for manual discovery"], loop_now)
                 elif not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
@@ -774,9 +788,14 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     elif url_key in state.get("delivery_attempts", {}):
                         logger.warning("%s: delivery outcome unknown; reconciliation required before retry", cname)
                     else:
+                        pending_review = job.id in pending_detail_review
+                        if pending_review and screening is None:
+                            shadow.delivery(company_cfg, job, "skipped", now)
+                            continue
                         if screening is not None:
                             if notifier is None:
-                                record_review_job(state, job, ["screening: delivery unavailable"], loop_now)
+                                if not pending_review:
+                                    record_review_job(state, job, ["screening: delivery unavailable"], loop_now)
                                 shadow.delivery(company_cfg, job, "skipped", now)
                                 continue
                             enrich = getattr(adapter, 'enrich_for_screening', None)
@@ -785,14 +804,26 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                 if detailed_job is None:
                                     company_stats[cname]['screening_detail_failures'] = (
                                         company_stats[cname].get('screening_detail_failures', 0) + 1)
-                                    record_review_job(state, job, ["screening: employer detail unavailable"], loop_now)
+                                    if not pending_review:
+                                        record_review_job(state, job, ["screening: employer detail unavailable"], loop_now)
                                     shadow.delivery(company_cfg, job, "skipped", now)
                                     continue
                                 job = detailed_job
-                                if not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
-                                    record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
+                                source_reason = source_review_reason(job)
+                                if source_reason:
+                                    record_review_job(state, job, [_SOURCE_REVIEW_PREFIX + source_reason], loop_now)
+                                    review_count += 1
                                     shadow.delivery(company_cfg, job, "skipped", now)
                                     continue
+                            if pending_review:
+                                if job.description_complete is not True:
+                                    shadow.delivery(company_cfg, job, "skipped", now)
+                                    continue
+                                remove_review_job(state, job.id)
+                            if callable(enrich) and not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
+                                record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
+                                shadow.delivery(company_cfg, job, "skipped", now)
+                                continue
                             decision = screening.evaluate(job, state, lambda: write_state(state))
                             # Model latency must never extend the freshness window.
                             evidence = assess_freshness(state, job, datetime.now(timezone.utc))
@@ -872,6 +903,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             update_last_checked(cname, state, now)
             company_stats[cname].update({
                 "candidates": len(alert_candidates),
+                "review": review_count,
                 "alerted": alerted,
                 "acknowledged": len(actually_alerted),
                 "cap_suppressed": len(cap_suppressed_jobs),
