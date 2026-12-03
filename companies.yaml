@@ -383,6 +383,30 @@ companies:
       board_url: https://jobs.ashbyhq.com/linear
       employer_careers_url: https://linear.app/careers
 
+  - name: Composio
+    adapter: ashby
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: composio-ashby-2026-12-02
+    config:
+      board_name: composio
+      board_url: https://jobs.ashbyhq.com/composio
+      employer_careers_url: https://composio.dev/
+
+  - name: Novita AI
+    adapter: ashby
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: novita-ai-ashby-2026-12-02
+    config:
+      board_name: novita-ai
+      board_url: https://jobs.ashbyhq.com/novita-ai
+      employer_careers_url: https://novita.ai/
+
   - name: Snowflake
     adapter: phenom_people
     # Disabled: searchJobs API requires authenticated browser session (session cookies).
