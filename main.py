@@ -1207,8 +1207,15 @@ def cmd_owner_action(args, *, database=None) -> int:
                 database.acquire()
                 _register_database_release(resources, database)
             state, revision = database.load()
+            item = opportunities(state).get(args.id)
+            if item is None:
+                from src.catalogue_search import archived_job
+                try:
+                    item = archived_job(getattr(database, "db", None), args.id)
+                except ValueError as error:
+                    print(str(error), file=sys.stderr)
+                    return 1
             if args.command == "research":
-                item = opportunities(state).get(args.id)
                 if not item or not item.get("company"):
                     print("Unknown job ID.", file=sys.stderr)
                     return 1
@@ -1262,7 +1269,7 @@ def cmd_owner_action(args, *, database=None) -> int:
                 http.configure_rate_limit(state, persist_safety)
                 try:
                     prepared = prepare_application(state, args.id, config, http, ADAPTER_REGISTRY,
-                                                   questions=getattr(args, "questions", False))
+                                                   questions=getattr(args, "questions", False), retained=item)
                 except ApplicationUnavailable as error:
                     print(str(error), file=sys.stderr)
                     return 1
@@ -1321,7 +1328,7 @@ def cmd_owner_action(args, *, database=None) -> int:
             try:
                 preference = next(((direction, getattr(args, direction)) for direction in ("prefer", "avoid", "clear")
                                    if getattr(args, direction, None)), None)
-                changed = annotate(state, args.command, args.id, getattr(args, "reason", None), preference=preference)
+                changed = annotate(state, args.command, args.id, getattr(args, "reason", None), preference=preference, item=item)
             except ValueError as error:
                 print(str(error), file=sys.stderr)
                 return 1
@@ -1357,7 +1364,17 @@ def cmd_review_search(args, *, database=None) -> int:
             fields = ('company', 'title', 'location', 'url', 'source_platform', 'reasons', 'first_seen', 'last_seen')
             rows = []
             now = datetime.now(timezone.utc)
-            for identity, item in queue.items():
+            items = queue.items()
+            if owner_search and getattr(args, "include_archive", False):
+                from itertools import chain
+                from src.catalogue_search import archive_rows, has_archive
+                db = getattr(database, "db", None)
+                if not has_archive(db):
+                    print("Select a migrated private database to include its job archive.", file=sys.stderr)
+                    return 1
+                archived = ((key, row) for key, row in archive_rows(db, args=args) if key not in queue)
+                items = chain(items, archived)
+            for identity, item in items:
                 if not isinstance(identity, str) or not isinstance(item, dict):
                     continue
                 action = state.get('owner_actions', {}).get(identity, {}) if owner_search else {}
@@ -1375,6 +1392,8 @@ def cmd_review_search(args, *, database=None) -> int:
                              'freshness_verified': freshness.fresh, 'freshness_basis': freshness.basis,
                              'freshness_expires_at': freshness.expires_at.isoformat() if freshness.expires_at else None})
                 if owner_search:
+                    if "archive_status" in item:
+                        rows[-1]["archive_status"] = item["archive_status"]
                     matches = preference_matches(state, item)
                     rows[-1]["preference_matches"] = matches
                     rows[-1]["preference_score"] = sum(1 if value == "prefer" else -1 for value in matches.values())
@@ -1465,6 +1484,8 @@ def main():
     for field in ("company", "role", "location", "fit"):
         search_parser.add_argument("--" + field)
     search_parser.add_argument("--posted-since", type=date.fromisoformat, metavar="YYYY-MM-DD")
+    search_parser.add_argument("--include-archive", action="store_true",
+                               help="Include historical employer listings from the migrated catalogue")
     search_parser.add_argument("--include-skipped", action="store_true")
     search_parser.add_argument("--fresh-only", action="store_true")
     search_parser.add_argument("--limit", type=int, default=100)

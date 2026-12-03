@@ -193,3 +193,60 @@ def test_stage_catalogue_and_legacy_preserves_both_and_retains_lock(bundle, tmp_
     with pytest.raises(CatalogueError):
         stage(checkpoint, cipher, legacy, tmp_path / "mismatched.sqlite", key)
     assert not (tmp_path / "mismatched.sqlite").exists()
+
+
+def test_owner_commands_find_archive_only_posting_and_recheck_employer(
+    bundle, tmp_path, monkeypatch, capsys,
+):
+    import sys
+    import responses
+    from main import main
+    from scripts.stage_catalogue_migration import stage
+    from tests.test_catalogue import job, scan
+
+    db, legacy, key = bundle
+    identity = "Example::greenhouse::example:101"
+    board_url = "https://job-boards.greenhouse.io/example/jobs/101"
+    source = {"name": "Example", "adapter": "greenhouse", "enabled": True, "config": {
+        "board_token": "example", "board_url": "https://job-boards.greenhouse.io/example",
+        "employer_careers_url": "https://example.com/careers"}}
+    with Catalogue(db) as cat:
+        scan(cat, [job(id=identity, company="Example", source_platform="greenhouse", url=board_url,
+                       title="Software Engineer, New Grad")], cfg=source)
+    cipher = tmp_path / "sealed.bin"
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text(json.dumps(seal(db, cipher, key, legacy_path=legacy)))
+    image = tmp_path / "staged.sqlite"
+    stage(checkpoint, cipher, legacy, image, key)
+    config = tmp_path / "config.yaml"
+    config.write_text(json.dumps({"companies": [source]}))
+    from contextlib import closing
+    import sqlite3
+    from src.atomic_state_prototype import AtomicState
+    with closing(sqlite3.connect(image, isolation_level=None)) as conn:
+        store = AtomicState(conn)
+        store.recover_lock(**store.recovery_checkpoint(), writers_stopped=True)
+
+    def cli(*argv, expected=0):
+        monkeypatch.setattr(sys, "argv", ["jobbie", "--config", str(config), *argv,
+                            "--database-atomic-sqlite", str(image), "--database-writers-stopped"])
+        with pytest.raises(SystemExit) as result:
+            main()
+        captured = capsys.readouterr()
+        assert result.value.code == expected, captured.err
+        return captured.out
+
+    assert json.loads(cli("search", "new grad")) == []
+    archived = json.loads(cli("search", "new grad", "--company", "Example", "--include-archive"))
+    assert [row["id"] for row in archived] == [identity]
+    assert "archive_status" in archived[0] and not archived[0]["freshness_verified"]
+    board = json.loads((Path(__file__).parent / "fixtures/greenhouse_public_synthetic.json").read_text())
+    with responses.RequestsMock() as http:
+        endpoint = "https://boards-api.greenhouse.io/v1/boards/example/jobs"
+        http.get(endpoint, json=board)
+        assert json.loads(cli("apply", identity))["application_url"] == board_url
+        http.replace(responses.GET, endpoint, json={"jobs": []})
+        cli("apply", identity, expected=1)
+    cli("skip", identity)
+    assert json.loads(cli("search", "new grad", "--include-archive")) == []
+    assert [r["id"] for r in json.loads(cli("search", "new grad", "--include-archive", "--include-skipped"))] == [identity]

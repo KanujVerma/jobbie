@@ -60,8 +60,9 @@ def _application_hosts(source):
     }.get(platform, set())
 
 
-def prepare_application(state, identity, config, http, adapters, *, questions=False):
-    retained = opportunities(state).get(identity)
+def prepare_application(state, identity, config, http, adapters, *, questions=False, retained=None):
+    if retained is None:
+        retained = opportunities(state).get(identity)
     if not retained:
         raise ApplicationUnavailable("Unknown job ID. Use jobbie search to find an opportunity.")
     static = config.companies
@@ -143,8 +144,9 @@ def preference_matches(state, item):
     return matches
 
 
-def annotate(state, command, identity, reason=None, *, preference=None):
-    item = opportunities(state).get(identity)
+def annotate(state, command, identity, reason=None, *, preference=None, item=None):
+    if item is None:
+        item = opportunities(state).get(identity)
     if item is None:
         raise ValueError("Unknown job ID. Use jobbie search to find a retained opportunity.")
     if command == "feedback":
@@ -168,7 +170,7 @@ def annotate(state, command, identity, reason=None, *, preference=None):
     actions = state.setdefault("owner_actions", {})
     if identity not in actions:
         keep = ("company", "title", "location", "url", "source_platform", "last_seen",
-                "screening_role", "screening_fit", "source_posted_date")
+                "screening_role", "screening_fit", "source_posted_date", "archive_status")
         actions[identity] = {"opportunity": {key: item[key] for key in keep if key in item}}
     action = actions[identity]
     if command == "skip":
