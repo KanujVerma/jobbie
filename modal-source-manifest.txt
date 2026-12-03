@@ -56,3 +56,4 @@ private_files.py
 application_cli.py
 company_intelligence.py
 application_materials.py
+resume_template.py

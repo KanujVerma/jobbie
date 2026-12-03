@@ -1,11 +1,62 @@
 """Construct the existing screening gate from explicitly verified settings."""
+import hmac
 import json
 import os
 
 from src.private_files import _token_from_file
-from src.screening_gate import POLICY, ScreeningGate
+from src.screening_gate import POLICY, ScreeningGate, bound_openai_key_tag, reasoning_key_tag
 from src.screening_providers import Screeners, ScreeningConfig, _input_ok
 from src.turso_migration import _reject_constant, _unique_pairs
+
+
+def _validated(name):
+    return os.getenv(name) == "true" and os.getenv(name + "_POLICY") == POLICY
+
+
+def _openai_settings():
+    return {
+        "openai_token": os.getenv("OPENAI_API_KEY") or None,
+        "openai_budget_verified": os.getenv("JOBBIE_OPENAI_BUDGET_VERIFIED") == "true",
+        "decisions_validated": _validated("JOBBIE_OPENAI_DECISIONS_VALIDATED"),
+        "responses_validated": _validated("JOBBIE_OPENAI_RESPONSES_VALIDATED"),
+        "reasoning_validated": _validated("JOBBIE_OPENAI_REASONING_VALIDATED"),
+        "reasoning_credential_version": os.getenv("JOBBIE_OPENAI_REASONING_CREDENTIAL_VERSION") or None,
+    }
+
+
+def configure_resume_reasoning(screener, state, persist):
+    """Authorize the existing bound reasoning credential and durably share Responses cooldowns."""
+    from cryptography.fernet import Fernet
+
+    config = ScreeningConfig(**_openai_settings())
+    if not config.openai_budget_verified:
+        raise ValueError("OpenAI tailoring requires verified spending controls.")
+    if not config.reasoning_validated:
+        raise ValueError("OpenAI tailoring requires the validated GPT-6.2 Sol configuration.")
+    key = os.getenv("JOBBIE_SCREENING_CACHE_KEY", "")
+    try:
+        bound_tag = bound_openai_key_tag(Fernet(key), state, config.reasoning_credential_version)
+    except (ValueError, TypeError):
+        bound_tag = None
+    current_tag = reasoning_key_tag(key, config.openai_token)
+    if not bound_tag or not current_tag or not hmac.compare_digest(bound_tag, current_tag):
+        raise ValueError("Tailoring requires an existing verified, bound OpenAI credential.")
+
+    limits = state.get("screening_provider_limits", {})
+    if not isinstance(limits, dict):
+        raise ValueError("OpenAI tailoring cooldown state is invalid.")
+    updated_limits = limits.copy()
+
+    def persist_limits():
+        if updated_limits != limits:
+            state["screening_provider_limits"] = updated_limits
+            persist()
+
+    screener.configure_limits(
+        {"screening_provider_limits": updated_limits}, persist_limits,
+        openai_guard=lambda token: "allowed" if token == config.openai_token else "blocked",
+    )
+    return config
 
 
 def configured_screening():
@@ -14,24 +65,17 @@ def configured_screening():
     Validation flags are operator attestations, not evidence of model quality.
     Other providers still require their independently verified spending controls.
     """
-    jev = os.getenv('JEV_API_KEY', '')
-    def validated(name):
-        return os.getenv(name) == 'true' and os.getenv(name + '_POLICY') == POLICY
-
-    jev_validated = validated('JOBBIE_JEV_VALIDATED')
-    confidence_raw = os.getenv('JOBBIE_JEV_MIN_CONFIDENCE', '')
+    jev = os.getenv("JEV_API_KEY") or None
+    jev_validated = _validated("JOBBIE_JEV_VALIDATED")
+    confidence_raw = os.getenv("JOBBIE_JEV_MIN_CONFIDENCE")
     confidence = float(confidence_raw) if confidence_raw else None
-    openai = os.getenv('OPENAI_API_KEY', '')
-    openai_budget = os.getenv('JOBBIE_OPENAI_BUDGET_VERIFIED') == 'true'
-    decisions = validated('JOBBIE_OPENAI_DECISIONS_VALIDATED')
-    responses = validated('JOBBIE_OPENAI_RESPONSES_VALIDATED')
-    reasoning = validated('JOBBIE_OPENAI_REASONING_VALIDATED')
-    credential_version = os.getenv('JOBBIE_OPENAI_REASONING_CREDENTIAL_VERSION', '') or None
     if jev and jev_validated and confidence is None:
-        raise ValueError('Jev confidence calibration missing')
-    if not ((jev and jev_validated) or
-            (openai and openai_budget and (decisions or responses))):
-        raise ValueError('no verified screening provider')
+        raise ValueError("Jev confidence calibration missing")
+    config = ScreeningConfig(jev_token=jev, jev_validated=jev_validated, jev_min_confidence=confidence,
+                             **_openai_settings())
+    if not ((jev and jev_validated) or (config.openai_token and config.openai_budget_verified
+                                       and (config.decisions_validated or config.responses_validated))):
+        raise ValueError("no verified screening provider")
     path = os.getenv('JOBBIE_SCREENING_PROFILE_FILE', '')
     profile_json = os.getenv('JOBBIE_SCREENING_PROFILE_JSON', '')
     version = os.getenv('JOBBIE_SCREENING_PROFILE_VERSION', '')
@@ -44,9 +88,4 @@ def configured_screening():
     profile = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
     if not profile or not _input_ok({'title': 'validation', 'description': 'validation'}, profile):
         raise ValueError('invalid screening profile')
-    config = ScreeningConfig(jev_token=jev or None,
-                             jev_validated=jev_validated, jev_min_confidence=confidence, openai_token=openai or None,
-                             openai_budget_verified=openai_budget, decisions_validated=decisions,
-                             responses_validated=responses, reasoning_validated=reasoning,
-                             reasoning_credential_version=credential_version)
     return ScreeningGate(Screeners(), config, profile, version, key)

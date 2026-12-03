@@ -50,6 +50,32 @@ def _reasoning_ready(config):
                 and config.reasoning_credential_version)
 
 
+def reasoning_key_tag(cache_key, token):
+    if not token:
+        return None
+    try:
+        if isinstance(cache_key, str):
+            cache_key = cache_key.encode("ascii")
+        return hmac.new(cache_key, b"jobbie-reasoning-key-v1\x00" + token.encode("utf-8"),
+                        hashlib.sha256).hexdigest()
+    except (AttributeError, TypeError, UnicodeError):
+        return None
+
+
+def bound_openai_key_tag(cipher, state, version):
+    registry = state.get("screening_openai_credentials", {})
+    if not version or not isinstance(registry, dict) or version not in registry:
+        return None
+    try:
+        bound = json.loads(cipher.decrypt(registry[version].encode("ascii")))
+        tag = bound.get("key_tag")
+        if bound.get("version") == version and isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{64}", tag):
+            return tag
+    except Exception:
+        pass
+    return None
+
+
 def _decision(choices, network, description_complete=False):
     if any(choices[q.name] == 'incompatible' for q in QUESTIONS[:6]) or choices['role_category'] == 'unrelated':
         return ScreeningDecision('exclude')
@@ -72,27 +98,10 @@ class ScreeningGate:
         self.screener, self.config, self.profile, self.profile_version = screener, config, profile, profile_version
 
     def _reasoning_key_tag(self):
-        if not self.config.openai_token:
-            return None
-        try:
-            return hmac.new(self._cache_key, b'jobbie-reasoning-key-v1\x00' +
-                            self.config.openai_token.encode('utf-8'), hashlib.sha256).hexdigest()
-        except (AttributeError, TypeError, UnicodeError):
-            return None
+        return reasoning_key_tag(self._cache_key, self.config.openai_token)
 
     def _bound_openai_key_tag(self, state):
-        version = self.config.reasoning_credential_version
-        registry = state.get('screening_openai_credentials', {})
-        if not version or not isinstance(registry, dict) or version not in registry:
-            return None
-        try:
-            bound = json.loads(self._cipher.decrypt(registry[version].encode('ascii')))
-            tag = bound.get('key_tag')
-            if bound.get('version') == version and isinstance(tag, str) and re.fullmatch(r'[0-9a-f]{64}', tag):
-                return tag
-        except Exception:
-            pass
-        return None
+        return bound_openai_key_tag(self._cipher, state, self.config.reasoning_credential_version)
 
     def _authorize_openai(self, state, persist, token, current_identity, prior_record=None):
         version = self.config.reasoning_credential_version
