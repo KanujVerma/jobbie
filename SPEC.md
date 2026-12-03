@@ -524,10 +524,11 @@ Jobbie's Discord app offers more or less of an identified work type and more fro
 An alert with an unclear work type offers employer feedback only. Choices and undo are available
 only to the owner and confirmed privately. Other messages and ignored alerts produce no signal.
 
-An explicit less preference keeps otherwise matching roles available for manual discovery.
-An explicit employer preference keeps matching roles from that employer eligible for alerts.
-A more preference on a work type reverses less and moves matching candidates earlier within
-a source. Apply preferences only within existing screening, freshness and delivery rules.
+Preferences can change whether a borderline match is alerted once its hard eligibility has
+been established. Work-type and employer preferences both count and can offset each other.
+Keep strong matches eligible for alerts. Keep withheld jobs available for manual discovery.
+The owner can use `/what-did-i-miss` in the private alerts channel to see up to three fresh,
+eligible near matches with the reason each was withheld and evidence of potential interest.
 
 Do not silently change hard eligibility requirements.
 

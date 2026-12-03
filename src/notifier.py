@@ -310,7 +310,7 @@ class Notifier:
         url = urlsplit(webhook_url)
         query = [(k, v) for k, v in parse_qsl(url.query, keep_blank_values=True) if k != 'wait']
         query.append(('wait', 'true'))
-        self._url = url._replace(query=urlencode(query)).geturl()
+        self._url = url._replace(query=urlencode(query)).geturl() if webhook_url else ""
         hook = re.fullmatch(r"/api/(?:v[0-9]+/)?webhooks/([1-9][0-9]{0,19})/[A-Za-z0-9_-]+", url.path)
         self._webhook_id = hook[1] if hook and url.scheme == "https" and url.netloc == "discord.com" else None
         self._thread_id = dict(query).get("thread_id")
@@ -464,7 +464,9 @@ class Notifier:
 
     def _send_embed(self, embed: dict, *, guard=None, job_delivery=False) -> bool:
         """POST once, with one bounded retry and a persisted 429 cooldown."""
-        return self._send_payload(requests.post, self._url, {"embeds": [embed]}, guard=guard, job_delivery=job_delivery)
+        return bool(self._url) and self._send_payload(
+            requests.post, self._url, {"embeds": [embed]}, guard=guard, job_delivery=job_delivery,
+        )
 
     def _send_payload(self, request, url, payload, *, guard=None, job_delivery=False, expected_id=None,
                       authorization=None, verify_receipt=None):

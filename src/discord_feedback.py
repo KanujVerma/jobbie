@@ -10,17 +10,37 @@ import re
 import time
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import requests
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from src.adapters.public_board import public_https_url
+from src.eligibility import classify_eligibility
+from src.freshness import assess_freshness
+from src.job_identity import canonical_job_url
+from src.storage import record_review_job
+
 logger = logging.getLogger(__name__)
 API = "https://discord.com/api/v10"
 _PREFIX = "jobbie:1:"
+_MISSED_COMMAND = "what-did-i-miss"
+_SOFT_MISS = "discord_soft_miss"
+# Veto explicit contradictions when extending alert selection. The validated
+# screen still owns profile-specific and other semantic eligibility decisions.
+_HARD_CONFLICTS = {
+    "INTERNSHIP_ROLE", "CO_OP_ROLE", "PART_TIME_ROLE", "CONTRACT_ROLE",
+    "EXPERIENCE_EXCEEDS_RANGE", "PHD_REQUIRED", "MASTERS_REQUIRED",
+    "US_CITIZEN_REQUIRED", "SECURITY_CLEARANCE_REQUIRED", "NON_US_ONLY", "GRADUATION_OUTSIDE_WINDOW",
+}
 _WORK_TYPES = {
     "forward-deployed": ("forward-deployed engineering", r"\b(?:forward deployed|fde)\b"),
     "ai-engineering": ("AI engineering", r"\b(?:applied ai|ai engineer(?:ing)?|ml engineer|machine learning|(?:llm|rag|agent) engineer)\b"),
-    "solutions": ("solutions engineering", r"\b(?:solutions|implementation) engineer(?:ing)?\b"),
+    "solutions": ("implementation engineering", r"\bimplementation engineer(?:ing)?\b"),
+    "sales-engineering": ("sales engineering", r"\b(?:sales|pre ?sales) engineer(?:ing)?\b"),
     "product-management": ("product management", r"\b(?:product manage(?:r|ment)|apm)\b"),
     "product-engineering": ("product engineering", r"\bproduct engineer(?:ing)?\b"),
     "full-stack": ("full-stack engineering", r"\bfull ?stack\b"),
@@ -34,9 +54,19 @@ def _snowflake(value):
     return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,19}", value) is not None
 
 
-def _work_type(title):
-    clean = " ".join(re.findall(r"[a-z0-9]+", title.casefold()))
-    matches = [kind for kind, (_, pattern) in _WORK_TYPES.items() if re.search(pattern, clean)]
+def _work_type(job):
+    title = " ".join(re.findall(r"[a-z0-9]+", job.title.casefold()))
+    if re.search(r"\bsolutions? (?:engineer(?:ing)?|architect)\b", title):
+        duties = " ".join(re.findall(r"[a-z0-9]+", (job.raw_text or "").casefold()))
+        selling = re.search(r"\b(?:sales quota|quota carrying|carry a quota|pre ?sales|sales pipeline)\b", duties)
+        implementing = re.search(
+            r"\b(?:post sales|technical implementation|implement customer integrations|"
+            r"production deployments?|deploy to production)\b", duties,
+        )
+        if bool(selling) == bool(implementing):
+            return None
+        return "sales-engineering" if selling else "solutions"
+    matches = [kind for kind, (_, pattern) in _WORK_TYPES.items() if re.search(pattern, title)]
     specific = [kind for kind in matches if kind != "software"]
     if len(specific) == 1:
         return specific[0]
@@ -83,13 +113,16 @@ def _button(action, label, emoji):
 
 
 def alert_components(job):
-    work = _work_type(job.title)
+    work = _work_type(job)
     buttons = []
     if work:
         label = _WORK_TYPES[work][0]
         buttons.extend((_button(f"more:work:{work}", f"More {label}", "👍"),
                         _button(f"less:work:{work}", f"Less {label}", "👎")))
-    buttons.append(_button(f"more:employer:{_employer_key(job.company)}", "More from this employer", "🏢"))
+    employer = " ".join(job.company.split())
+    if len(employer) > 34:
+        employer = employer[:33].rstrip() + "…"
+    buttons.append(_button(f"more:employer:{_employer_key(job.company)}", f"More from {employer}", "⭐"))
     return [{"type": 1, "components": buttons}]
 
 
@@ -97,12 +130,100 @@ def alert_components(job):
 class AlertPreferences:
     directions: dict
 
-    def priority(self, job):
-        return self.directions.get(("employer", _employer_key(job.company))) == "more" or (
-            self.directions.get(("work", _work_type(job.title))) == "more")
+    def adjust(self, job, decision, profile):
+        """Return the alert decision and evidence for an eligible soft-fit miss."""
+        baseline = decision.route == "alert"
+        if (not decision.hard_eligible or decision.profile_fit != "weak"
+                or job.description_complete is not True
+                or (not baseline and decision.role_category != "priority")):
+            return baseline, None
+        # A weak fit needs corroboration in the posting before preferences
+        # can change the decision. Never infer a partial match from its title.
+        skills = _posting_skills(job.raw_text, profile.get("skills", ()))
+        if len(skills) < 2 or _hard_conflict(job):
+            return baseline, None
+        work = _work_type(job)
+        work_weight = {"more": 1, "less": -1}.get(self.directions.get(("work", work)), 0)
+        employer_weight = int(self.directions.get(("employer", _employer_key(job.company))) == "more")
+        score = work_weight + employer_weight
+        if score > 0 or (baseline and score >= 0):
+            return True, None
+        reason = (f"You asked to see less {_WORK_TYPES[work][0]}."
+                  if baseline else "Screening found a weak overall profile match.")
+        return False, {"reason": reason, "skills": skills}
 
-    def suppresses(self, job):
-        return not self.priority(job) and self.directions.get(("work", _work_type(job.title))) == "less"
+
+def _posting_skills(text, skills):
+    if isinstance(skills, str):
+        skills = re.split(r"[,;\n]", skills)
+    matched = {}
+    spans = []
+    for skill in skills:
+        skill = " ".join(skill.split())
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .+#/-]{1,39}", skill):
+            continue
+        match = re.search(r"(?<![\w+#])" + re.escape(skill) + r"(?![\w+#])", text, re.IGNORECASE)
+        if match and skill.casefold() not in matched and not any(
+            match.start() < end and match.end() > start for start, end in spans
+        ):
+            matched[skill.casefold()] = match.group()
+            spans.append(match.span())
+            if len(matched) == 3:
+                break
+    return list(matched.values())
+
+
+def _hard_conflict(job):
+    if _HARD_CONFLICTS.intersection(classify_eligibility(job).reasons):
+        return True
+    # Without verified company maturity and upside, a disclosed below-target
+    # range cannot support a feedback-only promotion or suggestion.
+    annual_usd = [pay for pay in job.compensation if pay.currency == "USD" and pay.interval == "1 YEAR"]
+    return bool(annual_usd) and all(pay.maximum is not None and pay.maximum < 100_000 for pay in annual_usd)
+
+
+def retain_soft_miss(state, job, miss, source, now):
+    record_review_job(state, job, [miss["reason"]], now)
+    state["review_queue"][job.id][_SOFT_MISS] = {**miss, "source": source}
+
+
+def _missed_results(state, now):
+    from src.notifier import _safe_text
+
+    sources = state.get("freshness_evidence", {}).get("sources", {})
+    blocked = {canonical_job_url(url) for key in ("alerted_urls", "delivery_attempts") for url in state.get(key, {})}
+    source_urls = {}
+    candidates = []
+    for job_id, job in state.get("review_queue", {}).items():
+        miss = job.get(_SOFT_MISS)
+        company = state.get("companies", {}).get(job.get("company"), {})
+        action = state.get("owner_actions", {}).get(job_id, {})
+        if (not miss or job.get("reasons") != [miss["reason"]] or company.get("last_error")
+                or action.get("skipped") or action.get("submission_recorded_at")):
+            continue
+        url = public_https_url(job.get("url"))
+        canonical = canonical_job_url(url)
+        if not canonical or canonical in blocked:
+            continue
+        source = miss["source"]
+        if source not in source_urls:
+            source_urls[source] = set(sources.get(source, {}).get("urls", ()))
+        if canonical not in source_urls[source] or not assess_freshness(state, SimpleNamespace(url=url), now).fresh:
+            continue
+        title = f'{_safe_text(job["title"], 160)} · {_safe_text(job["company"], 80)}'
+        skills = ", ".join(_safe_text(skill, 44) for skill in miss["skills"])
+        description = f'{miss["reason"]} The posting mentions skills in your profile, including {skills}.'
+        candidates.append((job["network_priority"], job["last_seen"], canonical,
+                           {"title": title, "url": url, "description": description}))
+    embeds = []
+    for _, _, canonical, embed in sorted(candidates, key=lambda row: row[:3], reverse=True):
+        if canonical in blocked:
+            continue
+        embeds.append(embed)
+        blocked.add(canonical)
+        if len(embeds) == 3:
+            break
+    return embeds
 
 
 class FeedbackStore:
@@ -161,17 +282,14 @@ class FeedbackStore:
         return row == (scope,)
 
 
-def load_alert_feedback(db):
-    config = FeedbackConfig.from_environment()
-    if config is None:
-        return None, None
+def load_alert_preferences(db):
     try:
         store = FeedbackStore(db)
         store.prepare()
-        return config, store.preferences()
+        return store.preferences()
     except Exception as error:
-        logger.warning("Discord feedback unavailable (%s); using ordinary alert delivery", type(error).__name__)
-        return None, None
+        logger.warning("Discord feedback unavailable (%s)", type(error).__name__)
+        return None
 
 
 def _object(value):
@@ -209,15 +327,19 @@ def _contains_button(message, custom_id):
     return False
 
 
+def _is_owner(payload, config):
+    user = _object(_object(payload.get("member")).get("user") or payload.get("user"))
+    channel = payload.get("channel_id") or _object(payload.get("channel")).get("id")
+    return (user.get("id") == config.owner_id and channel == config.channel_id
+            and payload.get("application_id") == config.application_id and _snowflake(payload.get("id")))
+
+
 def _action(payload, config):
     data = _object(payload.get("data"))
-    user = _object(_object(payload.get("member")).get("user") or payload.get("user"))
     message = payload.get("message")
     custom_id = data.get("custom_id")
-    interaction_id = payload.get("id")
-    if (payload.get("type") != 3 or data.get("component_type") != 2 or not _snowflake(interaction_id)
-            or user.get("id") != config.owner_id or payload.get("channel_id") != config.channel_id
-            or payload.get("application_id") != config.application_id or not config.owns_message(message)
+    if (payload.get("type") != 3 or data.get("component_type") != 2 or not _is_owner(payload, config)
+            or not config.owns_message(message)
             or not isinstance(custom_id, str) or not custom_id.startswith(_PREFIX)
             or not _contains_button(message, custom_id)):
         return None
@@ -238,15 +360,7 @@ def _action(payload, config):
     return None
 
 
-def _handle_interaction(config, connect, headers, body):
-    if config is None:
-        return 503, {"error": "Feedback unavailable"}
-    try:
-        payload = _verified_payload(config, headers, body)
-    except (UnicodeError, ValueError, RecursionError):
-        return 400, {"error": "Invalid interaction"}
-    if payload is None:
-        return 401, {"error": "Invalid signature"}
+def _handle_interaction(config, connect, payload):
     if payload.get("type") == 1 and payload.get("application_id", config.application_id) == config.application_id:
         return 200, {"type": 1}
     signal = _action(payload, config)
@@ -270,7 +384,37 @@ def _handle_interaction(config, connect, headers, body):
     return _private(f"Saved · {label}.", undo)
 
 
-def discord_feedback_app(config, connect):
+def _command_token(payload, config):
+    data = _object(payload.get("data"))
+    token = payload.get("token")
+    if (payload.get("type") == 2 and data.get("type") == 1 and data.get("name") == _MISSED_COMMAND
+            and not data.get("options") and _is_owner(payload, config)
+            and isinstance(token, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,512}", token)):
+        return token
+    return None
+
+
+def _finish_missed_command(config, token, connect, load_snapshot):
+    try:
+        with closing(connect()) as db:
+            state = load_snapshot(db)
+        embeds = _missed_results(state, datetime.now(timezone.utc))
+        content = "What did I miss?" if embeds else "No recent eligible near matches."
+    except Exception as error:
+        logger.warning("Discord missed opportunities unavailable (%s)", type(error).__name__)
+        content, embeds = "Jobbie couldn't load recent near matches. Try again shortly.", []
+    url = f"{API}/webhooks/{config.application_id}/{token}/messages/@original"
+    try:
+        response = requests.patch(url, timeout=3, allow_redirects=False, json={
+            "content": content, "embeds": embeds, "allowed_mentions": {"parse": []},
+        })
+        if response.status_code != 200:
+            logger.warning("Discord missed opportunities reply returned HTTP %s", response.status_code)
+    except requests.RequestException as error:
+        logger.warning("Discord missed opportunities reply unconfirmed (%s)", type(error).__name__)
+
+
+def discord_feedback_app(config, connect, load_snapshot):
     """ASGI entry point for Discord's HTTPS interaction endpoint."""
     async def app(scope, receive, send):
         if scope["type"] == "lifespan":
@@ -281,8 +425,12 @@ def discord_feedback_app(config, connect):
                     return
         if scope["type"] != "http":
             return
+
+        token = None
         if scope["method"] != "POST":
-            status, payload = 405, {"error": "POST required"}
+            status, response = 405, {"error": "POST required"}
+        elif config is None:
+            status, response = 503, {"error": "Feedback unavailable"}
         else:
             body = bytearray()
             while True:
@@ -291,15 +439,30 @@ def discord_feedback_app(config, connect):
                     return
                 body.extend(event.get("body", b""))
                 if len(body) > 65_536:
-                    status, payload = 413, {"error": "Interaction too large"}
+                    status, response = 413, {"error": "Interaction too large"}
                     break
-                if not event.get("more_body"):
-                    status, payload = await asyncio.to_thread(
-                        _handle_interaction, config, connect, dict(scope["headers"]), bytes(body))
+                if event.get("more_body"):
+                    continue
+                try:
+                    payload = _verified_payload(config, dict(scope["headers"]), bytes(body))
+                except (UnicodeError, ValueError, RecursionError):
+                    status, response = 400, {"error": "Invalid interaction"}
                     break
+                if payload is None:
+                    status, response = 401, {"error": "Invalid signature"}
+                elif payload.get("type") == 2:
+                    token = _command_token(payload, config)
+                    status, response = ((200, {"type": 5, "data": {"flags": 64}}) if token
+                                        else _private("This command is unavailable."))
+                else:
+                    status, response = await asyncio.to_thread(_handle_interaction, config, connect, payload)
+                break
         await send({"type": "http.response.start", "status": status,
                     "headers": [(b"content-type", b"application/json")]})
-        await send({"type": "http.response.body", "body": json.dumps(payload).encode()})
+        await send({"type": "http.response.body", "body": json.dumps(response).encode()})
+        if token:
+            # Discord requires a prompt ACK and fixes visibility at that ACK.
+            await asyncio.to_thread(_finish_missed_command, config, token, connect, load_snapshot)
 
     return app
 
@@ -316,3 +479,31 @@ def open_feedback_ledger():
     if not token:
         raise ValueError("Turso credential required")
     return libsql.connect(database=url, auth_token=token, isolation_level=None)
+
+
+def main(argv=None):
+    """Register only the guild-scoped slash command during explicit setup."""
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser()
+    parser.add_argument("--register-missed-command", metavar="GUILD_ID", required=True)
+    guild = parser.parse_args(argv).register_missed_command
+    app = os.getenv("DISCORD_APPLICATION_ID", "").strip()
+    token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
+    if not (_snowflake(app) and _snowflake(guild) and re.fullmatch(r"[A-Za-z0-9._-]+", token)):
+        parser.error("Supply a Discord guild ID, application ID, and configured bot token.")
+    url = f"{API}/applications/{app}/guilds/{guild}/commands"
+    command = {"name": _MISSED_COMMAND, "type": 1, "description": "See up to three recent eligible near matches."}
+    try:
+        response = requests.post(url, headers={"Authorization": f"Bot {token}"},
+                                 json=command, timeout=10, allow_redirects=False)
+    except requests.RequestException:
+        parser.exit(1, "Discord command registration could not be confirmed.\n")
+    if response.status_code not in {200, 201}:
+        parser.exit(1, f"Discord command registration returned HTTP {response.status_code}.\n")
+    print(f"Registered /{_MISSED_COMMAND}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

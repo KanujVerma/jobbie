@@ -79,6 +79,30 @@ def test_scheduled_entry_rejects_missing_webhook_before_scanner(monkeypatch, web
     assert calls == []
 
 
+def test_scheduled_entry_accepts_ready_discord_app_without_webhook(monkeypatch):
+    import main
+    import modal_app
+
+    calls = []
+    monkeypatch.setattr(main, 'do_run', lambda args: calls.append(args) or 0)
+    monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
+    for name, value in {
+        'JOBBIE_CUTOVER_READY': 'true',
+        'JOBBIE_LEGACY_WRITERS_STOPPED': 'true',
+        'TURSO_DATABASE_URL': 'libsql://example.turso.io',
+        'JOBBIE_DISCORD_FEEDBACK_READY': 'true',
+        'DISCORD_APPLICATION_ID': '123',
+        'DISCORD_ALERT_CHANNEL_ID': '234',
+        'DISCORD_OWNER_ID': '345',
+        'DISCORD_PUBLIC_KEY': 'AB' * 32,
+        'DISCORD_BOT_TOKEN': 'synthetic.bot.token',
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    assert modal_app.run_jobbie.local() is None
+    assert len(calls) == 1
+
+
 def test_modal_source_filter_excludes_untracked_and_external_files(tmp_path):
     import modal_app
     root = tmp_path / 'src'; root.mkdir()

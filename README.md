@@ -51,8 +51,14 @@ before enabling delivery with buttons.
 For the scanner, supply the same Discord IDs and public key, `DISCORD_BOT_TOKEN`, and
 `JOBBIE_DISCORD_FEEDBACK_READY=true` in its runtime configuration once verified.
 The scanner creates the preference table in its existing private ledger before it first
-posts buttons. Preferences affect the next scan. Clear the readiness flag to resume ordinary
-webhook delivery if the app or endpoint is unavailable.
+posts buttons. Preferences affect the next scan. The Discord app can post without a job webhook.
+Clear the readiness flag to resume ordinary delivery when a job webhook is configured.
+
+With the app installed in the alerts server and its credentials loaded securely, run
+`python -m src.discord_feedback --register-missed-command GUILD_ID` once to register
+`/what-did-i-miss` in that server. The command replies privately to the configured owner in the
+alerts channel with up to three recent, eligible near matches and the evidence for each.
+It reads the last saved scan and checks freshness again when invoked.
 
 ## Actual deployment and cadence
 - Monitor: `.github/workflows/job-alerts.yml` uses a scheduled 15-minute cron expression and `workflow_dispatch`.
@@ -130,6 +136,6 @@ can contain private information. These commands prepare files locally and stop b
 
 For separate Discord destinations, configure the existing job webhook for `#job-alerts` and `DISCORD_OPS_WEBHOOK_URL` for `#jobbie-ops`. Full live scans group source failures, prolonged empty results, scheduler gaps and job-delivery problems into a change report. Repeated identical conditions stay quiet. A later confirmed job delivery clears a delivery problem. Dry runs do not send operational notices.
 
-A research import also refreshes the original Discord job alert when the private ledger has its message receipt and the matching job webhook is configured. Only the employer-reported product and interview fields are displayed there. Unchanged fields require no Discord request. Use `jobbie research "$job_id" --update-alert` with the same database options to reconcile an edit. Historical alerts without message IDs remain available in Jobbie's research view.
+A research import also refreshes the original Discord job alert when the private ledger has its message receipt and the matching Discord app or job webhook is configured. Only the employer-reported product and interview fields are displayed there. Unchanged fields require no Discord request. Use `jobbie research "$job_id" --update-alert` with the same database options to reconcile an edit. Historical alerts without message IDs remain available in Jobbie's research view.
 
 For Greenhouse postings, add `--questions` to `jobbie apply` to retrieve the employer's current public application question labels, required flags, field types and choices. Jobbie checks the returned posting ID and URL before showing them. Applicant data stays local. Other boards return the verified application link.

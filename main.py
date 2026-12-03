@@ -6,6 +6,7 @@ import sys
 import json
 import time
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
@@ -342,18 +343,23 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     # Initial imports are silent, including legacy first-run flags.
     notify = not first_run
 
-    # Set up notifier
-    webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "")
-    notifier = Notifier(webhook_url) if webhook_url else None
+    webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+    feedback_config, feedback = None, None
+    if (database is not None and not getattr(args, "dry_run", False)
+            and os.getenv("JOBBIE_DISCORD_FEEDBACK_READY") == "true"):
+        from src.discord_feedback import FeedbackConfig, load_alert_preferences
+
+        feedback_config = FeedbackConfig.from_environment()
+        if feedback_config is not None:
+            feedback = load_alert_preferences(database.db)
+            if feedback is None:
+                feedback_config = None
+                if not webhook_url:
+                    logger.error("Cannot initialize Discord app delivery and no webhook is configured")
+                    return 1
+    notifier = Notifier(webhook_url) if webhook_url or feedback_config is not None else None
     if notifier is not None:
         notifier.configure_rate_limit(state, write_safety)
-
-    feedback = None
-    if (database is not None and notifier is not None and not getattr(args, "dry_run", False)
-            and os.getenv("JOBBIE_DISCORD_FEEDBACK_READY") == "true"):
-        from src.discord_feedback import load_alert_feedback
-
-        feedback_config, feedback = load_alert_feedback(database.db)
         if feedback_config is not None:
             notifier.configure_feedback(feedback_config)
 
@@ -573,7 +579,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             any_company_succeeded = any_company_succeeded or adapter_succeeded
             fetch_duration = round(time.monotonic() - fetch_start, 2)
             freshness_scan_complete = adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True
-            observe_scan(state, source_key(company_cfg), fetched, scan_started_at,
+            source_snapshot = source_key(company_cfg)
+            observe_scan(state, source_snapshot, fetched, scan_started_at,
                          datetime.now(timezone.utc), complete=freshness_scan_complete,
                          observation_times=observation_times, successful=adapter_succeeded)
             shadow.observe(company_cfg, fetched, adapter_succeeded)
@@ -600,7 +607,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 company_state, len(fetched), datetime.now(timezone.utc), stale_after_hours,
                 fetch_succeeded=adapter_succeeded,
             )
-            if verdict and notifier and not ops_url and not getattr(args, "dry_run", False):
+            if verdict and webhook_url and not ops_url and not getattr(args, "dry_run", False):
                 if verdict == HEALTH_STALE:
                     sent = notifier.send_summary(
                         title="⚠️ Source needs attention",
@@ -651,8 +658,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 else:
                     filtered_job, reasons = apply_filter_pipeline(job, discovery_filters, source_config)
                 if filtered_job is not None:
-                    import dataclasses
-                    filtered_job = dataclasses.replace(
+                    filtered_job = replace(
                         filtered_job,
                         network_priority=is_network,
                         cohort=cohort,
@@ -685,8 +691,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
 
                     if is_needs_review:
                         review_count += 1
-                        import dataclasses
-                        review_job = dataclasses.replace(
+                        review_job = replace(
                             job,
                             network_priority=is_network,
                             cohort=cohort,
@@ -731,8 +736,6 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 verbose=getattr(args, "verbose", False),
             )
             shadow.compare(company_cfg, matched, alert_candidates, projection, state)
-            if feedback is not None:
-                alert_candidates.sort(key=feedback.priority, reverse=True)
 
             for job in matched:
                 if not adapter_succeeded:
@@ -776,22 +779,26 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                     shadow.delivery(company_cfg, job, "skipped", now)
                                     continue
                             decision = screening.evaluate(job, state, lambda: write_state(state))
-                            if decision.route != "alert":
-                                record_review_job(state, job, ["screening: retained for manual discovery"], loop_now)
-                                shadow.delivery(company_cfg, job, "skipped", now)
-                                continue
                             # Model latency must never extend the freshness window.
                             evidence = assess_freshness(state, job, datetime.now(timezone.utc))
                             if not evidence.fresh:
                                 record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
                                 shadow.delivery(company_cfg, job, "skipped", now)
                                 continue
-                            job = dataclasses.replace(job, screening_role=decision.role_category,
-                                                      screening_fit=decision.profile_fit)
-                        if feedback is not None and feedback.suppresses(job):
-                            record_review_job(state, job, ["owner feedback: retained for manual discovery"], loop_now)
-                            shadow.delivery(company_cfg, job, "skipped", now)
-                            continue
+                            send_alert, miss = decision.route == "alert", None
+                            if feedback is not None:
+                                send_alert, miss = feedback.adjust(job, decision, screening.profile)
+                            if not send_alert:
+                                if miss is not None and freshness_scan_complete:
+                                    from src.discord_feedback import retain_soft_miss
+
+                                    retain_soft_miss(state, job, miss, source_snapshot, loop_now)
+                                else:
+                                    record_review_job(state, job, ["screening: retained for manual discovery"], loop_now)
+                                shadow.delivery(company_cfg, job, "skipped", now)
+                                continue
+                            job = replace(job, screening_role=decision.role_category,
+                                          screening_fit=decision.profile_fit)
                         sent = False
                         uncertain = False
                         if notifier is not None:
@@ -1166,17 +1173,21 @@ def cmd_owner_action(args, *, database=None) -> int:
                 if args.import_file or args.update_alert:
                     ack = state.get("alerted_urls", {}).get(normalize_url(item.get("url")), {})
                     receipt = ack.get("discord_receipt") if ack.get("job_id") == args.id else None
-                    if receipt and os.getenv("DISCORD_WEBHOOK_URL"):
+                    webhook = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+                    app_config = None
+                    if receipt and "application_id" in receipt:
+                        from src.discord_feedback import FeedbackConfig
+
+                        app_config = FeedbackConfig.from_environment()
+                    if receipt and (webhook or app_config is not None):
                         def persist_safety():
                             nonlocal revision
                             revision = database.save_safety(state, revision)
 
-                        sender = Notifier(os.environ["DISCORD_WEBHOOK_URL"])
+                        sender = Notifier(webhook)
                         sender.configure_rate_limit(state, persist_safety)
-                        if "application_id" in receipt:
-                            from src.discord_feedback import FeedbackConfig
-
-                            sender.configure_feedback(FeedbackConfig.from_environment())
+                        if app_config is not None:
+                            sender.configure_feedback(app_config)
                         before = receipt["research_fields"]
                         try:
                             updated = sender.refresh_alert(receipt, args.id, notes)
@@ -1188,7 +1199,7 @@ def cmd_owner_action(args, *, database=None) -> int:
                         if before != receipt["research_fields"]:
                             database.save(state, revision)
                     elif args.update_alert:
-                        print("The original alert has no usable webhook or message receipt.", file=sys.stderr)
+                        print("The original alert has no usable Discord configuration or message receipt.", file=sys.stderr)
                         return 1
                 print(json.dumps(notes, indent=2))
                 return 0

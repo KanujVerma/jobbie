@@ -65,7 +65,10 @@ def run_jobbie():
     if not url:
         raise RuntimeError('Turso database URL is required')
     if not os.getenv('DISCORD_WEBHOOK_URL', '').strip():
-        raise RuntimeError('Discord webhook is required')
+        from src.discord_feedback import FeedbackConfig
+
+        if FeedbackConfig.from_environment() is None:
+            raise RuntimeError('Discord app configuration or webhook is required')
     import sys
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
@@ -86,4 +89,9 @@ if os.getenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY") == "true":
     def discord_interactions():
         from src.discord_feedback import FeedbackConfig, discord_feedback_app, open_feedback_ledger
 
-        return discord_feedback_app(FeedbackConfig.from_environment(endpoint=True), open_feedback_ledger)
+        from src.turso_atomic_lab import TursoLabState
+
+        def load_snapshot(db):
+            return TursoLabState(db).load()[0]
+
+        return discord_feedback_app(FeedbackConfig.from_environment(endpoint=True), open_feedback_ledger, load_snapshot)
