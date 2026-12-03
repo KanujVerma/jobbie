@@ -1,6 +1,9 @@
 """Owner-facing views of retained jobs and private application decisions."""
-from datetime import date
+from datetime import date, datetime, timezone
+from urllib.parse import urlsplit
 
+from src.adapters.public_board import public_https_url, validate_public_board_config
+from src.auto_discovery import registered_monitors, revalidate_monitors
 from src.job_identity import canonical_job_url
 
 
@@ -36,6 +39,60 @@ def matches_search(item, args, state):
     return True
 
 
+class ApplicationUnavailable(ValueError):
+    """The requested listing could not be verified with the official source."""
+
+
+def _application_hosts(source):
+    platform, cfg = source["adapter"], source["config"]
+    if platform in {"greenhouse", "ashby"}:
+        return validate_public_board_config(platform, cfg).allowed_job_hosts
+    if platform in {"workday", "eightfold_pcsx", "oracle_careers"}:
+        origin = cfg.get("careers_url") if platform == "oracle_careers" else cfg.get("base_url")
+        return {urlsplit(origin or "").hostname}
+    return {
+        "lever": {"jobs.lever.co", "jobs.eu.lever.co"},
+        "smartrecruiters": {"jobs.smartrecruiters.com"},
+        "amazon_jobs": {"www.amazon.jobs", "amazon.jobs"},
+        "apple_jobs": {"jobs.apple.com"},
+        "microsoft_research": {"www.microsoft.com", "apply.careers.microsoft.com"},
+    }.get(platform, set())
+
+
+def prepare_application(state, identity, config, http, adapters):
+    retained = opportunities(state).get(identity)
+    if not retained:
+        raise ApplicationUnavailable("Unknown job ID. Use jobbie search to find an opportunity.")
+    static = config.companies
+    dynamic = registered_monitors(state, static)
+    # The scanner owns network revalidation of discovered boards.
+    verified = revalidate_monitors(state, dynamic, datetime.now(timezone.utc), lambda: None,
+                                   allow_network=False)
+    sources = [s for s in [*static, *verified]
+               if s.get("enabled", True) and s["name"] == retained.get("company")]
+    if len(sources) != 1:
+        raise ApplicationUnavailable("This employer has no unique, active verified source.")
+    source = sources[0]
+    cls = adapters.get(source["adapter"])
+    hosts = _application_hosts(source)
+    old_url = public_https_url(retained.get("url"), hosts)
+    if not old_url or cls is None or cls.requires_browser:
+        raise ApplicationUnavailable("Automatic verification is unavailable for this listing.")
+    adapter = cls(source["name"], source["config"], http)
+    if hasattr(adapter, "defer_screening_details"):
+        adapter.defer_screening_details = True
+    expected = canonical_job_url(old_url)
+    for job in adapter.fetch():
+        url = public_https_url(job.url, hosts)
+        if job.id == identity and url and expected and canonical_job_url(url) == expected:
+            return {"id": identity, "title": job.title, "company": job.company, "location": job.location,
+                    "application_url": url, "verified_at": datetime.now(timezone.utc).isoformat(),
+                    "employment_type": job.employment_type, "salary": job.salary,
+                    "description": job.raw_text, "description_complete": job.description_complete,
+                    "submission_recorded_at": state.get("owner_actions", {}).get(identity, {}).get("submission_recorded_at")}
+    raise ApplicationUnavailable("The employer source did not confirm this exact posting. Availability is unknown.")
+
+
 def annotate(state, command, identity, reason=None):
     item = opportunities(state).get(identity)
     if item is None:
@@ -59,6 +116,10 @@ def annotate(state, command, identity, reason=None):
         if reason in feedback:
             return False
         feedback.append(reason)
+    elif command == "apply":
+        if action.get("submission_recorded_at"):
+            return False
+        action["submission_recorded_at"] = datetime.now(timezone.utc).isoformat()
     else:
         raise ValueError("Unknown owner action")
     return True

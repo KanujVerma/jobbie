@@ -25,3 +25,50 @@ def test_posting_filter_does_not_treat_discovery_as_publication():
     assert not matches_search(row, args, {})
     row["source_posted_date"] = "2026-12-01"
     assert matches_search(row, args, {})
+
+
+def test_prepare_requires_current_matching_employer_id_and_official_link():
+    from src.application_cli import ApplicationUnavailable, prepare_application
+    from src.config import Config
+    from src.models import Job
+    from datetime import datetime, timezone
+    from dataclasses import replace
+
+    url = "https://jobs.ashbyhq.com/Acme/abc/application"
+    job = Job(id="abc", company="Acme", title="Engineer", url=url, location="Chicago",
+              department=None, category=None, source_platform="ashby", posted_at=None,
+              detected_at=datetime.now(timezone.utc), raw_text="Open opportunity",
+              role_type="unknown", priority="normal", matched_keywords=())
+    source = {"name": "Acme", "adapter": "ashby", "config": {
+        "board_name": "Acme", "board_url": "https://jobs.ashbyhq.com/Acme",
+        "employer_careers_url": "https://example.com/careers"}}
+    config = Config({}, {}, [source])
+    state = {"review_queue": {"abc": {"company": "Acme", "url": url.removesuffix("/application")}}}
+    latest = [job]
+
+    class Board:
+        requires_browser = False
+
+        def __init__(self, *args):
+            pass
+
+        def fetch(self):
+            yield from latest
+
+    def prepare():
+        return prepare_application(state, "abc", config, None, {"ashby": Board})
+
+    assert prepare()["application_url"] == url
+    assert "owner_actions" not in state
+    for mismatch in [[], [replace(job, id="other")], [replace(job, url="https://example.org/elsewhere")]]:
+        latest[:] = mismatch
+        with pytest.raises(ApplicationUnavailable):
+            prepare()
+
+
+def test_submission_is_owner_recorded_and_idempotent():
+    state = {"review_queue": {"one": {"title": "Engineer", "url": "https://example.org/job/one"}}}
+    assert annotate(state, "apply", "one")
+    first = state["owner_actions"]["one"]["submission_recorded_at"]
+    assert not annotate(state, "apply", "one")
+    assert state["owner_actions"]["one"]["submission_recorded_at"] == first

@@ -1096,7 +1096,7 @@ def cmd_feed_search(args, *, database=None) -> int:
 
 
 def cmd_owner_action(args, *, database=None) -> int:
-    from src.application_cli import annotate
+    from src.application_cli import annotate, ApplicationUnavailable, prepare_application
     try:
         with ExitStack() as resources:
             if database is None:
@@ -1107,6 +1107,23 @@ def cmd_owner_action(args, *, database=None) -> int:
             database.acquire()
             _register_database_release(resources, database)
             state, revision = database.load()
+            if args.command == "apply" and not args.confirm_submitted:
+                config = load_config(args.config)
+                http = HTTPClient(config.user_agent, timeout=15, max_retries=0)
+                resources.callback(http.session.close)
+
+                def persist_safety():
+                    nonlocal revision
+                    revision = database.save_safety(state, revision)
+
+                http.configure_rate_limit(state, persist_safety)
+                try:
+                    prepared = prepare_application(state, args.id, config, http, ADAPTER_REGISTRY)
+                except ApplicationUnavailable as error:
+                    print(str(error), file=sys.stderr)
+                    return 1
+                print(json.dumps(prepared, ensure_ascii=True, indent=2))
+                return 0
             try:
                 changed = annotate(state, args.command, args.id, getattr(args, "reason", None))
             except ValueError as error:
@@ -1163,6 +1180,7 @@ def cmd_review_search(args, *, database=None) -> int:
                              'freshness_expires_at': freshness.expires_at.isoformat() if freshness.expires_at else None})
                 if owner_search:
                     rows[-1].update(skipped=bool(action.get('skipped')), feedback=action.get('feedback', []),
+                                    submission_recorded_at=action.get('submission_recorded_at'),
                                     fit=item.get('screening_fit'), role=item.get('screening_role'),
                                     source_posted_date=item.get('source_posted_date'))
             rows.sort(key=lambda row: (row['last_seen'] if isinstance(row['last_seen'], str) else '', row['id']),
@@ -1253,7 +1271,10 @@ def main():
     search_parser.add_argument("--limit", type=int, default=100)
     skip_parser = subparsers.add_parser("skip", help="Hide a retained job from your search results")
     feedback_parser = subparsers.add_parser("feedback", help="Save private feedback for a retained job")
-    for owner_parser in (skip_parser, feedback_parser):
+    apply_parser = subparsers.add_parser("apply", help="Verify an employer posting before applying")
+    apply_parser.add_argument("--confirm-submitted", action="store_true",
+                              help="Record that you already submitted this application")
+    for owner_parser in (skip_parser, feedback_parser, apply_parser):
         owner_parser.add_argument("id")
     feedback_parser.add_argument("reason")
     add_catalogue_parser(subparsers)
@@ -1326,7 +1347,7 @@ def main():
     recovery_parser.add_argument('--digest')
     recovery_parser.add_argument('--source', help='Compare an imported ledger to its frozen source before recovery')
     for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser, feed_search_parser, review_search_parser,
-                     search_parser, skip_parser, feedback_parser):
+                     search_parser, skip_parser, feedback_parser, apply_parser):
         database_options = selected.add_mutually_exclusive_group()
         database_options.add_argument('--database-sqlite', help='Existing local experimental SQLite ledger')
         database_options.add_argument('--database-atomic-sqlite', help='Existing local atomic SQLite prototype ledger')
@@ -1358,7 +1379,7 @@ def main():
         sys.exit(cmd_feed_check(args))
     elif args.command == "feed-search":
         sys.exit(cmd_feed_search(args))
-    elif args.command in ('skip', 'feedback'):
+    elif args.command in ('skip', 'feedback', 'apply'):
         sys.exit(cmd_owner_action(args))
     elif args.command in ('search', 'review-search'):
         sys.exit(cmd_review_search(args))

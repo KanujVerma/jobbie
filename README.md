@@ -67,3 +67,5 @@ db=(--database-turso-url "$TURSO_DATABASE_URL" --database-writers-stopped)
 ```
 
 Use the writer-stop flag only after the legacy writers have stopped. A local private database can be selected with `--database-atomic-sqlite PATH`. Feedback and skips are stored in that database. The default search reads the public JSON history and cannot write owner decisions to it. Skipping hides the job in your search results. Feedback records your reason and leaves eligibility rules intact.
+
+Run `./jobbie apply "$job_id" "${db[@]}"` to look up the job on its configured employer board. A matching current posting returns the official application link, title, location, description, and available pay information. If the source is unavailable or the job no longer matches, preparation stops. Open the verified link to apply. After you receive submission confirmation, run `./jobbie apply "$job_id" --confirm-submitted "${db[@]}"` to record it privately. Repeating that command preserves the first recorded timestamp.
