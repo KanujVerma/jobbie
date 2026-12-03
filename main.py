@@ -360,6 +360,10 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 if not webhook_url:
                     logger.error("Cannot initialize Discord app delivery and no webhook is configured")
                     return 1
+    if database is not None and isinstance(getattr(screening, "profile", None), dict):
+        from src.discord_feedback import AlertPreferences
+
+        feedback = (feedback or AlertPreferences({})).with_target_roles()
     notifier = Notifier(webhook_url) if webhook_url or feedback_config is not None else None
     if notifier is not None:
         notifier.configure_rate_limit(state, write_safety)
