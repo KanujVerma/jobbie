@@ -213,6 +213,39 @@ class TestAmazonFieldMapping:
         assert "distributed systems" in j.raw_text
 
 
+    def test_screening_uses_full_qualifications_from_the_same_search_row(self):
+        http = _make_http()
+        http.get.return_value = _mock_response(self._one_job_response({
+            "description": "<p>Build product features with customer teams.</p>",
+            "basic_qualifications": "<ul><li>Requires a bachelor’s degree.</li></ul>",
+            "preferred_qualifications": "A master’s degree is preferred.",
+        }))
+        adapter = _make_adapter(http, {"base_categories": ["Software Development"],
+                                      "include_internship_search": False})
+        job, = adapter.fetch()
+        screen = adapter.enrich_for_screening(job)
+        assert screen.description_complete is True
+        assert "basic qualifications\nrequires a bachelor’s degree." in screen.raw_text
+        assert "preferred qualifications\na master’s degree is preferred." in screen.raw_text
+        assert "requires a bachelor’s degree" not in job.raw_text
+        assert screen.id == job.id and screen.url == job.url
+        assert http.get.call_count == 1
+
+    @pytest.mark.parametrize("qualifications", [None, {}, "<p> </p>"])
+    def test_screening_keeps_incomplete_evidence_when_basic_qualifications_are_missing(self, qualifications):
+        http = _make_http()
+        http.get.return_value = _mock_response(self._one_job_response({
+            "description": "Build product features with customer teams.",
+            "basic_qualifications": qualifications,
+        }))
+        adapter = _make_adapter(http, {"base_categories": ["Software Development"],
+                                      "include_internship_search": False})
+        job, = adapter.fetch()
+        screen = adapter.enrich_for_screening(job)
+        assert screen == job
+        assert screen.description_complete is not True
+
+
 # ---------------------------------------------------------------------------
 # Deduplication
 # ---------------------------------------------------------------------------
