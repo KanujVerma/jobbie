@@ -43,6 +43,7 @@ Config keys:
 
 from __future__ import annotations
 
+from dataclasses import replace
 import logging
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -50,6 +51,7 @@ from datetime import datetime, timezone
 import requests
 
 from src.adapters.base import BaseAdapter
+from src.adapters.public_board import MAX_DESCRIPTION_CHARS, description
 from src.filtering import make_job_id
 from src.models import Job
 
@@ -62,7 +64,32 @@ _POSTED_DATE_FMT = "%B %d, %Y"
 class AmazonJobsAdapter(BaseAdapter):
     source_platform = "amazon_jobs"
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._screening_sections: dict[str, tuple[object, object, object]] = {}
+
+    def enrich_for_screening(self, job: Job) -> Job:
+        sections = self._screening_sections.get(job.id)
+        if sections is None:
+            return job
+        raw_body, raw_basic, raw_preferred = sections
+        body, body_complete = description(raw_body, is_html=True)
+        basic, basic_complete = description(raw_basic, is_html=True)
+        preferred, preferred_complete = description(raw_preferred, is_html=True)
+        if not body_complete or not basic_complete or (
+            raw_preferred not in (None, "") and not preferred_complete
+        ):
+            return job
+        parts = [job.raw_text, "Description\n" + body, "Basic qualifications\n" + basic]
+        if preferred:
+            parts.append("Preferred qualifications\n" + preferred)
+        full_text = "\n\n".join(parts).lower()
+        if len(full_text) > MAX_DESCRIPTION_CHARS:
+            return job
+        return replace(job, raw_text=full_text, description_complete=True)
+
     def fetch(self) -> Iterator[Job]:
+        self._screening_sections.clear()
         seen_ids: set[str] = set()
 
         base_url = self.config.get("base_url", "https://www.amazon.jobs")
@@ -178,6 +205,13 @@ class AmazonJobsAdapter(BaseAdapter):
                     continue
                 if icims_id:
                     seen_ids.add(icims_id)
+                    # Preserve the list record used by existing callers and use
+                    # its same-response qualifications for semantic screening.
+                    self._screening_sections[job.id] = (
+                        raw_job.get("description"),
+                        raw_job.get("basic_qualifications"),
+                        raw_job.get("preferred_qualifications"),
+                    )
                 yield job
 
             page += 1
