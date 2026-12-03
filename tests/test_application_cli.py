@@ -61,6 +61,17 @@ def test_prepare_requires_current_matching_employer_id_and_official_link():
     assert prepare()["application_url"] == url
     assert "Autofill from resume" in prepare()["autofill"]
     assert "owner_actions" not in state
+    from unittest.mock import Mock
+    details = replace(job, raw_text="Full employer requirements", description_complete=True)
+    Board.enrich_for_screening = Mock(return_value=details)
+    assert prepare()["description"] == details.raw_text
+    Board.enrich_for_screening.assert_called_once_with(job)
+    Board.enrich_for_screening.return_value = None
+    assert "listing summary" in prepare()["description_status"]
+    Board.enrich_for_screening.return_value = replace(details, id="other")
+    with pytest.raises(ApplicationUnavailable, match="detail does not match"):
+        prepare()
+    Board.enrich_for_screening.reset_mock()
     for mismatch in [[], [replace(job, id="other")], [replace(job, url="https://example.org/elsewhere")]]:
         latest[:] = mismatch
         with pytest.raises(ApplicationUnavailable):
