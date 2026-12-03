@@ -197,3 +197,56 @@ def test_later_role_reuses_company_sources_and_keeps_its_own_scope(scanner):
         ("product", None, "Acme makes compliance software."),
         ("interview_format", next_job.id, "Employer specifies a take-home exercise."),
     }
+
+
+def test_discord_refresh_retries_original_message_after_cooldown(scanner, monkeypatch):
+    import src.notifier as discord
+
+    main, args, store, gate, _, job, posted, patched, lookup = scanner
+    employer = "https://example.com/careers"
+    lookup.return_value = result(fact("product", "Acme makes compliance software.", employer), sources=[employer])
+    clock = [datetime.now(timezone.utc).timestamp()]
+    monkeypatch.setattr(discord.time, "time", lambda: clock[0])
+    patched.side_effect = [Response(429, headers={"retry-after": "3600"}), Response(200, {"id": "98765"})]
+
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert store.load()[0]["alerted_urls"][job.url]["automatic_research"] == "saved"
+    clock[0] += 3599
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    patched.assert_called_once()
+
+    clock[0] += 1
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert store.load()[0]["alerted_urls"][job.url]["automatic_research"] == "done"
+    assert patched.call_count == 2
+    assert all(call.args[0].endswith("/messages/98765") for call in patched.call_args_list)
+    posted.assert_called_once()
+    lookup.assert_called_once()
+
+
+def test_irrecoverable_saved_receipts_do_not_block_new_research(scanner):
+    main, args, store, gate, _, job, posted, patched, lookup = scanner
+    employer = "https://example.com/careers"
+    lookup.return_value = result(fact("product", "Acme makes compliance software.", employer), sources=[employer])
+    store.acquire()
+    state, revision = store.load()
+    old_time = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    for old_id in ("missing", "mismatched"):
+        state.setdefault("alerted_urls", {})[f"https://example.com/job/{old_id}"] = {
+            "company": "Acme", "title": "Older job", "job_id": old_id, "alerted_at": old_time,
+            "automatic_research": "saved",
+        }
+    state["alerted_urls"]["https://example.com/job/mismatched"]["discord_receipt"] = {
+        "message_id": "123", "webhook_id": "456", "base_embed": {"fields": []}, "research_fields": [],
+    }
+    store.save(state, revision)
+    store.release()
+
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    receipts = store.load()[0]["alerted_urls"]
+    assert receipts[job.url]["automatic_research"] == "done"
+    assert all(receipts[f"https://example.com/job/{old_id}"]["automatic_research"] == "refresh_unavailable"
+               for old_id in ("missing", "mismatched"))
+    assert patched.call_args.args[0].endswith("/messages/98765")
+    posted.assert_called_once()
+    lookup.assert_called_once()

@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 class DeliveryUncertain(Exception):
     """Discord may have accepted a request without returning an acknowledgement."""
 
+class AlertRefreshUnavailable(Exception):
+    """The original Discord message is no longer available via its receipt."""
+
+
 ROLE_TYPE_EMOJI = {
     "internship": "🎓",
     "new-grad": "🆕",
@@ -388,13 +392,22 @@ class Notifier:
                                        "thread_id": self._thread_id, "base_embed": embed, "research_fields": fields}
         return sent
 
+    def can_refresh_alert(self, receipt):
+        if not isinstance(receipt, dict):
+            return False
+        message_id = receipt.get("message_id")
+        base = receipt.get("base_embed")
+        return (bool(self._webhook_id) and receipt.get("webhook_id") == self._webhook_id
+                and receipt.get("thread_id") == self._thread_id and isinstance(message_id, str)
+                and re.fullmatch(r"[1-9][0-9]{0,19}", message_id) is not None
+                and isinstance(base, dict) and isinstance(base.get("fields"), list)
+                and isinstance(receipt.get("research_fields"), list))
+
     def refresh_alert(self, receipt, job_id, research):
         """Replace the research fields of a confirmed message. No new message is created."""
-        message_id = receipt.get("message_id")
-        if (not self._webhook_id or receipt.get("webhook_id") != self._webhook_id
-                or receipt.get("thread_id") != self._thread_id or not isinstance(message_id, str)
-                or not re.fullmatch(r"[1-9][0-9]{0,19}", message_id)):
+        if not self.can_refresh_alert(receipt):
             return False
+        message_id = receipt["message_id"]
         base = receipt["base_embed"]
         fields = _research_fields(research, job_id)
         if fields == receipt["research_fields"]:
@@ -467,6 +480,8 @@ class Notifier:
                     return False
                 if job_delivery and (300 <= resp.status_code < 400 or resp.status_code == 408 or resp.status_code >= 500):
                     raise DeliveryUncertain("Discord response does not establish delivery outcome")
+                if expected_id is not None and resp.status_code == 404:
+                    raise AlertRefreshUnavailable
                 logger.warning("Discord webhook error (HTTP %d)", resp.status_code)
                 return False
         except requests.RequestException as e:

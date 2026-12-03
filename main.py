@@ -40,7 +40,7 @@ from src.health import (
 )
 from src.http import HTTPClient, recover_workday_probe_deadlines
 from src.browser import BrowserClient
-from src.notifier import Notifier
+from src.notifier import AlertRefreshUnavailable, Notifier
 from src.filtering import apply_filter_pipeline, apply_screening_prefilter
 from src.scheduler import run_loop
 from src.source_migration import apply_source_baseline, validate_source_revision
@@ -1159,7 +1159,11 @@ def cmd_owner_action(args, *, database=None) -> int:
                         sender = Notifier(os.environ["DISCORD_WEBHOOK_URL"])
                         sender.configure_rate_limit(state, persist_safety)
                         before = receipt["research_fields"]
-                        if not sender.refresh_alert(receipt, args.id, notes):
+                        try:
+                            updated = sender.refresh_alert(receipt, args.id, notes)
+                        except AlertRefreshUnavailable:
+                            updated = False
+                        if not updated:
                             print("Research is saved; the original alert update was not confirmed.", file=sys.stderr)
                             return 1
                         if before != receipt["research_fields"]:

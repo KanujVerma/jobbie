@@ -12,7 +12,7 @@ import requests
 from src.adapters.public_board import public_https_url
 from src.company_intelligence import CONFIDENCE, TOPICS, cached_research, save_research
 from src.job_identity import canonical_job_url
-from src.notifier import DeliveryUncertain
+from src.notifier import AlertRefreshUnavailable, DeliveryUncertain
 from src.screening_providers import LUNA_MODEL, Screeners, ScreeningConfig, _RESPONSES_URL, _responses_object
 from src.screening_runtime import configure_bound_responses
 
@@ -158,20 +158,40 @@ def _eligible_alerts(state, now, company_filter):
         except (KeyError, ValueError, TypeError):
             continue
         if timedelta(0) <= age < ALERT_WINDOW and ack.get("automatic_research") in (None, "saved"):
-            yield age, job_url, ack
+            try:
+                priority = max(now - age, datetime.fromisoformat(ack["research_refresh_attempted_at"]))
+            except (KeyError, TypeError, ValueError):
+                priority = now - age
+            yield priority, job_url, ack
 
 
-def _refresh_alert(ack, notes, notifier, persist):
+def _refresh_alert(ack, notes, notifier, persist, now):
+    """Return whether this receipt used the refresh slot for this run."""
     receipt = ack.get("discord_receipt")
-    if isinstance(receipt, dict) and isinstance(receipt.get("base_embed"), dict):
-        try:
-            updated = notifier.refresh_alert(receipt, ack["job_id"], notes)
-        except DeliveryUncertain:
-            updated = False
-        if not updated:
-            logger.warning("Research saved; original Discord alert update unconfirmed")
-    ack["automatic_research"] = "done"
+    if not notifier.can_refresh_alert(receipt):
+        ack["automatic_research"] = "refresh_unavailable"
+        persist()
+        return False
+
+    try:
+        updated = notifier.refresh_alert(receipt, ack["job_id"], notes)
+    except AlertRefreshUnavailable:
+        ack["automatic_research"] = "refresh_unavailable"
+    except DeliveryUncertain:
+        pass
+    else:
+        if updated:
+            ack["automatic_research"] = "done"
+
+    if ack["automatic_research"] == "saved":
+        # Rotate deferred edits behind work already waiting. The notifier
+        # enforces the persisted Discord cooldown before attempting the PATCH.
+        ack["research_refresh_attempted_at"] = now.isoformat()
+        logger.warning("Research saved; original Discord alert update unconfirmed")
+    else:
+        ack.pop("research_refresh_attempted_at", None)
     persist()
+    return True
 
 
 def enrich_delivered_alert(state, persist, notifier, companies, *, company_filter=None):
@@ -179,13 +199,14 @@ def enrich_delivered_alert(state, persist, notifier, companies, *, company_filte
         return
 
     now = datetime.now(timezone.utc)
-    candidates = sorted(_eligible_alerts(state, now, company_filter), key=lambda item: item[0], reverse=True)
+    candidates = sorted(_eligible_alerts(state, now, company_filter), key=lambda item: item[0])
     for _, url, ack in candidates:
         company, job_id = ack["company"], ack["job_id"]
         notes = cached_research(state, company, job_id, today=now.date())
         if ack.get("automatic_research") == "saved":
-            _refresh_alert(ack, notes, notifier, persist)
-            return
+            if _refresh_alert(ack, notes, notifier, persist, now):
+                return
+            continue
         if any(row.get("job_id") == job_id and row["topic"] == "interview_preparation" for row in notes):
             continue
         break
@@ -238,4 +259,4 @@ def enrich_delivered_alert(state, persist, notifier, companies, *, company_filte
         return
     ack["automatic_research"] = "saved"
     persist()
-    _refresh_alert(ack, cached_research(state, company, job_id, today=now.date()), notifier, persist)
+    _refresh_alert(ack, cached_research(state, company, job_id, today=now.date()), notifier, persist, now)
