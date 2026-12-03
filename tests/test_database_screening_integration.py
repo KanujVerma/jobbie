@@ -84,20 +84,24 @@ _INTERNSHIP = "As our platform engineering intern, you'll build deployment tools
 _POOL = 'We consider applications for several teams. A current vacancy or interview is not guaranteed.'
 
 
-@pytest.mark.parametrize(('title', 'description', 'reason', 'detail_only'), [
-    pytest.param('Software Engineer, New Grad', _INTERNSHIP, 'full_time_internship_conflict', False,
-                 id='board-conflict'),
+@pytest.mark.parametrize(('title', 'description', 'reason', 'description_complete'), [
     pytest.param('Software Engineer, New Grad', _INTERNSHIP, 'full_time_internship_conflict', True,
-                 id='detail-conflict'),
-    pytest.param('Software Engineer I', _POOL, 'recruiting_pool_no_confirmed_opening', False,
-                 id='board-pool'),
+                 id='board-conflict'),
+    pytest.param('Software Engineer, New Grad', _INTERNSHIP, 'full_time_internship_conflict', False,
+                 id='detail-conflict-incomplete-summary'),
+    pytest.param('Software Engineer, New Grad', _INTERNSHIP, 'full_time_internship_conflict', None,
+                 id='detail-conflict-unknown-summary'),
     pytest.param('Software Engineer I', _POOL, 'recruiting_pool_no_confirmed_opening', True,
-                 id='detail-pool'),
+                 id='board-pool'),
+    pytest.param('Software Engineer I', _POOL, 'recruiting_pool_no_confirmed_opening', False,
+                 id='detail-pool-incomplete-summary'),
+    pytest.param('Software Engineer I', _POOL, 'recruiting_pool_no_confirmed_opening', None,
+                 id='detail-pool-unknown-summary'),
     pytest.param('Software Engineering | Expression of Interest', 'We would like to hear from you.',
-                 'recruiting_pool_no_confirmed_opening', False, id='pool-title'),
+                 'recruiting_pool_no_confirmed_opening', True, id='pool-title'),
 ])
 def test_source_hold_stays_in_review_for_network_employers(
-    tmp_path, monkeypatch, title, description, reason, detail_only,
+    tmp_path, monkeypatch, title, description, reason, description_complete,
 ):
     from src.discord_feedback import AlertPreferences, FeedbackConfig, _employer_key, _missed_results
 
@@ -113,6 +117,8 @@ def test_source_hold_stays_in_review_for_network_employers(
                         lambda _: AlertPreferences({('employer', _employer_key(item.company)): 'more'}))
     sender.send_job_alert.return_value = True
     detail_reads = []
+    detail_only = description_complete is not True
+    board_description = 'US software engineering' if detail_only else description
 
     class Adapter:
         complete_scan_evidence = True
@@ -121,9 +127,8 @@ def test_source_hold_stays_in_review_for_network_employers(
             self.fetch_errors = []
 
         def fetch(self):
-            yield replace(item, title=title,
-                          raw_text='US software engineering' if detail_only else description,
-                          employment_type='full_time', description_complete=not detail_only)
+            yield replace(item, title=title, raw_text=board_description, employment_type='full_time',
+                          description_complete=description_complete)
 
         def enrich_for_screening(self, job):
             detail_reads.append(job.id)
@@ -150,6 +155,20 @@ def test_source_hold_stays_in_review_for_network_employers(
         assert next_state['review_queue'][item.id]['reasons'] == retained['reasons']
         assert next_state['review_queue'][item.id]['raw_text'] == description
         assert detail_reads == [item.id]
+        assert _missed_results(next_state, clock.now.return_value) == ([], [])
+        session.post.assert_not_called()
+        sender.send_job_alert.assert_not_called()
+
+        board_description = 'We have a current full-time opening for a software engineer with 0-1 years of experience.'
+        description_complete = True
+        assert main.do_run(args, database=store, screening=gate()) == 0
+        corrected_state, _ = store.load()
+        corrected = corrected_state['review_queue'][item.id]
+        assert corrected['reasons'] == ['freshness: retained for manual discovery']
+        assert corrected['raw_text'] == board_description
+        assert _missed_results(corrected_state, clock.now.return_value) == ([], [])
+        session.post.assert_not_called()
+        sender.send_job_alert.assert_not_called()
 
 
 @pytest.mark.parametrize('description', [

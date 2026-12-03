@@ -688,7 +688,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     )
                     matched.append(filtered_job)
                     prior_review = state.get("review_queue", {}).get(job.id, {})
-                    if job.description_complete is False and any(
+                    if job.description_complete is not True and any(
                         reason.startswith(_SOURCE_REVIEW_PREFIX) for reason in prior_review.get("reasons", ())
                     ):
                         # A board summary cannot clear a hold from employer detail.
