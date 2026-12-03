@@ -43,7 +43,7 @@ def test_current_policy_validation_enables_only_attested_provider(monkeypatch, t
     monkeypatch.setenv(token_env, 'synthetic')
     monkeypatch.setenv(budget_env, 'true')
     monkeypatch.setenv(flag, 'true')
-    monkeypatch.setenv(flag + '_POLICY', 'screening-v3')
+    monkeypatch.setenv(flag + '_POLICY', 'screening-v4')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_JSON', '{"skills":["synthetic"]}')
     monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
@@ -60,7 +60,7 @@ def test_runtime_requires_a_jev_threshold_before_constructing_live_gate(monkeypa
     monkeypatch.setenv('JEV_API_KEY', 'synthetic')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
     monkeypatch.delenv('JOBBIE_JEV_MIN_CONFIDENCE', raising=False)
     with pytest.raises(ValueError, match='calibration'):
         configured_screening()
@@ -74,7 +74,7 @@ def test_authorized_jev_needs_no_budget_attestation(monkeypatch):
     monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_FILE', raising=False)
     monkeypatch.setenv('JEV_API_KEY', 'synthetic')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_JSON', '{"skills":["synthetic"]}')
     monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
@@ -89,7 +89,7 @@ def test_runtime_wires_reasoning_validation_and_calibrated_threshold(monkeypatch
     monkeypatch.setenv('JEV_API_KEY', 'synthetic')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
     monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v3')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
     monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
     monkeypatch.setenv('OPENAI_API_KEY', 'synthetic')
     monkeypatch.setenv('JOBBIE_OPENAI_BUDGET_VERIFIED', 'true')
@@ -102,7 +102,7 @@ def test_runtime_wires_reasoning_validation_and_calibrated_threshold(monkeypatch
     monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
     gate = configured_screening()
     assert gate.config.jev_min_confidence == 0.5 and gate.config.reasoning_validated is False
-    monkeypatch.setenv('JOBBIE_OPENAI_REASONING_VALIDATED_POLICY', 'screening-v3')
+    monkeypatch.setenv('JOBBIE_OPENAI_REASONING_VALIDATED_POLICY', 'screening-v4')
     assert configured_screening().config.reasoning_validated is True
 
 

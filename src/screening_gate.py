@@ -13,7 +13,7 @@ from src.screening_providers import (JEV_MODEL, LUNA_MODEL, REASONING_MODEL, QUE
                                      ScreeningResult, _RESPONSES_URL, reconcile_reasoning)
 from src.job_identity import canonical_job_url
 
-POLICY = 'screening-v3'
+POLICY = 'screening-v4'
 
 
 @dataclass(frozen=True)
