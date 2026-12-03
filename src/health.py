@@ -205,3 +205,34 @@ def render_health_markdown(report: dict) -> str:
             ('fetched', 'matched', 'review', 'excluded', 'candidates', 'alerted', 'fetch_duration_seconds')]]) + " |")
     lines.extend(["", report["interpretation"]])
     return "\n".join(lines)
+
+
+def publish_operations(sender, ops, diag, companies, persist):
+    """Group significant changes on full scans, retaining an uncertain send for reconciliation."""
+    from src.notifier import DeliveryUncertain
+    previous = ops.get("reported", [])
+    conditions = []
+    for name, info in sorted(diag["per_adapter_breakdown"].items()):
+        if info["status"] == "failed":
+            conditions.append(f"{name}: failed or partial scan")
+        elif companies.get(name, {}).get("health", {}).get("alerted"):
+            conditions.append(f"{name}: prolonged gap in nonempty results")
+    if diag["scheduler_gap_detected"]:
+        conditions.append("Scanner start delayed")
+    delivery_problem = "Job delivery requires attention"
+    if diag["alert_failure_count"] or (delivery_problem in previous and not diag["alert_success_count"]):
+        conditions.append(delivery_problem)
+    if conditions == ops.get("pending") or (conditions == previous and "pending" not in ops):
+        return
+    # Persist intent first: loss of the response must not repeat an identical notice every scan.
+    ops["pending"] = conditions
+    persist()
+    text = ("\n".join(conditions) if conditions else "The latest full scan has no outstanding reported conditions.")
+    try:
+        acknowledged = sender.send_operations("Jobbie operations update", text)
+    except DeliveryUncertain:
+        return
+    if acknowledged:
+        ops["reported"] = conditions
+    ops.pop("pending")
+    persist()
