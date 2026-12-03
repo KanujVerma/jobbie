@@ -809,6 +809,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                         title=job.title, location=job.location, screening_role=job.screening_role,
                                         screening_fit=job.screening_fit, source_posted_date=job.source_posted_date,
                                         source_platform=job.source_platform)
+                                    receipt = getattr(notifier, "last_alert_receipt", None)
+                                    if isinstance(receipt, dict):
+                                        state["alerted_urls"][normalize_url(job.url)]["discord_receipt"] = receipt
                             mark_alerted([job], cname, state)
                             state.get("delivery_attempts", {}).pop(url_key, None)
                             alert_count += 1
@@ -1126,7 +1129,7 @@ def cmd_owner_action(args, *, database=None) -> int:
             if database is None:
                 print("Select a private Jobbie database for owner decisions.", file=sys.stderr)
                 return 1
-            if args.command != "research" or args.import_file:
+            if args.command != "research" or args.import_file or args.update_alert:
                 database.acquire()
                 _register_database_release(resources, database)
             state, revision = database.load()
@@ -1138,8 +1141,28 @@ def cmd_owner_action(args, *, database=None) -> int:
                 company = item["company"]
                 if args.import_file:
                     if save_research(state, company, args.id, _intake_file(args.import_file)):
-                        database.save(state, revision)
-                print(json.dumps(cached_research(state, company, args.id), indent=2))
+                        revision = database.save(state, revision)
+                notes = cached_research(state, company, args.id)
+                if args.import_file or args.update_alert:
+                    ack = state.get("alerted_urls", {}).get(normalize_url(item.get("url")), {})
+                    receipt = ack.get("discord_receipt") if ack.get("job_id") == args.id else None
+                    if receipt and os.getenv("DISCORD_WEBHOOK_URL"):
+                        def persist_safety():
+                            nonlocal revision
+                            revision = database.save_safety(state, revision)
+
+                        sender = Notifier(os.environ["DISCORD_WEBHOOK_URL"])
+                        sender.configure_rate_limit(state, persist_safety)
+                        before = receipt["research_fields"]
+                        if not sender.refresh_alert(receipt, args.id, notes):
+                            print("Research is saved; the original alert update was not confirmed.", file=sys.stderr)
+                            return 1
+                        if before != receipt["research_fields"]:
+                            database.save(state, revision)
+                    elif args.update_alert:
+                        print("The original alert has no usable webhook or message receipt.", file=sys.stderr)
+                        return 1
+                print(json.dumps(notes, indent=2))
                 return 0
             if args.command == "apply" and not args.confirm_submitted:
                 config = load_config(args.config)
@@ -1322,6 +1345,7 @@ def main():
     apply_parser.add_argument("--resume-output", help="New private PDF path for a LaTeX source")
     apply_parser.add_argument("--profile-file", help="Owner-only verified profile for application facts")
     research_parser = subparsers.add_parser("research", help="View or update sourced company and interview notes")
+    research_parser.add_argument("--update-alert", action="store_true", help="Refresh the original private job alert")
     research_parser.add_argument("--import-file", help="Local JSON of verified public-source research")
     for owner_parser in (skip_parser, feedback_parser, apply_parser, research_parser):
         owner_parser.add_argument("id")
