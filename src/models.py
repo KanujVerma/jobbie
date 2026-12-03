@@ -59,6 +59,8 @@ class Job:
     screening_role: str | None = None
     screening_fit: str | None = None
 
+    equity: str | None = None
+
     def __post_init__(self):
         if self.role_type not in ROLE_TYPES:
             raise ValueError(f"Invalid role_type: {self.role_type!r}. Must be one of {ROLE_TYPES}")

@@ -43,6 +43,7 @@
           },
           {
             "compensationType": "EquityPercentage",
+            "summary": "Offers equity",
             "interval": "NONE",
             "minValue": 0.1,
             "maxValue": 0.8

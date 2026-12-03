@@ -37,10 +37,11 @@ def _identity(row: dict, job_url: str, board: str) -> tuple[str, str | None]:
     return f"{board}:url-{hashlib.sha256(canonical.encode()).hexdigest()[:24]}", None
 
 
-def _compensation(value: object) -> tuple:
+def _compensation(value: object) -> tuple[tuple, str | None]:
     if not isinstance(value, dict):
-        return ()
+        return (), None
     result = []
+    equity = []
     tiers = value.get("compensationTiers")
     groups = []
     if isinstance(tiers, list) and tiers:
@@ -50,7 +51,15 @@ def _compensation(value: object) -> tuple:
         groups = [(value.get("summaryComponents"), "compensation.summaryComponents", "")]
     for components, path, label in groups:
         for i, c in enumerate(components if isinstance(components, list) else []):
-            if not isinstance(c, dict) or c.get("compensationType") != "Salary":
+            if not isinstance(c, dict):
+                continue
+            if c.get("compensationType") == "EquityPercentage":
+                terms = " ".join(text(c.get("summary")).split())
+                tier = " ".join(text(label).split())
+                if terms and len(terms) <= 300 and len(tier) <= 120:
+                    equity.append(f"{terms} ({tier})" if tier else terms)
+                continue
+            if c.get("compensationType") != "Salary":
                 continue  # no equity/bonus or opaque combined total treated as cash salary
             interval = c.get("interval") if isinstance(c.get("interval"), str) else None
             interval = interval if interval in {"1 YEAR", "1 MONTH", "1 HOUR"} else None
@@ -58,7 +67,10 @@ def _compensation(value: object) -> tuple:
                           interval, f"{path}[{i}]", label)
             if r:
                 result.append(r)
-    return tuple(result)
+    disclosure = " | ".join(dict.fromkeys(equity))
+    if len(disclosure) > 2048:
+        disclosure = "The employer lists separate equity terms by tier; see the posting."
+    return tuple(result), disclosure or None
 
 
 class AshbyAdapter(BaseAdapter):
@@ -128,7 +140,7 @@ class AshbyAdapter(BaseAdapter):
             department, category = text(row.get("department")), text(row.get("team"))
             kind = _TYPES.get(row.get("employmentType"), "unknown") if isinstance(row.get("employmentType"), str) else "unknown"
             published = timestamp(row.get("publishedAt"))
-            pay = _compensation(row.get("compensation"))
+            pay, equity = _compensation(row.get("compensation"))
             jobs.append(Job(
                 id=f"{self.company}::ashby::{identity}", company=self.company,
                 title=title, location=location, department=department or None,
@@ -140,7 +152,7 @@ class AshbyAdapter(BaseAdapter):
                 source_url=endpoint, source_board=cfg.slug, source_job_id=source_id,
                 posted_at_kind="last_published" if published else "unknown",
                 employment_type=kind, description_complete=complete,
-                compensation=pay, salary=format_pay(pay),
+                compensation=pay, salary=format_pay(pay), equity=equity,
             ))
         if bad:
             logger.warning("Ashby dropped %d records missing valid listed-post identity/title/URL", bad)

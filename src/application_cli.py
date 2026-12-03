@@ -102,6 +102,8 @@ def prepare_application(state, identity, config, http, adapters, *, questions=Fa
                     "research": cached_research(state, job.company, identity),
                     "description": job.raw_text, "description_complete": job.description_complete,
                     "submission_recorded_at": state.get("owner_actions", {}).get(identity, {}).get("submission_recorded_at")}
+            if job.equity:
+                packet["equity"] = job.equity
             if job.description_complete is not True:
                 packet["description_status"] = "Only a listing summary was available. Review the employer posting for full qualifications."
             host = urlsplit(url).hostname
