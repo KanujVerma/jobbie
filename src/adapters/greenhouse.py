@@ -57,6 +57,34 @@ class GreenhouseAdapter(BaseAdapter):
     def validate_source_config(config: dict) -> None:
         validate_public_board_config("greenhouse", config)
 
+    def application_questions(self, job: Job) -> list[dict]:
+        """Read the public application form for the verified board and exact job post."""
+        from src.job_identity import canonical_job_url
+        cfg = validate_public_board_config("greenhouse", self.config)
+        post_id = _numeric_id(job.source_job_id)
+        if not post_id or job.source_board != cfg.slug:
+            raise PublicBoardError("missing verified Greenhouse posting identity")
+        endpoint = f"https://boards-api.greenhouse.io/v1/boards/{cfg.slug}/jobs/{post_id}"
+        data = read_public_json(self.http, endpoint, {"questions": "true"})
+        link = public_https_url(data.get("absolute_url"), cfg.allowed_job_hosts)
+        if (_numeric_id(data.get("id")) != post_id or not link
+                or canonical_job_url(link) != canonical_job_url(job.url)):
+            raise PublicBoardError("application questions refer to a different posting")
+        questions = data.get("questions")
+        if not isinstance(questions, list):
+            raise PublicBoardError("application questions unavailable")
+        result = []
+        for question in questions:
+            if not isinstance(question, dict) or not text(question.get("label")):
+                raise PublicBoardError("invalid application question")
+            fields = question.get("fields")
+            if not isinstance(fields, list) or not all(isinstance(f, dict) for f in fields):
+                raise PublicBoardError("invalid application fields")
+            result.append({"label": text(question["label"]), "required": question.get("required"),
+                           "fields": [{k: field[k] for k in ("name", "type", "values") if k in field}
+                                      for field in fields]})
+        return result
+
     def fetch(self) -> Iterator[Job]:
         cfg = validate_public_board_config("greenhouse", self.config)
         endpoint = f"https://boards-api.greenhouse.io/v1/boards/{cfg.slug}/jobs"
