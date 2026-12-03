@@ -112,18 +112,23 @@ def _button(action, label, emoji):
     return {"type": 2, "style": 2, "custom_id": _PREFIX + action, "label": label, "emoji": {"name": emoji}}
 
 
-def alert_components(job):
-    work = _work_type(job)
+def _preference_buttons(company, work, *, near_miss=False):
+    more = "miss-more" if near_miss else "more"
     buttons = []
-    if work:
+    if work in _WORK_TYPES:
         label = _WORK_TYPES[work][0]
-        buttons.extend((_button(f"more:work:{work}", f"More {label}", "👍"),
-                        _button(f"less:work:{work}", f"Less {label}", "👎")))
-    employer = " ".join(job.company.split())
+        buttons.append(_button(f"{more}:work:{work}", f"More {label}", "👍"))
+        if not near_miss:
+            buttons.append(_button(f"less:work:{work}", f"Less {label}", "👎"))
+    employer = " ".join(company.split())
     if len(employer) > 34:
         employer = employer[:33].rstrip() + "…"
-    buttons.append(_button(f"more:employer:{_employer_key(job.company)}", f"More from {employer}", "⭐"))
-    return [{"type": 1, "components": buttons}]
+    buttons.append(_button(f"{more}:employer:{_employer_key(company)}", f"More from {employer}", "⭐"))
+    return buttons
+
+
+def alert_components(job):
+    return [{"type": 1, "components": _preference_buttons(job.company, _work_type(job))}]
 
 
 @dataclass(frozen=True)
@@ -184,7 +189,7 @@ def _hard_conflict(job):
 
 def retain_soft_miss(state, job, miss, source, now):
     record_review_job(state, job, [miss["reason"]], now)
-    state["review_queue"][job.id][_SOFT_MISS] = {**miss, "source": source}
+    state["review_queue"][job.id][_SOFT_MISS] = {**miss, "source": source, "work_type": _work_type(job)}
 
 
 def _missed_results(state, now):
@@ -214,16 +219,21 @@ def _missed_results(state, now):
         skills = ", ".join(_safe_text(skill, 44) for skill in miss["skills"])
         description = f'{miss["reason"]} The posting mentions skills in your profile, including {skills}.'
         candidates.append((job["network_priority"], job["last_seen"], canonical,
-                           {"title": title, "url": url, "description": description}))
+                           {"title": title, "url": url, "description": description}, job["company"], miss.get("work_type")))
     embeds = []
-    for _, _, canonical, embed in sorted(candidates, key=lambda row: row[:3], reverse=True):
+    rows, offered = [], set()
+    for _, _, canonical, embed, employer, work in sorted(candidates, key=lambda row: row[:3], reverse=True):
         if canonical in blocked:
             continue
         embeds.append(embed)
+        buttons = [b for b in _preference_buttons(employer, work, near_miss=True) if b["custom_id"] not in offered]
+        if buttons:
+            rows.append({"type": 1, "components": buttons})
+            offered.update(b["custom_id"] for b in buttons)
         blocked.add(canonical)
         if len(embeds) == 3:
             break
-    return embeds
+    return embeds, rows
 
 
 class FeedbackStore:
@@ -353,6 +363,8 @@ def _action(payload, config):
     if not ((scope == "work" and target in _WORK_TYPES)
             or (scope == "employer" and re.fullmatch(r"[a-f0-9]{32}", target))):
         return None
+    if action == "miss-more" and flags & 64 and not tail:
+        return "more", scope, target, None
     if action == "undo" and flags & 64 and len(tail) == 1 and _snowflake(tail[0]):
         return action, scope, target, tail[0]
     if not tail and not flags & 64 and (action == "more" or (action == "less" and scope == "work")):
@@ -398,15 +410,15 @@ def _finish_missed_command(config, token, connect, load_snapshot):
     try:
         with closing(connect()) as db:
             state = load_snapshot(db)
-        embeds = _missed_results(state, datetime.now(timezone.utc))
+        embeds, components = _missed_results(state, datetime.now(timezone.utc))
         content = "What did I miss?" if embeds else "No recent eligible near matches."
     except Exception as error:
         logger.warning("Discord missed opportunities unavailable (%s)", type(error).__name__)
-        content, embeds = "Jobbie couldn't load recent near matches. Try again shortly.", []
+        content, embeds, components = "Jobbie couldn't load recent near matches. Try again shortly.", [], []
     url = f"{API}/webhooks/{config.application_id}/{token}/messages/@original"
     try:
         response = requests.patch(url, timeout=3, allow_redirects=False, json={
-            "content": content, "embeds": embeds, "allowed_mentions": {"parse": []},
+            "content": content, "embeds": embeds, "components": components, "allowed_mentions": {"parse": []},
         })
         if response.status_code != 200:
             logger.warning("Discord missed opportunities reply returned HTTP %s", response.status_code)

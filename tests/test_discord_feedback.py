@@ -200,13 +200,22 @@ def test_signed_owner_feedback_changes_future_alerts_and_undo(tmp_path, monkeypa
     assert "private test skill" not in str(replies).casefold()
     assert replies[-1]["allowed_mentions"] == {"parse": []}
 
+    private_rows = replies[-1]["components"]
+    missed_more, missed_employer = private_rows[0]["components"]
+    assert [missed_more["label"], missed_employer["label"]] == ["More software engineering", "More from Other"]
+    private_message = {"id": "901", "flags": 64, "author": {"id": "123"}, "components": private_rows}
+    assert "unavailable" in click(missed_more, "598", user="456", message=private_message)[1]["data"]["content"]
+    assert "unavailable" in click(missed_more, "598", message={**private_message, "flags": 0})[1]["data"]["content"]
+    _, saved_employer = click(missed_employer, "599", message=private_message)
+    assert undo(saved_employer, "600") == "Preference undone."
+
     # The callback can save during the scanner lease. A positive signal can
     # change the selected set even when there was no earlier negative signal.
     store.acquire()
-    status, saved = click(more, "601")
+    status, saved = click(missed_more, "601", message=private_message)
     store.release()
     assert status == 200 and saved["data"]["flags"] == 64
-    assert click(more, "601")[1] == saved
+    assert click(missed_more, "601", message=private_message)[1] == saved
     assert "already" in click(more, "602")[1]["data"]["content"].lower()
     assert scan() == {"a", "promotable"}
     assert undo(saved, "603") == "Preference undone."
@@ -222,6 +231,8 @@ def test_signed_owner_feedback_changes_future_alerts_and_undo(tmp_path, monkeypa
     ])
     assert scan() == {"a", "promotable", "strong"}
     assert missing()[1]["type"] == 5
+    ids = [b["custom_id"] for row in replies[-1]["components"] for b in row["components"]]
+    assert len(ids) == len(set(ids))
     embeds = replies[-1]["embeds"]
     assert len(embeds) == 3 and any(embed["url"].endswith("/held") for embed in embeds)
     assert "less software engineering" in next(embed["description"].lower() for embed in embeds
@@ -248,6 +259,7 @@ def test_signed_owner_feedback_changes_future_alerts_and_undo(tmp_path, monkeypa
     assert missing()[1]["type"] == 5
     assert not replies[-1]["embeds"]
     assert "no" in replies[-1]["content"].casefold()
+    assert not replies[-1]["components"]
 
     ack = store.load()[0]["alerted_urls"][initial.url]
     sender = notifier.Notifier("")
