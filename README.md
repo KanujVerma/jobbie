@@ -69,3 +69,9 @@ db=(--database-turso-url "$TURSO_DATABASE_URL" --database-writers-stopped)
 Use the writer-stop flag only after the legacy writers have stopped. A local private database can be selected with `--database-atomic-sqlite PATH`. Feedback and skips are stored in that database. The default search reads the public JSON history and cannot write owner decisions to it. Skipping hides the job in your search results. Feedback records your reason and leaves eligibility rules intact.
 
 Run `./jobbie apply "$job_id" "${db[@]}"` to look up the job on its configured employer board. A matching current posting returns the official application link, title, location, description, and available pay information. If the source is unavailable or the job no longer matches, preparation stops. Open the verified link to apply. After you receive submission confirmation, run `./jobbie apply "$job_id" --confirm-submitted "${db[@]}"` to record it privately. Repeating that command preserves the first recorded timestamp.
+
+#### Company and interview research
+
+Use `./jobbie research "$job_id" "${db[@]}"` to read cached research. To add or refresh facts, include `--import-file FILE`. [Secureframe research](examples/secureframe-research.json) shows the format. Each fact has a source URL, confidence label and verification date. Company facts apply across roles. Include the exact job ID for role-specific observations. Interview format, difficulty and anecdotal candidate experiences are separate topics. A newer check can replace a fact when circumstances change. Jobbie hides facts once their check is 60 days old.
+
+The application view includes the current notes. Initial job alerts can include cached employer-reported product and interview information without waiting for a research request.

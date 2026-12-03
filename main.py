@@ -777,7 +777,10 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                 return 1
                             try:
                                 guard = lambda: adapter_succeeded and assess_freshness(state, job, datetime.now(timezone.utc)).fresh
-                                sent = notifier.send_job_alert(job, guard=guard, freshness=evidence)
+                                from src.company_intelligence import cached_research
+                                notes = cached_research(state, job.company, job.id)
+                                options = {"research": notes} if notes else {}
+                                sent = notifier.send_job_alert(job, guard=guard, freshness=evidence, **options)
                             except Exception as exc:
                                 uncertain = True
                                 logger.warning("%s: delivery outcome unknown (%s); reconciliation required", cname, type(exc).__name__)
@@ -1096,7 +1099,8 @@ def cmd_feed_search(args, *, database=None) -> int:
 
 
 def cmd_owner_action(args, *, database=None) -> int:
-    from src.application_cli import annotate, ApplicationUnavailable, prepare_application
+    from src.application_cli import annotate, ApplicationUnavailable, opportunities, prepare_application
+    from src.company_intelligence import cached_research, save_research
     try:
         with ExitStack() as resources:
             if database is None:
@@ -1104,9 +1108,21 @@ def cmd_owner_action(args, *, database=None) -> int:
             if database is None:
                 print("Select a private Jobbie database for owner decisions.", file=sys.stderr)
                 return 1
-            database.acquire()
-            _register_database_release(resources, database)
+            if args.command != "research" or args.import_file:
+                database.acquire()
+                _register_database_release(resources, database)
             state, revision = database.load()
+            if args.command == "research":
+                item = opportunities(state).get(args.id)
+                if not item or not item.get("company"):
+                    print("Unknown job ID.", file=sys.stderr)
+                    return 1
+                company = item["company"]
+                if args.import_file:
+                    if save_research(state, company, args.id, _intake_file(args.import_file)):
+                        database.save(state, revision)
+                print(json.dumps(cached_research(state, company, args.id), indent=2))
+                return 0
             if args.command == "apply" and not args.confirm_submitted:
                 config = load_config(args.config)
                 http = HTTPClient(config.user_agent, timeout=15, max_retries=0)
@@ -1274,7 +1290,9 @@ def main():
     apply_parser = subparsers.add_parser("apply", help="Verify an employer posting before applying")
     apply_parser.add_argument("--confirm-submitted", action="store_true",
                               help="Record that you already submitted this application")
-    for owner_parser in (skip_parser, feedback_parser, apply_parser):
+    research_parser = subparsers.add_parser("research", help="View or update sourced company and interview notes")
+    research_parser.add_argument("--import-file", help="Local JSON of verified public-source research")
+    for owner_parser in (skip_parser, feedback_parser, apply_parser, research_parser):
         owner_parser.add_argument("id")
     feedback_parser.add_argument("reason")
     add_catalogue_parser(subparsers)
@@ -1347,7 +1365,7 @@ def main():
     recovery_parser.add_argument('--digest')
     recovery_parser.add_argument('--source', help='Compare an imported ledger to its frozen source before recovery')
     for selected in (run_parser, daemon_parser, health_parser, discord_parser, recovery_parser, feed_search_parser, review_search_parser,
-                     search_parser, skip_parser, feedback_parser, apply_parser):
+                     search_parser, skip_parser, feedback_parser, apply_parser, research_parser):
         database_options = selected.add_mutually_exclusive_group()
         database_options.add_argument('--database-sqlite', help='Existing local experimental SQLite ledger')
         database_options.add_argument('--database-atomic-sqlite', help='Existing local atomic SQLite prototype ledger')
@@ -1379,7 +1397,7 @@ def main():
         sys.exit(cmd_feed_check(args))
     elif args.command == "feed-search":
         sys.exit(cmd_feed_search(args))
-    elif args.command in ('skip', 'feedback', 'apply'):
+    elif args.command in ('skip', 'feedback', 'apply', 'research'):
         sys.exit(cmd_owner_action(args))
     elif args.command in ('search', 'review-search'):
         sys.exit(cmd_review_search(args))

@@ -54,3 +54,4 @@ turso_migration.py
 turso_runtime.py
 private_files.py
 application_cli.py
+company_intelligence.py
