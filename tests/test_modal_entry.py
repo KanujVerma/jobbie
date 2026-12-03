@@ -297,9 +297,16 @@ def test_sdk_generated_mount_inventory_contains_nested_runtime_files(tmp_path, m
 def test_discord_endpoint_registration_is_opt_in(monkeypatch):
     import modal_app
 
-    command = [sys.executable, '-c', 'import modal_app; print(hasattr(modal_app, "discord_interactions"))']
-    for enabled in (False, True):
-        monkeypatch.setenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", str(enabled).lower())
+    command = [sys.executable, "-c", "import modal_app; print(sorted(modal_app.app.registered_functions))"]
+    for mode, names in {
+        "false": ["run_jobbie"], "true": ["discord_interactions", "run_jobbie"],
+        "only": ["discord_interactions"],
+    }.items():
+        monkeypatch.setenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", mode)
         result = subprocess.run(command, cwd=modal_app.ROOT, capture_output=True, text=True, timeout=15)
         assert result.returncode == 0, result.stderr
-        assert result.stdout.strip() == str(enabled)
+        assert result.stdout.strip() == repr(names)
+
+    monkeypatch.setenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", "invalid")
+    result = subprocess.run(command, cwd=modal_app.ROOT, capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0

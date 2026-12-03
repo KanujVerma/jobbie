@@ -54,35 +54,38 @@ for relative in PACKAGED_FILES:
     image = image.add_local_file(str(ROOT / relative), '/root/' + relative)
 
 
-@app.function(image=image, schedule=modal.Cron('*/15 * * * *'),
-              secrets=[modal.Secret.from_name('jobbie-runtime')],
-              timeout=900, max_containers=1, retries=0)
-def run_jobbie():
-    if (os.getenv('JOBBIE_CUTOVER_READY') != 'true' or
-            os.getenv('JOBBIE_LEGACY_WRITERS_STOPPED') != 'true'):
-        raise RuntimeError('cutover and stopped legacy writers must be verified')
-    url = os.getenv('TURSO_DATABASE_URL', '')
-    if not url:
-        raise RuntimeError('Turso database URL is required')
-    if not os.getenv('DISCORD_WEBHOOK_URL', '').strip():
-        from src.discord_feedback import FeedbackConfig
+endpoint_mode = os.getenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", "false")
+if endpoint_mode not in ("", "false", "true", "only"):
+    raise ValueError("JOBBIE_DISCORD_ENDPOINT_DEPLOY must be false, true or only")
 
-        if FeedbackConfig.from_environment() is None:
-            raise RuntimeError('Discord app configuration or webhook is required')
-    import sys
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
-    import main
-    args = SimpleNamespace(command='run', config='/root/companies.yaml', dry_run=False,
-                           database_turso_url=url, database_writers_stopped=True)
-    if main.do_run(args) != 0:
-        raise RuntimeError('Jobbie scan failed')
+if endpoint_mode != "only":
+    @app.function(image=image, schedule=modal.Cron('*/15 * * * *'),
+                  secrets=[modal.Secret.from_name('jobbie-runtime')],
+                  timeout=900, max_containers=1, retries=0)
+    def run_jobbie():
+        if (os.getenv('JOBBIE_CUTOVER_READY') != 'true' or
+                os.getenv('JOBBIE_LEGACY_WRITERS_STOPPED') != 'true'):
+            raise RuntimeError('cutover and stopped legacy writers must be verified')
+        url = os.getenv('TURSO_DATABASE_URL', '')
+        if not url:
+            raise RuntimeError('Turso database URL is required')
+        if not os.getenv('DISCORD_WEBHOOK_URL', '').strip():
+            from src.discord_feedback import FeedbackConfig
+
+            if FeedbackConfig.from_environment() is None:
+                raise RuntimeError('Discord app configuration or webhook is required')
+        import sys
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import main
+        args = SimpleNamespace(command='run', config='/root/companies.yaml', dry_run=False,
+                               database_turso_url=url, database_writers_stopped=True)
+        if main.do_run(args) != 0:
+            raise RuntimeError('Jobbie scan failed')
 
 
-# Register only after verifying that the existing account can host the endpoint
-# within approved spending controls. The scanner's schedule is unchanged.
-if os.getenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY") == "true":
-    @app.function(image=image.env({"JOBBIE_DISCORD_ENDPOINT_DEPLOY": "true"}),
+if endpoint_mode in ("only", "true"):
+    @app.function(image=image.env({"JOBBIE_DISCORD_ENDPOINT_DEPLOY": endpoint_mode}),
                   secrets=[modal.Secret.from_name("jobbie-discord-feedback")],
                   timeout=10, max_containers=1)
     @modal.asgi_app()
