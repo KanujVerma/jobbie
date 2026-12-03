@@ -368,6 +368,11 @@ class Notifier:
                 embed["fields"].append({"name": label, "value": _safe_text(note["summary"], 250), "inline": False})
         return self._send_embed(embed, guard=guard, job_delivery=True)
 
+    def send_operations(self, title: str, description: str) -> bool:
+        """Require a message receipt before advancing the operations report."""
+        return self._send_embed({"title": title, "description": _safe_text(description, 3500)},
+                                job_delivery=True)
+
     def send_summary(self, title: str, description: str) -> bool:
         """Send a plain text summary embed."""
         embed = {"title": title, "description": description, "color": 0x57F287}

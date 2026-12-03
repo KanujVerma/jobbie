@@ -36,6 +36,7 @@ from src.health import (
     record_run_heartbeat,
     health_report,
     render_health_markdown,
+    publish_operations,
 )
 from src.http import HTTPClient, recover_workday_probe_deadlines
 from src.browser import BrowserClient
@@ -347,6 +348,20 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     if notifier is not None:
         notifier.configure_rate_limit(state, write_safety)
 
+    ops_url = os.getenv("DISCORD_OPS_WEBHOOK_URL", "").strip()
+    ops_notifier = None
+    if ops_url and not getattr(args, "dry_run", False):
+        import re
+        pattern = r"https://discord\.com/api/(?:v[0-9]+/)?webhooks/([0-9]+)/[A-Za-z0-9_-]+"
+        ops_target = re.fullmatch(pattern, ops_url)
+        job_target = re.match(pattern, webhook_url)
+        if not ops_target or (job_target and job_target[1] == ops_target[1]):
+            logger.error("Configure a distinct Discord webhook for operations notices")
+        else:
+            ops_notifier = Notifier(ops_url)
+            ops_state = state.setdefault("discord_operations", {})
+            ops_notifier.configure_rate_limit(ops_state, lambda: write_state(state))
+
     http = HTTPClient(
         user_agent=config.user_agent,
         timeout=15,
@@ -576,7 +591,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 company_state, len(fetched), datetime.now(timezone.utc), stale_after_hours,
                 fetch_succeeded=adapter_succeeded,
             )
-            if verdict and notifier and not getattr(args, "dry_run", False):
+            if verdict and notifier and not ops_url and not getattr(args, "dry_run", False):
                 if verdict == HEALTH_STALE:
                     sent = notifier.send_summary(
                         title="⚠️ Source needs attention",
@@ -899,6 +914,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             shadow.legacy_saved(False)
             logger.error("Failed to save state (%s)", type(e).__name__)
             return 1
+
+    if ops_notifier and not getattr(args, "company", None):
+        publish_operations(ops_notifier, ops_state, diag, state["companies"], lambda: write_state(state))
 
     # Backstop against silent death.
     if not any_company_succeeded:
