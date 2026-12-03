@@ -1267,9 +1267,11 @@ def cmd_owner_action(args, *, database=None) -> int:
                     revision = database.save_safety(state, revision)
 
                 http.configure_rate_limit(state, persist_safety)
+                fill_review = getattr(args, "fill_review", False)
                 try:
                     prepared = prepare_application(state, args.id, config, http, ADAPTER_REGISTRY,
-                                                   questions=getattr(args, "questions", False), retained=item)
+                                                   questions=fill_review or getattr(args, "questions", False),
+                                                   retained=item)
                 except ApplicationUnavailable as error:
                     print(str(error), file=sys.stderr)
                     return 1
@@ -1278,6 +1280,17 @@ def cmd_owner_action(args, *, database=None) -> int:
                 from src.application_materials import (
                     application_facts, model_answer_selection, model_resume_selection, verified_resume,
                 )
+
+                if fill_review:
+                    from src.application_autofill import review_greenhouse
+
+                    resources.close()
+                    try:
+                        review_greenhouse(prepared, application_facts(args.profile_file, prepared))
+                    except ValueError as error:
+                        print(str(error), file=sys.stderr)
+                        return 1
+                    return 0
 
                 def run_model(select, *inputs):
                     model_state, model_revision = database.load()
@@ -1504,6 +1517,8 @@ def main():
     apply_parser.add_argument("--tailoring-model", action="store_true",
                               help="Send approved accomplishments to the configured GPT-6.2 Sol API for ranking")
     apply_parser.add_argument("--questions", action="store_true", help="Read supported public application questions")
+    apply_parser.add_argument("--fill-review", action="store_true",
+                              help="Review and fill known empty fields in a local Greenhouse guest window")
     apply_parser.add_argument("--answer-model", action="store_true",
                               help="Use verified GPT-6.2 Sol to select approved statements for open questions")
     apply_parser.add_argument("--profile-file", help="Owner-only verified profile for application facts")
@@ -1602,8 +1617,10 @@ def main():
     if args.command == "apply":
         if args.confirm_submitted and any((args.resume, args.profile_file, args.resume_output,
                                            args.resume_accomplishments, args.tailor_resume,
-                                           args.tailoring_model, args.questions)):
+                                           args.tailoring_model, args.questions, args.fill_review)):
             parser.error("Prepare documents separately from confirming submission.")
+        if args.fill_review and (not args.profile_file or args.resume or args.answer_model):
+            parser.error("--fill-review requires --profile-file. Prepare résumés and model answers separately.")
         if args.answer_model and not (args.profile_file and args.questions):
             parser.error("--answer-model requires --questions and --profile-file.")
         if args.resume_output and not args.resume:

@@ -484,3 +484,37 @@ def test_apply_prepares_verified_answers_and_keeps_them_when_model_unavailable(
     assert result["application_answers"][0] == answers[0]
     assert result["application_answers"][1]["status"] == "needs_owner"
     assert "verified spending" in result["answer_model_status"]
+
+
+def test_apply_fill_review_reads_exact_public_questions_and_keeps_private_values_off_stdout(
+    apply_resume, tmp_path, monkeypatch, capsys,
+):
+    run, _, _ = apply_resume
+    profile = tmp_path / "application.json"
+    profile.write_text(json.dumps({"application": {"email": "candidate@example.invalid"}}))
+    profile.chmod(0o600)
+    url = "https://job-boards.greenhouse.io/example/jobs/101"
+    questions = [{"label": "Email", "required": True, "fields": [{"name": "email", "type": "input_text"}]}]
+    review_calls = []
+
+    def review(packet, facts):
+        review_calls.append((packet["application_url"], packet["application_questions"], facts["application"]))
+
+    monkeypatch.setattr("src.application_autofill.review_greenhouse", review)
+
+    def network(http):
+        http.get(BOARD_URL + "/101", json={"id": 101, "absolute_url": url, "questions": questions},
+                 match=[responses.matchers.query_param_matcher({"questions": "true"})])
+
+    code, output = run("--fill-review", "--profile-file", profile, network=network)
+    assert code == 0, output.err
+    assert review_calls == [(url, questions, {"email": "candidate@example.invalid"})]
+    assert "candidate@example.invalid" not in output.out + output.err
+
+    monkeypatch.setattr(sys, "argv", ["jobbie", "apply", IDENTITY, "--fill-review", "--confirm-submitted"])
+    with pytest.raises(SystemExit) as result:
+        main.main()
+    output = capsys.readouterr()
+    assert result.value.code == 2
+    assert "separately from confirming submission" in output.err
+    assert len(review_calls) == 1
