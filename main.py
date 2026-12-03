@@ -1138,6 +1138,16 @@ def cmd_owner_action(args, *, database=None) -> int:
                 except ApplicationUnavailable as error:
                     print(str(error), file=sys.stderr)
                     return 1
+                resources.close()  # Local document preparation does not need the scanner's writer lock.
+                from src.application_materials import application_facts, verified_resume
+                try:
+                    if getattr(args, "profile_file", None):
+                        prepared["application_facts"] = application_facts(args.profile_file, prepared)
+                    if getattr(args, "resume", None):
+                        prepared["resume"] = verified_resume(args.resume, args.resume_output)
+                except ValueError as error:
+                    print(str(error), file=sys.stderr)
+                    return 1
                 print(json.dumps(prepared, ensure_ascii=True, indent=2))
                 return 0
             try:
@@ -1290,6 +1300,9 @@ def main():
     apply_parser = subparsers.add_parser("apply", help="Verify an employer posting before applying")
     apply_parser.add_argument("--confirm-submitted", action="store_true",
                               help="Record that you already submitted this application")
+    apply_parser.add_argument("--resume", help="Existing private résumé PDF or LaTeX source")
+    apply_parser.add_argument("--resume-output", help="New private PDF path for a LaTeX source")
+    apply_parser.add_argument("--profile-file", help="Owner-only verified profile for application facts")
     research_parser = subparsers.add_parser("research", help="View or update sourced company and interview notes")
     research_parser.add_argument("--import-file", help="Local JSON of verified public-source research")
     for owner_parser in (skip_parser, feedback_parser, apply_parser, research_parser):
@@ -1375,6 +1388,11 @@ def main():
                               help='Attest all legacy and previous database writers are stopped')
 
     args = parser.parse_args()
+    if args.command == "apply":
+        if args.confirm_submitted and (args.resume or args.profile_file or args.resume_output):
+            parser.error("Prepare documents separately from confirming submission.")
+        if args.resume_output and not args.resume:
+            parser.error("--resume-output requires --resume.")
     setup_logging(verbose=getattr(args, "verbose", False))
 
     if args.command == "validate-config":
