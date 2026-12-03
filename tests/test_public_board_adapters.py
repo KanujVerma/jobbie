@@ -152,6 +152,7 @@ def test_ashby_listed_only_multilocation_salary_and_last_published_label():
     embed_fields = {f['name']: f['value'] for f in build_job_embed(job)['fields']}
     assert 'Last published' in embed_fields
     assert embed_fields['Base compensation'] == 'USD 100,000-140,000 / year'
+    assert job.equity == embed_fields['Equity'] == 'Offers equity'
     assert parse_qs(urlsplit(responses.calls[0].request.url).query) == {'includeCompensation': ['true']}
 
 

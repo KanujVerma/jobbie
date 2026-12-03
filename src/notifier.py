@@ -260,9 +260,10 @@ def build_job_embed(job: Job, freshness=None) -> dict:
         embed["footer"] = {"text": _safe_text(job.id, 100)}
         if url and url.startswith("https://"):
             embed["url"] = url
-        return embed
-    if url and link.startswith("Open job title"):
+    elif url and link.startswith("Open job title"):
         embed["url"] = url
+    if job.equity:
+        embed["fields"].append({"name": "Equity", "value": _safe_text(job.equity, 250), "inline": False})
     return embed
 
 

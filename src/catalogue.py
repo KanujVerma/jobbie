@@ -94,6 +94,8 @@ def normalized_snapshot(job, config):
     exact=job.source_platform in {'greenhouse','ashby','smartrecruiters'} and job.posted_at_kind in {'first_published','last_published'}
     result['posted_at']=result['adapter_posted_at'] if exact else None
     result['posted_precision']='instant' if exact and job.posted_at else 'unknown'
+    if job.equity:
+        result['equity'] = text(job.equity)
     result['source_posted_date']=date.fromisoformat(job.source_posted_date).isoformat() if job.source_posted_date else None
     if job.source_posted_text:
         result['source_posted_text']=text(job.source_posted_text,8192)
