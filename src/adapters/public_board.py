@@ -1,7 +1,7 @@
-"""Shared safeguards for the *public* Greenhouse/Ashby listing APIs.
+"""Shared safeguards for public ATS listing APIs.
 
 No endpoint discovery, authentication, application POSTs or arbitrary next-page
-URLs. Both documented list APIs return one complete list. Fail on unexpected
+URLs. The whole-board requests return one list. Fail on unexpected
 truncation instead of quietly presenting a partial board as healthy/complete.
 """
 from __future__ import annotations
@@ -109,14 +109,16 @@ def validate_public_board_config(platform: str, config: dict) -> PublicBoardConf
     return PublicBoardConfig(platform, slug, board, employer, frozenset(hosts), limit)
 
 
-def read_public_json(http: HTTPClient, endpoint: str, params: dict | None = None) -> dict:
+def read_public_json(http: HTTPClient, endpoint: str, params: dict | None = None, *,
+                     expected_type: type[dict] | type[list] = dict) -> dict | list:
     """Bounded GET with shared retry policy; source errors propagate to health."""
     response = None
     try:
         response = http.get(endpoint, params=params or {}, allow_redirects=False, stream=True)
         if response.status_code != 200:
             raise PublicBoardError(f"public listing returned HTTP {response.status_code}")
-        if 'rel="next"' in response.headers.get("Link", ""):
+        links = requests.utils.parse_header_links(response.headers.get("Link", ""))
+        if any("next" in link.get("rel", "").lower().split() for link in links):
             raise PublicBoardError("unexpected pagination: public board response is incomplete")
         size = 0
         chunks = []
@@ -128,8 +130,9 @@ def read_public_json(http: HTTPClient, endpoint: str, params: dict | None = None
         def reject_constant(_):
             raise ValueError("non-finite JSON constant")
         payload = json.loads(b"".join(chunks), parse_constant=reject_constant)
-        if not isinstance(payload, dict):
-            raise PublicBoardError("public board response must be a JSON object")
+        if not isinstance(payload, expected_type):
+            shape = "object" if expected_type is dict else "array"
+            raise PublicBoardError(f"public board response must be a JSON {shape}")
         return payload
     except (requests.RequestException, ValueError) as error:
         # Do not include source response text, headers, query credentials, or HTML in logs.

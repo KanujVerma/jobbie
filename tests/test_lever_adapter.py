@@ -168,6 +168,49 @@ def _posting(n):
             "hostedUrl": f"https://jobs.lever.co/plaid/job{n}"}
 
 
+@pytest.mark.parametrize('postings, complete', [
+    ([], True),
+    ([_posting(1), _posting(2)], True),
+    ([_posting(1), _posting(1)], False),
+    ([_posting(1), None], False),
+])
+def test_verified_board_establishes_absence_only_from_a_valid_single_response(postings, complete):
+    adapter = _make_adapter()
+    adapter.config.update(board_url='https://jobs.lever.co/plaid',
+                          employer_careers_url='https://plaid.com/careers/')
+    response = _mock_response(postings)
+    response.status_code = 200
+    response.headers = {}
+    response.iter_content.return_value = [json.dumps(postings).encode()]
+    adapter.http.get.side_effect = [response]
+
+    jobs = list(adapter.fetch())
+
+    assert len(jobs) == len({row['id'] for row in postings if row is not None})
+    assert adapter.complete_scan_evidence is complete
+    assert all(job.posted_at_kind == 'unknown' for job in jobs)
+    adapter.http.get.assert_called_once_with('https://api.lever.co/v0/postings/plaid',
+        params={'mode': 'json'}, allow_redirects=False, stream=True)
+
+
+def test_verified_board_rejects_explicit_continuation_link():
+    from src.adapters.public_board import PublicBoardError
+
+    adapter = _make_adapter()
+    adapter.config.update(board_url='https://jobs.lever.co/plaid',
+                          employer_careers_url='https://plaid.com/careers/')
+    response = _mock_response([])
+    response.status_code = 200
+    response.headers = {'Link': '<https://api.lever.co/v0/postings/plaid?skip=20>; rel=next'}
+    adapter.http.get.return_value = response
+
+    with pytest.raises(PublicBoardError):
+        list(adapter.fetch())
+
+    assert not adapter.complete_scan_evidence
+    adapter.http.get.assert_called_once()
+
+
 def test_pagination_continues_through_short_pages_until_empty():
     adapter = _make_adapter()
     adapter.http.get.side_effect = [_mock_response([_posting(1)]),

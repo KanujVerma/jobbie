@@ -58,6 +58,20 @@ def test_greenhouse_employer_embed_can_be_promoted_only_after_complete_baseline(
     assert verify_greenhouse_candidate(GREENHOUSE, lambda url: other.get(url, (404, ''))) is None
 
 
+def test_greenhouse_can_verify_the_employers_about_us_careers_page():
+    from src.auto_discovery import verify_greenhouse_candidate
+
+    data = greenhouse_pages()
+    page = 'https://example.com/about-us/careers/'
+    data[page] = data['https://example.com/careers/']
+    data['https://example.com/careers/'] = (301, '')
+    source = verify_greenhouse_candidate(GREENHOUSE, lambda url: data.get(url, (404, '')))
+    assert source['config']['employer_careers_url'] == page
+
+    data['https://example.com/robots.txt'] = (200, 'User-agent: *\nDisallow: /about-us/')
+    assert verify_greenhouse_candidate(GREENHOUSE, lambda url: data.get(url, (404, ''))) is None
+
+
 def test_lever_ownership_is_verified_but_uncertain_baseline_stays_pending():
     from src.auto_discovery import verify_lever_candidate
     data = lever_pages()
