@@ -81,7 +81,7 @@ if endpoint_mode != "only":
 
     @app.function(image=scanner_image, schedule=modal.Cron('*/15 * * * *'),
                   secrets=runtime_secrets,
-                  timeout=900, max_containers=1, retries=0)
+                  timeout=1080, max_containers=1, retries=0)
     def run_jobbie():
         if (os.getenv('JOBBIE_CUTOVER_READY') != 'true' or
                 os.getenv('JOBBIE_LEGACY_WRITERS_STOPPED') != 'true'):
