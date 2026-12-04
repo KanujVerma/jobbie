@@ -363,7 +363,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     if database is not None and isinstance(getattr(screening, "profile", None), dict):
         from src.discord_feedback import AlertPreferences
 
-        feedback = (feedback or AlertPreferences({})).with_target_roles()
+        feedback = (feedback or AlertPreferences({})).with_target_roles(state.get("owner_actions"))
     notifier = Notifier(webhook_url) if webhook_url or feedback_config is not None else None
     if notifier is not None:
         notifier.configure_rate_limit(state, write_safety)
@@ -459,16 +459,23 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
         all_dynamic, pending_sources, verified_dynamic = [], [], []
     new_source = None
     directory_enabled = config.defaults.get("rocketlist_discovery") is True
-    if (screening is not None and (feed_manifest or directory_enabled) and len(all_dynamic) < MAX_AUTO_SOURCES
+    portfolios_enabled = config.defaults.get("startup_portfolio_discovery") is True
+    if (screening is not None and (feed_manifest or directory_enabled or portfolios_enabled)
+            and len(all_dynamic) < MAX_AUTO_SOURCES
             and not getattr(args, 'dry_run', False) and not getattr(args, 'company', None)):
         rows = [asdict(lead) for lead in feed_leads]
-        directory = ()
-        if directory_enabled:
-            from src.startup_directory import refresh_directory
+        directory = []
+        if directory_enabled or portfolios_enabled:
+            from src.startup_directory import refresh_directory, refresh_portfolios
+
             cache = state.setdefault("rocketlist_directory", {})
             if run_start.timestamp() >= cache.get("next_candidate", 0):
-                refresh_directory(cache, http, run_start.timestamp(), lambda: write_state(state))
-                directory = cache.get("boards", ())
+                if portfolios_enabled:
+                    portfolio_cache = state.setdefault("startup_portfolios", {})
+                    directory.extend(refresh_portfolios(portfolio_cache, http, run_start.timestamp(), lambda: write_state(state)))
+                if directory_enabled:
+                    refresh_directory(cache, http, run_start.timestamp(), lambda: write_state(state))
+                    directory.extend(cache.get("boards", ()))
         candidate = choose_candidate(rows, list(config.companies) + all_dynamic, state, run_start, directory=directory)
         if candidate is not None:
             key = candidate['provider'] + ':' + candidate['board_id'].casefold()
@@ -503,9 +510,10 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     return 1
                 pending[key] = new_source
                 if from_directory:
-                    state.setdefault("auto_source_origins", {})[key] = {
-                        "source": cache["attribution"], "digest": cache["digest"],
-                    }
+                    origin = {"source": candidate["source_ids"][0]}
+                    if origin["source"] == "rocketlist":
+                        origin = {"source": cache["attribution"], "digest": cache["digest"]}
+                    state.setdefault("auto_source_origins", {})[key] = origin
                 stamps = state.setdefault('auto_source_verified_at', {})
                 if not isinstance(stamps, dict):
                     logger.error('Invalid automatic source verification state')
@@ -837,7 +845,15 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                 continue
                             send_alert, miss = decision.route == "alert", None
                             if feedback is not None:
-                                send_alert, miss = feedback.adjust(job, decision, screening.profile)
+                                from src.application_cli import preference_matches
+
+                                matches = preference_matches(state, {
+                                    "company": job.company, "title": job.title, "location": job.location,
+                                    "screening_role": decision.role_category,
+                                })
+                                preference = next((matches[field] for field in ("title", "company", "location", "role")
+                                                   if field in matches), None)
+                                send_alert, miss = feedback.adjust(job, decision, screening.profile, preference=preference)
                             if not send_alert:
                                 if miss is not None and freshness_scan_complete:
                                     from src.discord_feedback import retain_soft_miss
@@ -877,10 +893,12 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                 alerted_urls.add(url_key)
                                 record_alerted_url(job.url, cname, job.id, state, datetime.now(timezone.utc))
                                 if database is not None:
+                                    from src.discord_feedback import _work_type
+
                                     state["alerted_urls"][normalize_url(job.url)].update(
                                         title=job.title, location=job.location, screening_role=job.screening_role,
                                         screening_fit=job.screening_fit, source_posted_date=job.source_posted_date,
-                                        source_platform=job.source_platform)
+                                        source_platform=job.source_platform, work_type=_work_type(job))
                                     receipt = getattr(notifier, "last_alert_receipt", None)
                                     if isinstance(receipt, dict):
                                         state["alerted_urls"][normalize_url(job.url)]["discord_receipt"] = receipt
@@ -1345,7 +1363,9 @@ def cmd_owner_action(args, *, database=None) -> int:
             try:
                 preference = next(((direction, getattr(args, direction)) for direction in ("prefer", "avoid", "clear")
                                    if getattr(args, direction, None)), None)
-                changed = annotate(state, args.command, args.id, getattr(args, "reason", None), preference=preference, item=item)
+                changed = annotate(state, args.command, args.id, getattr(args, "reason", None), preference=preference,
+                                   verdict=getattr(args, "verdict", None), about_work=getattr(args, "about_work", False),
+                                   item=item)
             except ValueError as error:
                 print(str(error), file=sys.stderr)
                 return 1
@@ -1531,7 +1551,9 @@ def main():
     research_parser.add_argument("--import-file", help="Local JSON of verified public-source research")
     for owner_parser in (skip_parser, feedback_parser, apply_parser, research_parser):
         owner_parser.add_argument("id")
-    feedback_parser.add_argument("reason")
+    feedback_parser.add_argument("reason", nargs="?")
+    feedback_parser.add_argument("--verdict", choices=("apply", "pass", "unsure"), help="Record how you feel about this posting")
+    feedback_parser.add_argument("--about-work", action="store_true", help="The reason is about the work itself")
     from src.application_cli import PREFERENCE_FIELDS
     preferences = feedback_parser.add_mutually_exclusive_group()
     for direction, description in (("prefer", "Move matching jobs up"), ("avoid", "Move matching jobs down"),

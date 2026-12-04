@@ -1,5 +1,6 @@
 """Owner-facing views of retained jobs and private application decisions."""
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from src.adapters.public_board import PublicBoardError, public_https_url, validate_public_board_config
@@ -146,15 +147,18 @@ def preference_matches(state, item):
     return matches
 
 
-def annotate(state, command, identity, reason=None, *, preference=None, item=None):
+def annotate(state, command, identity, reason=None, *, preference=None, verdict=None, about_work=False, item=None):
     if item is None:
         item = opportunities(state).get(identity)
     if item is None:
         raise ValueError("Unknown job ID. Use jobbie search to find a retained opportunity.")
     if command == "feedback":
-        reason = reason.strip()
-        if not reason or len(reason) > 2000:
-            raise ValueError("Feedback must contain between 1 and 2,000 characters.")
+        reason = (reason or "").strip()
+        if len(reason) > 2000 or (not reason and not verdict):
+            raise ValueError("Give a verdict or feedback of up to 2,000 characters.")
+    if verdict or about_work:
+        if command != "feedback" or verdict not in {"apply", "pass", "unsure"} or (about_work and not reason):
+            raise ValueError("Work feedback needs a posting verdict and a reason about the work.")
     changed_preference = False
     if preference:
         direction, field = preference
@@ -181,9 +185,21 @@ def annotate(state, command, identity, reason=None, *, preference=None, item=Non
         action["skipped"] = True
     elif command == "feedback":
         feedback = action.setdefault("feedback", [])
-        if reason in feedback:
-            return changed_preference
-        feedback.append(reason)
+        changed = changed_preference
+        if verdict:
+            from src.discord_feedback import _work_type
+
+            work = item.get("work_type") or _work_type(SimpleNamespace(
+                title=item.get("title") or "", raw_text=item.get("raw_text") or item.get("description") or "",
+            ))
+            signal = {"verdict": verdict, "work": work if verdict == "apply" or about_work else None}
+            if action.get("fit_feedback") != signal:
+                action["fit_feedback"] = signal
+                changed = True
+        if reason and reason not in feedback:
+            feedback.append(reason)
+            changed = True
+        return changed
     elif command == "apply":
         if action.get("submission_recorded_at"):
             return False

@@ -5,6 +5,7 @@ defaults:
   state_path: state/seen_jobs.json
   public_feeds_manifest: public-feeds.yaml
   rocketlist_discovery: true
+  startup_portfolio_discovery: true
   timezone: America/Los_Angeles
   max_alerts_per_run: 25
   first_seen_ttl_days: 180
