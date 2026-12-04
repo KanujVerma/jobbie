@@ -408,6 +408,30 @@ companies:
       board_url: https://jobs.ashbyhq.com/novita-ai
       employer_careers_url: https://novita.ai/
 
+  - name: NewsBreak
+    adapter: greenhouse
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: newsbreak-greenhouse-2026-12-03
+    config:
+      board_token: newsbreak
+      board_url: https://job-boards.greenhouse.io/newsbreak
+      employer_careers_url: https://careers.newsbreak.com/
+
+  - name: Scale AI
+    adapter: greenhouse
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: scale-ai-greenhouse-2026-12-03
+    config:
+      board_token: scaleai
+      board_url: https://job-boards.greenhouse.io/scaleai
+      employer_careers_url: https://scale.com/careers
+
   - name: Snowflake
     adapter: phenom_people
     # Disabled: searchJobs API requires authenticated browser session (session cookies).
