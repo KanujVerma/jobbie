@@ -59,10 +59,16 @@ image = (modal.Image.debian_slim(python_version='3.12')
 for relative in PACKAGED_FILES:
     image = image.add_local_file(str(ROOT / relative), '/root/' + relative)
 
+runtime_secret = modal.Secret.from_name("jobbie-runtime")
+if endpoint_mode in ("only", "true"):
+    feedback_secret = modal.Secret.from_name("jobbie-discord-feedback")
+
 if endpoint_mode != "only":
-    runtime_secrets = [modal.Secret.from_name("jobbie-runtime")]
+    runtime_secrets = [runtime_secret]
     if openai_mode == "true":
         runtime_secrets.append(modal.Secret.from_name("jobbie-openai-verified"))
+    if endpoint_mode == "true":
+        runtime_secrets.append(feedback_secret)
 
     @app.function(image=image, schedule=modal.Cron('*/15 * * * *'),
                   secrets=runtime_secrets,
@@ -91,7 +97,7 @@ if endpoint_mode != "only":
 
 if endpoint_mode in ("only", "true"):
     @app.function(image=image,
-                  secrets=[modal.Secret.from_name("jobbie-discord-feedback")],
+                  secrets=[runtime_secret, feedback_secret],
                   timeout=10, max_containers=1)
     @modal.asgi_app()
     def discord_interactions():
