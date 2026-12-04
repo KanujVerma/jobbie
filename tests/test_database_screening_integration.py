@@ -80,13 +80,15 @@ def test_explicit_internship_is_excluded_before_screening(tmp_path, monkeypatch)
     sender.send_job_alert.assert_not_called()
 
 
-@pytest.mark.parametrize(("title", "should_alert"), [
-    ("Forward Deployed Engineer, New Grad", True),
-    ("Applied AI Engineer, New Grad", True),
-    ("Software Engineer, New Grad", False),
+@pytest.mark.parametrize(("title", "manual_preference", "should_alert"), [
+    ("Forward Deployed Engineer, New Grad", None, True),
+    ("Applied AI Engineer, New Grad", None, True),
+    ("Software Engineer, New Grad", None, False),
+    ("Applied AI Engineer, New Grad", "avoid", False),
+    ("Software Engineer, New Grad", "prefer", True),
 ])
 def test_webhook_scans_prioritize_eligible_roles_without_discord_app(
-    tmp_path, monkeypatch, title, should_alert,
+    tmp_path, monkeypatch, title, manual_preference, should_alert,
 ):
     body = jev_payload()
     body["answers"]["profile_fit"].update(
@@ -102,6 +104,15 @@ def test_webhook_scans_prioritize_eligible_roles_without_discord_app(
     gate = make_gate()
     gate.profile = {"skills": ["Python", "SQL"]}
     sender.send_job_alert.return_value = True
+    if manual_preference:
+        from src.application_cli import annotate
+
+        store.acquire()
+        state, revision = store.load()
+        annotate(state, "feedback", "earlier-posting", "Example preference",
+                 preference=(manual_preference, "title"), item={"title": title})
+        store.save(state, revision)
+        store.release()
 
     assert main.do_run(args, database=store, screening=gate) == 0
     assert session.post.call_count == 1

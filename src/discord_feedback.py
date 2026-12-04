@@ -135,11 +135,23 @@ def alert_components(job):
 class AlertPreferences:
     directions: dict
 
-    def with_target_roles(self):
+    def with_target_roles(self, owner_actions=None):
         defaults = {("work", "forward-deployed"): "more", ("work", "ai-engineering"): "more"}
+        signals = {}
+        for action in (owner_actions or {}).values():
+            signal = action.get("fit_feedback", {})
+            company = action.get("opportunity", {}).get("company")
+            work, verdict = signal.get("work"), signal.get("verdict")
+            if company and work in _WORK_TYPES and verdict in {"apply", "pass"}:
+                signals.setdefault(work, {}).setdefault(_employer_key(company), set()).add(verdict)
+        for work, employers in signals.items():
+            positive = sum(votes == {"apply"} for votes in employers.values())
+            negative = sum(votes == {"pass"} for votes in employers.values())
+            if abs(positive - negative) >= 2:
+                defaults[("work", work)] = "more" if positive > negative else "less"
         return AlertPreferences({**defaults, **self.directions})
 
-    def adjust(self, job, decision, profile):
+    def adjust(self, job, decision, profile, *, preference=None):
         """Return the alert decision and evidence for an eligible soft-fit miss."""
         baseline = decision.route == "alert"
         if (not decision.hard_eligible or decision.profile_fit != "weak"
@@ -154,11 +166,15 @@ class AlertPreferences:
         work = _work_type(job)
         work_weight = {"more": 1, "less": -1}.get(self.directions.get(("work", work)), 0)
         employer_weight = int(self.directions.get(("employer", _employer_key(job.company))) == "more")
-        score = work_weight + employer_weight
+        score = {"prefer": 1, "avoid": -1}.get(preference, work_weight + employer_weight)
         if score > 0 or (baseline and score >= 0):
             return True, None
-        reason = (f"You asked to see less {_WORK_TYPES[work][0]}."
-                  if baseline else "Screening found a weak overall profile match.")
+        if baseline and preference == "avoid":
+            reason = "This job matches a saved preference to see fewer roles like it."
+        elif baseline:
+            reason = f"You asked to see less {_WORK_TYPES[work][0]}."
+        else:
+            reason = "Screening found a weak overall profile match."
         return False, {"reason": reason, "skills": skills}
 
 

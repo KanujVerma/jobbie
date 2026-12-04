@@ -36,6 +36,33 @@ def send_interaction(app, key, payload, *, timestamp=None, tampered=False):
     return events[0]["status"], json.loads(events[1]["body"])
 
 
+def test_posting_feedback_requires_independent_examples_to_adjust_work_preference():
+    from src.application_cli import annotate
+    from src.discord_feedback import AlertPreferences
+
+    state = {}
+    work = ("work", "forward-deployed")
+
+    def feedback(identity, company, verdict, about_work=False):
+        return annotate(state, "feedback", identity, "Prefer more product work" if about_work else None,
+                        verdict=verdict, about_work=about_work,
+                        item={"company": company, "title": "Forward Deployed Engineer"})
+
+    def learned():
+        return AlertPreferences({}).with_target_roles(state["owner_actions"]).directions[work]
+
+    assert feedback("first", "First", "pass", True)
+    assert feedback("same-employer", "First", "pass", True)
+    assert feedback("no-reason", "Second", "pass")
+    assert learned() == "more"
+    assert feedback("no-reason", "Second", "pass", True)
+    assert not feedback("no-reason", "Second", "pass", True)
+    assert learned() == "less"
+    assert AlertPreferences({work: "more"}).with_target_roles(state["owner_actions"]).directions[work] == "more"
+    assert feedback("no-reason", "Second", "unsure")
+    assert learned() == "more"
+
+
 def test_signed_owner_feedback_changes_future_alerts_and_undo(tmp_path, monkeypatch):
     from src import notifier
     from src.database_state import DatabaseState

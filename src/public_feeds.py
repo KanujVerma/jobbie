@@ -164,7 +164,7 @@ def all_cached_leads_for_candidate(state, sources, *, now=None):
     return found
 
 
-def candidate_boards(leads):
+def candidate_boards(leads, *, allow_board_urls=False):
     """Group ATS board candidates; feed claims do not prove employer ownership."""
     result = {}
     for lead in leads:
@@ -175,16 +175,20 @@ def candidate_boards(leads):
             continue
         parsed = urlsplit(url)
         parts = [part for part in parsed.path.split('/') if part]
+        if (allow_board_urls and parsed.hostname in {'jobs.ashbyhq.com', 'jobs.lever.co', 'jobs.eu.lever.co'}
+                and len(parts) == 3 and parts[-1] in {'application', 'apply'}):
+            parts = parts[:2]
+        board_only = allow_board_urls and len(parts) == 1
         if parsed.hostname in {'boards.greenhouse.io', 'job-boards.greenhouse.io'}:
-            if len(parts) != 3 or parts[1] != 'jobs' or not parts[2].isdigit():
+            if not board_only and (len(parts) != 3 or parts[1] != 'jobs' or not parts[2].isdigit()):
                 continue
             provider, host = 'greenhouse', 'job-boards.greenhouse.io'
         elif parsed.hostname == 'jobs.ashbyhq.com':
-            if len(parts) != 2 or not re.fullmatch(r'[A-Za-z0-9-]{1,100}', parts[1]):
+            if not board_only and (len(parts) != 2 or not re.fullmatch(r'[A-Za-z0-9-]{1,100}', parts[1])):
                 continue
             provider, host = 'ashby', 'jobs.ashbyhq.com'
         elif parsed.hostname in {'jobs.lever.co', 'jobs.eu.lever.co'}:
-            if len(parts) != 2 or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', parts[1]):
+            if not board_only and (len(parts) != 2 or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', parts[1])):
                 continue
             provider, host = 'lever', parsed.hostname
         else:

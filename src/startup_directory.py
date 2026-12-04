@@ -6,11 +6,12 @@ import io
 import json
 import logging
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import requests
 
 from src.adapters.public_board import public_https_url
+from src.public_feeds import candidate_boards
 
 REPOSITORY = "https://github.com/rocketlist-ai/startup-jobs"
 API = "https://api.github.com/repos/rocketlist-ai/startup-jobs/releases"
@@ -19,6 +20,11 @@ LICENSE_DIGEST = "c32d9d913f06b3a76095b6c4e83e46c7838b01a13db5926b5a815114e9d91a
 HOSTS = {"jobs.ashbyhq.com": "ashby", "jobs.lever.co": "lever",
          "boards.greenhouse.io": "greenhouse", "job-boards.greenhouse.io": "greenhouse"}
 WEEK = 7 * 86400
+DAY = 86400
+SPEEDRUN_JOBS = "https://speedrun-talent-network.com/api/v1/jobs"
+HN_API = "https://hacker-news.firebaseio.com/v0"
+ENGINEERING_TITLE = re.compile(r"\b(software|full.stack|front.end|back.end|developer|forward.deployed|"
+                               r"product engineer|machine learning|ai|agents?|llm|data engineer|product manager)\b", re.I)
 logger = logging.getLogger(__name__)
 
 
@@ -105,3 +111,75 @@ def refresh_directory(cache, http, now, persist):
         return
     cache.update(digest=digest, boards=groups, attribution="RocketList · https://rocketlist.ai · " + REPOSITORY)
     persist()
+
+
+def _json(http, url):
+    response = http.get(url, headers={"Accept": "application/json"}, timeout=5, stream=True)
+    return json.loads(_read(response, 2 * 1024 * 1024))
+
+
+def _a16z_leads(http):
+    common = {"source": "jobbie", "scope": "portfolio", "posted": "7d",
+              "stage": "pre_seed,seed,series_a,series_b,series_c"}
+    priority = {"spec": "llm_application_agents,solutions_forward_deployed"}
+    early = {"fn": "engineering,data,product", "lvl": "new_grad,junior"}
+    checked = set()
+    for filters in (priority, early):
+        listings = _json(http, f"{SPEEDRUN_JOBS}?{urlencode({**common, **filters})}")
+        selected = 0
+        for job in listings["jobs"]:
+            identity = job.get("id")
+            if (not isinstance(identity, str) or identity in checked
+                    or not re.fullmatch(r"[a-f0-9-]{36}", identity)
+                    or not ENGINEERING_TITLE.search(job.get("title") or "")
+                    or job.get("stealth") or job.get("seniority") in {"intern", "senior", "staff", "exec"}
+                    or job.get("employment_type") not in {None, "FullTime"}):
+                continue
+            if selected == 4:
+                break
+            selected += 1
+            checked.add(identity)
+            try:
+                detail = _json(http, f"{SPEEDRUN_JOBS}/{identity}?source=jobbie")["job"]
+            except requests.HTTPError as error:
+                if error.response is not None and error.response.status_code == 404:
+                    continue
+                raise
+            apply = detail.get("apply")
+            if (detail.get("id") == identity and detail.get("status") == "open"
+                    and isinstance(apply, dict) and apply.get("kind") == "external"):
+                yield {"employer": detail.get("company"), "url": apply.get("url"), "source_id": "a16z-speedrun"}
+
+
+def _yc_leads(http):
+    # The published Hacker News API is permitted. The YC jobs website is not a feed.
+    for identity in _json(http, f"{HN_API}/jobstories.json")[:8]:
+        if type(identity) is not int or identity <= 0:
+            continue
+        story = _json(http, f"{HN_API}/item/{identity}.json")
+        if (not isinstance(story, dict) or story.get("id") != identity or story.get("type") != "job"
+                or story.get("deleted") or story.get("dead")):
+            continue
+        title = story.get("title")
+        company = re.match(r"^(.+?) \(YC [A-Z][A-Z0-9/ ]*\)", title) if isinstance(title, str) else None
+        if company:
+            yield {"employer": company[1], "url": story.get("url"), "source_id": "yc-hacker-news"}
+
+
+def refresh_portfolios(cache, http, now, persist):
+    """Look up a bounded sample daily. Only employer board URLs enter discovery."""
+    boards = []
+    for source, leads in (("a16z", _a16z_leads), ("yc", _yc_leads)):
+        source_cache = cache.setdefault(source, {})
+        if now >= source_cache.get("next_check", 0):
+            source_cache["next_check"] = now + DAY
+            persist()
+            try:
+                source_cache["boards"] = candidate_boards(list(leads(http)), allow_board_urls=True)
+            except (AttributeError, KeyError, TypeError, ValueError, OSError, requests.RequestException) as error:
+                logger.warning("%s discovery deferred (%s)", source, type(error).__name__)
+            else:
+                logger.info("%s discovery found %d board candidates", source, len(source_cache["boards"]))
+                persist()
+        boards.extend(source_cache.get("boards", ()))
+    return boards
