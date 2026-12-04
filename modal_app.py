@@ -49,28 +49,37 @@ if endpoint_mode not in ("", "false", "true", "only"):
     raise ValueError("JOBBIE_DISCORD_ENDPOINT_DEPLOY must be false, true or only")
 openai_mode = os.getenv("JOBBIE_OPENAI_DEPLOY", "false")
 
+
+def _package_source(image):
+    image = image.env({
+        "JOBBIE_DISCORD_ENDPOINT_DEPLOY": endpoint_mode,
+        "JOBBIE_OPENAI_DEPLOY": openai_mode,
+    }).add_local_dir(str(ROOT / "src"), "/root/src",
+                     ignore=lambda path: _ignore_source(ROOT / "src", SOURCE_FILES, path))
+    for relative in PACKAGED_FILES:
+        image = image.add_local_file(str(ROOT / relative), "/root/" + relative)
+    return image
+
+
 app = modal.App('jobbie')
-image = (modal.Image.debian_slim(python_version='3.12')
-         .pip_install_from_requirements(str(ROOT / 'requirements.txt'))
-         .pip_install_from_requirements(str(ROOT / 'requirements-turso.txt'))
-         .env({"JOBBIE_DISCORD_ENDPOINT_DEPLOY": endpoint_mode, "JOBBIE_OPENAI_DEPLOY": openai_mode})
-         .add_local_dir(str(ROOT / 'src'), '/root/src',
-                        ignore=lambda path: _ignore_source(ROOT / 'src', SOURCE_FILES, path)))
-for relative in PACKAGED_FILES:
-    image = image.add_local_file(str(ROOT / relative), '/root/' + relative)
 
 runtime_secret = modal.Secret.from_name("jobbie-runtime")
 if endpoint_mode in ("only", "true"):
     feedback_secret = modal.Secret.from_name("jobbie-discord-feedback")
 
 if endpoint_mode != "only":
+    scanner_image = _package_source(
+        modal.Image.debian_slim(python_version="3.12")
+        .pip_install_from_requirements(str(ROOT / "requirements.txt"))
+        .pip_install_from_requirements(str(ROOT / "requirements-turso.txt"))
+    )
     runtime_secrets = [runtime_secret]
     if openai_mode == "true":
         runtime_secrets.append(modal.Secret.from_name("jobbie-openai-verified"))
     if endpoint_mode == "true":
         runtime_secrets.append(feedback_secret)
 
-    @app.function(image=image, schedule=modal.Cron('*/15 * * * *'),
+    @app.function(image=scanner_image, schedule=modal.Cron('*/15 * * * *'),
                   secrets=runtime_secrets,
                   timeout=900, max_containers=1, retries=0)
     def run_jobbie():
@@ -96,7 +105,13 @@ if endpoint_mode != "only":
 
 
 if endpoint_mode in ("only", "true"):
-    @app.function(image=image,
+    feedback_image = _package_source(
+        modal.Image.debian_slim(python_version="3.12")
+        .pip_install("requests>=2.31", "beautifulsoup4>=4.12")
+        .pip_install_from_requirements(str(ROOT / "requirements-turso.txt"))
+    )
+
+    @app.function(image=feedback_image,
                   secrets=[runtime_secret, feedback_secret],
                   timeout=10, max_containers=1)
     @modal.asgi_app()
