@@ -182,6 +182,26 @@ def test_other_index_corruption_is_caught_before_any_safety_save(tmp_path, state
     db.close()
 
 
+def test_safety_save_validates_ledger_in_one_snapshot_read(tmp_path, state):
+    db = connection(tmp_path / 'db')
+    AtomicState.initialize(db, state)
+    store = AtomicState(db)
+    store.acquire()
+    state, revision = store.load()
+    statements = []
+    db.set_trace_callback(statements.append)
+    state['provider_requests_pending'] = {'example.test': True}
+
+    assert store.save_safety(state, revision) == revision + 1
+
+    db.set_trace_callback(None)
+    reads = [sql for sql in statements if sql.lstrip().upper().startswith('SELECT')]
+    assert len(reads) == 1
+    assert store.load() == (state, revision + 1)
+    store.release()
+    db.close()
+
+
 def test_identity_boolean_and_integer_are_distinct_in_delta_and_validation(tmp_path, state):
     state['alerted_urls']['https://example.test/x']['flag'] = True
     db = connection(tmp_path / 'db'); AtomicState.initialize(db, state)

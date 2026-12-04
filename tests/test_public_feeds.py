@@ -376,13 +376,33 @@ def test_lead_requires_exact_approved_employer_job_confirmation():
 
 def test_unverified_default_feeds_remain_off_with_explicit_rights_block():
     feeds=load_manifest('public-feeds.yaml')
-    feeds=[f for f in feeds if f['id'] != 'headcount-entry-level']
+    feeds=[f for f in feeds if f['id'] in {'new-grad-jobs', 'simplify', 'jobright'}]
     assert len(feeds)==3 and all(f['enabled'] is False for f in feeds)
     http=MagicMock()
     for f in feeds:
         leads,r=fetch_feed(f,{},http=http,now=NOW)
         assert not leads and 'BLOCKED_SOURCE_RIGHTS' in r['gates']
     http.get.assert_not_called()
+
+
+def test_headcount_career_feeds_supply_attributed_leads_only():
+    data = (b'job_id,company,title,locations,posted,apply_url\n'
+            b'1,Example Labs,AI Engineer,United States,2026-12-03,https://example.com/jobs/1\n')
+    http = MagicMock()
+    http.get.return_value = MagicMock(status_code=200, headers={}, iter_content=MagicMock(return_value=[data]))
+    feeds = {feed['id']: feed for feed in load_manifest('public-feeds.yaml')}
+    now = datetime(2026, 12, 4, 5, tzinfo=timezone.utc)
+
+    for feed_id in ('headcount-new-grad-software', 'headcount-ai-ml'):
+        leads, report = fetch_feed(feeds[feed_id], {}, http=http, now=now)
+        assert report['status'] == 'ok'
+        assert len(leads) == 1
+        lead = leads[0]
+        assert lead.employer == 'Example Labs'
+        assert lead.reported_posted_date == '2026-12-03'
+        assert lead.employer_posted_at is None
+        assert lead.confirmation_status == 'lead'
+        assert 'Headcount Labs' in lead.rights_metadata['basis']
 
 
 def test_url_normalization_idempotent_and_retains_meaningful_ids():
@@ -498,8 +518,12 @@ def test_feed_cli_defaults_to_no_network_without_production_mutation():
     assert r.returncode==0,r.stderr
     data=json.loads(r.stdout)
     assert data['leads']==[]
-    assert next(x for x in data['sources'] if x['source_id']=='headcount-entry-level')['status']=='network_not_allowed'
-    assert all(x['status']=='disabled' for x in data['sources'] if x['source_id']!='headcount-entry-level')
+    assert {x['source_id'] for x in data['sources'] if x['status']=='network_not_allowed'} == {
+        'headcount-entry-level', 'headcount-new-grad-software', 'headcount-ai-ml',
+    }
+    assert {x['source_id'] for x in data['sources'] if x['status']=='disabled'} == {
+        'new-grad-jobs', 'simplify', 'jobright',
+    }
     assert before=={p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in before}
 
 
