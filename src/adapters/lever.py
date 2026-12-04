@@ -1,4 +1,4 @@
-"""Lever public postings, paged without treating a moving board as a snapshot."""
+"""Public Lever boards, with snapshot evidence from a single full listing."""
 from __future__ import annotations
 
 import logging
@@ -11,7 +11,8 @@ from urllib.parse import urlsplit
 import requests
 
 from src.adapters.base import BaseAdapter
-from src.adapters.public_board import MAX_DESCRIPTION_CHARS, description, public_https_url, text, unique_parts
+from src.adapters.public_board import (MAX_DESCRIPTION_CHARS, MAX_JOBS, description, public_https_url,
+                                       read_public_json, text, unique_parts)
 from src.filtering import make_job_id
 from src.models import Job
 
@@ -28,6 +29,8 @@ class LeverAdapter(BaseAdapter):
     complete_scan_evidence = False
 
     def fetch(self) -> Iterator[Job]:
+        self.complete_scan_evidence = False
+        self.fetch_errors.clear()
         slug = self.config['slug']
         if not isinstance(slug, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', slug):
             raise ValueError('invalid Lever board identifier')
@@ -35,6 +38,18 @@ class LeverAdapter(BaseAdapter):
         offset = 0
         seen: set[str] = set()
         detected_at = datetime.now(timezone.utc)
+
+        if (self.config.get('board_url') == f'https://jobs.lever.co/{slug}' and
+                public_https_url(self.config.get('employer_careers_url'))):
+            # The public listing API returns published jobs without skip/limit.
+            # One verified board response can establish absence across scans.
+            postings = read_public_json(self.http, url, {'mode': 'json'}, expected_type=list)
+            if len(postings) > MAX_JOBS:
+                self.record_fetch_error('LEVER_BOARD_LIMIT')
+                return
+            yield from self._collect_postings(postings, seen, slug, detected_at)
+            self.complete_scan_evidence = not self.fetch_errors
+            return
 
         for _ in range(_MAX_PAGES):
             try:
@@ -49,35 +64,37 @@ class LeverAdapter(BaseAdapter):
             if not postings:
                 return
 
-            new_ids = 0
-            for posting in postings:
-                try:
-                    if not isinstance(posting, dict):
-                        raise ValueError('invalid posting')
-                    identity, title = posting.get('id'), posting.get('text')
-                    if not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', identity):
-                        raise ValueError('invalid posting identity')
-                    if not isinstance(title, str) or not title.strip():
-                        raise ValueError('invalid posting title')
-                    hosted = public_https_url(posting.get('hostedUrl'), _HOSTS)
-                    parts = urlsplit(hosted).path.strip('/').split('/') if hosted else []
-                    if len(parts) != 2 or parts[0].casefold() != slug.casefold() or parts[1] != identity:
-                        raise ValueError('invalid hosted posting URL')
-                    if identity in seen:
-                        self.record_fetch_error('DUPLICATE_LEVER_POSTING')
-                        continue
-                    seen.add(identity)
-                    new_ids += 1
-                    yield self._parse(posting, detected_at)
-                except Exception as exc:  # noqa: BLE001
-                    self.record_fetch_error('INVALID_LEVER_POSTING')
-                    logger.warning('LeverAdapter [%s] skipped invalid posting (%s)', slug, type(exc).__name__)
-            if not new_ids:
+            before = len(seen)
+            yield from self._collect_postings(postings, seen, slug, detected_at)
+            if len(seen) == before:
                 # A repeated page is not the end of a trustworthy scan.
                 return
             offset += len(postings)
             self.http.polite_delay(1.0, 1.5)
         self.record_fetch_error('LEVER_PAGE_LIMIT')
+
+    def _collect_postings(self, postings: list, seen: set[str], slug: str, detected_at: datetime) -> Iterator[Job]:
+        for posting in postings:
+            try:
+                if not isinstance(posting, dict):
+                    raise ValueError('invalid posting')
+                identity, title = posting.get('id'), posting.get('text')
+                if not isinstance(identity, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', identity):
+                    raise ValueError('invalid posting identity')
+                if not isinstance(title, str) or not title.strip():
+                    raise ValueError('invalid posting title')
+                hosted = public_https_url(posting.get('hostedUrl'), _HOSTS)
+                parts = urlsplit(hosted).path.strip('/').split('/') if hosted else []
+                if len(parts) != 2 or parts[0].casefold() != slug.casefold() or parts[1] != identity:
+                    raise ValueError('invalid hosted posting URL')
+                if identity in seen:
+                    self.record_fetch_error('DUPLICATE_LEVER_POSTING')
+                    continue
+                seen.add(identity)
+                yield self._parse(posting, detected_at)
+            except Exception as exc:  # noqa: BLE001
+                self.record_fetch_error('INVALID_LEVER_POSTING')
+                logger.warning('LeverAdapter [%s] skipped invalid posting (%s)', slug, type(exc).__name__)
 
     def _parse(self, posting: dict, detected_at: datetime) -> Job:
         categories = posting.get('categories') or {}

@@ -306,7 +306,7 @@ def verify_greenhouse_candidate(candidate, fetch=get_public_page):
         if len(origins) != 1:
             return None
         origin = origins.pop()
-        paths = ('/careers/', '/careers')
+        paths = ('/careers/', '/careers', '/about-us/careers/')
         allowed_paths = _robot_allowed_paths(fetch, origin, paths)
         for path in paths:
             if path not in allowed_paths:
