@@ -17,6 +17,40 @@ feeds:
       url: https://github.com/HeadcountLabs/entry-level-jobs#license
       basis: 'ODbL 1.0 and DbCL 1.0; credit Headcount Labs (https://headcountlabs.com). Employer descriptions retain their own rights.'
       checked_at: '2026-12-01T18:00:00Z'
+  - id: headcount-new-grad-software
+    enabled: true
+    repository: https://github.com/HeadcountLabs/new-grad-software-engineer-jobs
+    endpoint: https://raw.githubusercontent.com/HeadcountLabs/new-grad-software-engineer-jobs/main/data/jobs.csv
+    format: csv
+    rows_key: null
+    refresh_seconds: 86400
+    field_map:
+      id: job_id
+      location: locations
+      posted_at: posted
+      url: apply_url
+    rights:
+      status: permitted
+      url: https://github.com/HeadcountLabs/new-grad-software-engineer-jobs#license
+      basis: 'ODbL 1.0 and DbCL 1.0; credit Headcount Labs (https://headcountlabs.com). Employer descriptions retain their own rights.'
+      checked_at: '2026-12-04T04:25:00Z'
+  - id: headcount-ai-ml
+    enabled: true
+    repository: https://github.com/HeadcountLabs/ai-ml-engineer-jobs
+    endpoint: https://raw.githubusercontent.com/HeadcountLabs/ai-ml-engineer-jobs/main/data/jobs.csv
+    format: csv
+    rows_key: null
+    refresh_seconds: 86400
+    field_map:
+      id: job_id
+      location: locations
+      posted_at: posted
+      url: apply_url
+    rights:
+      status: permitted
+      url: https://github.com/HeadcountLabs/ai-ml-engineer-jobs#license
+      basis: 'ODbL 1.0 and DbCL 1.0; credit Headcount Labs (https://headcountlabs.com). Employer descriptions retain their own rights.'
+      checked_at: '2026-12-04T04:25:00Z'
   - id: new-grad-jobs
     enabled: false
     repository: https://github.com/ambicuity/New-Grad-Jobs
