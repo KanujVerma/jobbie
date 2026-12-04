@@ -100,10 +100,10 @@ def _history(state):
     return sorted(rows, key=lambda row: row[:3])
 
 
-def _read_history(db, digest):
+def _decode_history(records, digest):
     try:
         rows = [[kind, company, job, json.loads(value, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)]
-                for kind, company, job, value in db.execute('SELECT kind,company,job_id,value FROM atomic_history ORDER BY kind,company,job_id').fetchall()]
+                for kind, company, job, value in records]
         if _digest(_wire(rows)) != digest:
             raise ValueError('history digest mismatch')
         return rows
@@ -199,26 +199,28 @@ def _decode_state(snapshot, snapshot_digest, safety, safety_digest, delivery, id
         raise StateConflict('invalid state or digest') from None
 
 
-def _read_delivery(db, digest):
+def _decode_index(records, digest, index_name):
     try:
         values = {key: json.loads(value, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
-                  for key, value in db.execute('SELECT url,value FROM atomic_delivery').fetchall()}
+                  for key, value in records}
         if _digest(_wire(values)) != digest:
-            raise ValueError('delivery digest mismatch')
+            raise ValueError('index digest mismatch')
         return values
     except (ValueError, TypeError, UnicodeError):
-        raise StateConflict('invalid delivery records') from None
+        raise StateConflict(f'invalid {index_name}') from None
+
+
+def _read_history(db, digest):
+    rows = db.execute('SELECT kind,company,job_id,value FROM atomic_history ORDER BY kind,company,job_id').fetchall()
+    return _decode_history(rows, digest)
+
+
+def _read_delivery(db, digest):
+    return _decode_index(db.execute('SELECT url,value FROM atomic_delivery').fetchall(), digest, 'delivery records')
 
 
 def _read_identities(db, digest):
-    try:
-        values = {key: json.loads(value, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
-                  for key, value in db.execute('SELECT url,value FROM atomic_identity').fetchall()}
-        if _digest(_wire(values)) != digest:
-            raise ValueError('identity digest mismatch')
-        return values
-    except (ValueError, TypeError, UnicodeError):
-        raise StateConflict('invalid identity index') from None
+    return _decode_index(db.execute('SELECT url,value FROM atomic_identity').fetchall(), digest, 'identity index')
 
 
 class AtomicState:
@@ -298,16 +300,29 @@ class AtomicState:
 
     def _read(self):
         self._usable()
-        row = self.db.execute('SELECT owner,revision,snapshot,snapshot_digest,safety,safety_digest,delivery_digest,identity_digest '
-                              ',history_digest FROM atomic_state WHERE id=1').fetchone()
+        # Each subquery sees the same transaction snapshot. Preserve the raw JSON
+        # fields as strings so the normal decoders can check every stored digest.
+        row = self.db.execute(
+            'SELECT owner,revision,snapshot,snapshot_digest,safety,safety_digest,'
+            'delivery_digest,identity_digest,history_digest,'
+            '(SELECT json_group_array(json_array(url,value)) FROM atomic_delivery),'
+            '(SELECT json_group_array(json_array(url,value)) FROM atomic_identity),'
+            '(SELECT json_group_array(json_array(kind,company,job_id,value)) FROM ('
+            ' SELECT kind,company,job_id,value FROM atomic_history ORDER BY kind,company,job_id)) '
+            'FROM atomic_state WHERE id=1'
+        ).fetchone()
         if row is None or type(row[1]) is not int or row[1] < 0:
             raise StateConflict('invalid state row')
-        owner, revision, snapshot, snapshot_digest, safety, safety_digest, delivery_digest, identity_digest, history_digest = row
+        (owner, revision, snapshot, snapshot_digest, safety, safety_digest, delivery_digest,
+         identity_digest, history_digest, deliveries, identities, history) = row
+        try:
+            deliveries, identities, history = map(json.loads, (deliveries, identities, history))
+        except (TypeError, ValueError):
+            raise StateConflict('invalid ledger indexes') from None
         state = _decode_state(snapshot, snapshot_digest, safety, safety_digest,
-                              _read_delivery(self.db, delivery_digest), _read_identities(self.db, identity_digest), _read_history(self.db, history_digest))
-        if self.db.execute('SELECT revision,snapshot_digest,safety_digest,delivery_digest,identity_digest,history_digest FROM atomic_state WHERE id=1').fetchone() != (
-                revision, snapshot_digest, safety_digest, delivery_digest, identity_digest, history_digest):
-            raise StateConflict('state changed during read')
+                              _decode_index(deliveries, delivery_digest, 'delivery records'),
+                              _decode_index(identities, identity_digest, 'identity index'),
+                              _decode_history(history, history_digest))
         return owner, revision, state, snapshot_digest, safety_digest
 
     def load(self):
