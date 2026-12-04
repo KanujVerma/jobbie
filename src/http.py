@@ -53,6 +53,20 @@ def recover_workday_probe_deadlines(state, companies, now):
 _MAX_RETRY_AFTER_SECONDS = 30.0
 
 
+def provider_hold_reason(state: dict, host: str, now: float) -> str | None:
+    pending = state.get("provider_requests_pending", {})
+    if not isinstance(pending, dict) or host in pending:
+        return "Provider request outcome is unknown"
+    limits = state.get("provider_rate_limit_until", {})
+    if not isinstance(limits, dict):
+        return "Invalid provider cooldown state"
+    until = limits.get(host)
+    if until is not None and (isinstance(until, bool) or not isinstance(until, (int, float))
+                              or not math.isfinite(until) or now < until):
+        return "Provider rate limit is still active"
+    return None
+
+
 class HTTPClient:
     def __init__(self, user_agent: str, timeout: int = 15, max_retries: int = 3):
         # urllib3 DEBUG logs include request paths and query strings. Keep our
@@ -73,18 +87,9 @@ class HTTPClient:
         self._persist_rate_state = persist
 
     def _check_provider_cooldown(self, host: str) -> None:
-        pending = self._rate_state.get("provider_requests_pending", {})
-        if not isinstance(pending, dict) or host in pending:
-            raise requests.RequestException("Provider request outcome is unknown")
-        limits = self._rate_state.get("provider_rate_limit_until", {})
-        if not isinstance(limits, dict):
-            raise requests.RequestException("Invalid provider cooldown state")
-        until = limits.get(host)
-        if until is None:
-            return
-        if (isinstance(until, bool) or not isinstance(until, (int, float)) or
-                not math.isfinite(until) or time.time() < until):
-            raise requests.RequestException("Provider rate limit is still active")
+        reason = provider_hold_reason(self._rate_state, host, time.time())
+        if reason is not None:
+            raise requests.RequestException(reason)
 
     def _record_provider_cooldown(self, host: str, delay: float | None) -> None:
         limits = self._rate_state.setdefault("provider_rate_limit_until", {})

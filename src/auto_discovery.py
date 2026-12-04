@@ -23,6 +23,7 @@ from protego import Protego
 
 from src.adapters.public_board import public_https_url, validate_public_board_config
 from src.company_intake import _name_key
+from src.http import provider_hold_reason
 from src.public_feeds import candidate_boards
 
 MAX_BODY = 2 * 1024 * 1024
@@ -30,6 +31,8 @@ MAX_AUTO_SOURCES = 5  # conservative until the hosted scan's headroom is measure
 USER_AGENT = 'Jobbie/1.0'
 ROLE = re.compile(r'\b(software|engineer|developer|product|machine.learning|artificial.intelligence|ai)\b', re.I)
 SOURCE_SLUG_FIELD = {'ashby': 'board_name', 'greenhouse': 'board_token', 'lever': 'slug'}
+SOURCE_API_HOST = {'ashby': 'api.ashbyhq.com', 'greenhouse': 'boards-api.greenhouse.io',
+                   'lever': 'api.lever.co'}
 
 
 def _safe_name(value):
@@ -70,17 +73,19 @@ def choose_candidate(leads, companies, state, now, *, directory=()):
     feed = [g for g in candidate_boards(leads) if (g['provider'], g['board_id'].casefold()) in interesting]
     # Give an untried directory board a turn before reconsidering an older unsuccessful one.
     ordered = sorted(directory, key=lambda g: g['provider'] + ':' + g['board_id'].casefold() in attempts)
+    timestamp = now.timestamp()
     for group in [*ordered, *feed]:
         slug = group['board_id'].casefold()
         provider = group['provider']
         key = provider + ':' + slug
         last = attempts.get(key)
         if (provider not in SOURCE_SLUG_FIELD
+                or provider_hold_reason(state, SOURCE_API_HOST[provider], timestamp) is not None
                 or (provider == 'lever' and not group['board_url'].startswith('https://jobs.lever.co/'))
                 or len(group['employers']) != 1 or not _safe_name(group['employers'][0])
                 or _name_key(group['employers'][0]) in names or (provider, slug) in boards or last == 'blocked'):
             continue
-        if last is not None and (type(last) not in (int, float) or now.timestamp() - last < 86400):
+        if last is not None and (type(last) not in (int, float) or timestamp - last < 86400):
             continue
         return group
     return None
@@ -490,7 +495,8 @@ def revalidate_monitors(state, sources, now, persist, *, allow_network=True):
             continue
         retry = retries.get(key, 0)
         if (not allow_network or checked or type(retry) not in (int, float)
-                or not math.isfinite(retry) or current < retry):
+                or not math.isfinite(retry) or current < retry
+                or provider_hold_reason(state, SOURCE_API_HOST[source['adapter']], current) is not None):
             continue
         checked = True
         retries[key] = current + 86400

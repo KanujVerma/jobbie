@@ -15,6 +15,30 @@ GREENHOUSE = {'provider': 'greenhouse', 'board_id': 'example',
               'board_url': 'https://job-boards.greenhouse.io/example', 'employers': ['Example']}
 
 
+@pytest.mark.parametrize('hold', [
+    {'provider_requests_pending': {'api.ashbyhq.com': True}},
+    {'provider_rate_limit_until': {'api.ashbyhq.com': 'unknown'}},
+    {'provider_rate_limit_until': {'api.ashbyhq.com': NOW.timestamp() + 60}},
+])
+def test_discovery_skips_held_provider_and_still_considers_other_boards(hold):
+    from src.auto_discovery import choose_candidate
+
+    lead = {'employer': 'Other Labs', 'title': 'Software Engineer',
+            'url': 'https://job-boards.greenhouse.io/other/jobs/123'}
+    result = choose_candidate([lead], [], hold, NOW, directory=[CANDIDATE])
+
+    assert result['provider'] == 'greenhouse'
+    assert result['board_id'] == 'other'
+    assert 'auto_source_attempts' not in hold
+
+
+def test_discovery_can_consider_a_provider_after_its_deadline():
+    from src.auto_discovery import choose_candidate
+
+    state = {'provider_rate_limit_until': {'api.ashbyhq.com': NOW.timestamp()}}
+    assert choose_candidate([], [], state, NOW, directory=[CANDIDATE]) == CANDIDATE
+
+
 def pages(indexable=True, company='Example', link='https://jobs.ashbyhq.com/example/job-1'):
     app = {'organization': {'name': company, 'publicWebsite': 'https://example.com',
                             'hostedJobsPageSlug': 'example', 'allowJobPostIndexing': indexable}}
@@ -83,6 +107,21 @@ def test_lever_ownership_is_verified_but_uncertain_baseline_stays_pending():
     assert registered_monitors(state, []) == []
     data = lever_pages(link='https://jobs.lever.co/other/job-1')
     assert verify_lever_candidate(LEVER, lambda url: data.get(url, (404, ''))) is None
+
+
+def test_stale_monitor_is_not_reverified_during_provider_hold(monkeypatch):
+    from unittest.mock import Mock
+    import src.auto_discovery as discovery
+
+    source = verify_ashby_candidate(CANDIDATE, lambda url: pages().get(url, (404, '')))
+    state = {'provider_requests_pending': {'api.ashbyhq.com': True}}
+    verify = Mock()
+    persist = Mock()
+    monkeypatch.setattr(discovery, 'verify_ashby_candidate', verify)
+
+    assert discovery.revalidate_monitors(state, [source], NOW, persist) == []
+    verify.assert_not_called()
+    persist.assert_not_called()
 
 
 def test_expired_source_access_is_rechecked_without_discarding_its_history(monkeypatch):
