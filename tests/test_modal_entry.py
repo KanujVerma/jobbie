@@ -332,7 +332,8 @@ modal.Image.add_local_dir = verify_mount
 import modal_app
 assert captured['JOBBIE_DISCORD_ENDPOINT_DEPLOY'] == 'true'
 assert captured['JOBBIE_OPENAI_DEPLOY'] == 'true'
-assert len(modal_app.run_jobbie._spec_.secrets) == 2
+assert len(modal_app.run_jobbie._spec_.secrets) == 3
+assert len(modal_app.discord_interactions._spec_.secrets) == 2
 """
     result = subprocess.run([sys.executable, "-c", command], cwd=project, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
