@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def main():
+    results = []
+    expected_features = {feature["id"] for feature in json.loads((ROOT / ".verification/feature-map.json").read_text())["features"]}
+    if expected_features != {"config", "review-search", "health", "catalogue"}:
+        raise RuntimeError("feature map and verification journeys differ")
+    env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TMPDIR') if key in os.environ}
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    with tempfile.TemporaryDirectory(prefix='jobbie-verify-') as temporary:
+        work = Path(temporary)
+        state = work / 'state.json'
+        state.write_text(json.dumps({'version': 2, 'companies': {}, 'alerted_urls': {},
+            'review_queue': {'example': {'company': 'Example', 'title': 'AI Engineer',
+                'url': 'https://example.test/job', 'raw_text': 'PRIVATE_MARKER'}}}))
+        config = work / 'config.yaml'
+        config.write_text(yaml.safe_dump({'defaults': {'state_path': str(state)}, 'filters': {}, 'companies': []}))
+
+        def run(name, args, expected=0):
+            process = subprocess.run([sys.executable, str(ROOT / 'main.py'), *args],
+                                     cwd=work, env=env, text=True, capture_output=True, timeout=60)
+            results.append({'step': name, 'exit_code': process.returncode,
+                            'expected_exit_code': expected, 'stderr': process.stderr})
+            if process.returncode != expected:
+                raise RuntimeError(name + ' returned an unexpected exit code')
+            return process.stdout
+
+        run('validate-config', ['--config', str(ROOT / 'companies.yaml'), 'validate-config'])
+        run('missing-config', ['--config', str(work / 'missing.yaml'), 'validate-config'], 1)
+        before = state.read_bytes()
+        rows = json.loads(run('review-search', ['--config', str(config), 'review-search', '--text', 'engineer']))
+        if len(rows) != 1 or rows[0]['id'] != 'example' or 'PRIVATE_MARKER' in json.dumps(rows):
+            raise RuntimeError('review-search returned unexpected or private data')
+        json.loads(run('health', ['--config', str(config), 'health']))
+        if state.read_bytes() != before:
+            raise RuntimeError('read-only commands changed state')
+        database = work / 'catalogue.sqlite'
+        run('catalogue-init', ['catalogue', 'init', '--db', str(database)])
+        json.loads(run('catalogue-stats', ['catalogue', 'stats', '--db', str(database)]))
+        missing = work / 'missing.sqlite'
+        run('catalogue-missing', ['catalogue', 'stats', '--db', str(missing)], 1)
+        if missing.exists():
+            raise RuntimeError('read created a catalogue')
+    return results
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps({'ok': True, 'steps': main()}))
+    except Exception as error:
+        print(json.dumps({'ok': False, 'error': str(error)}))
+        sys.exit(1)

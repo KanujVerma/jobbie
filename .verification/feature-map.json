@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "features": [
+    {"id": "config", "command": "python main.py validate-config", "invariants": ["Valid repository configuration succeeds", "Missing configuration fails"]},
+    {"id": "review-search", "command": "jobbie review-search --text engineer", "invariants": ["Matching retained job is visible", "Raw description is withheld", "Search does not change state"]},
+    {"id": "catalogue", "command": "jobbie catalogue init|stats --db PATH", "invariants": ["Private empty catalogue can be initialized and read", "Reads do not create a missing catalogue"]},
+    {"id": "health", "command": "jobbie health", "invariants": ["Existing state produces a JSON health report", "Health does not change state"]}
+  ]
+}
