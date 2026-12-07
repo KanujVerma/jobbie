@@ -3,18 +3,23 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sqlite3
 import sys
 import tempfile
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.database_state import DatabaseState
+from src.turso_migration import migrate
 
 
 def main():
     results = []
     expected_features = {feature["id"] for feature in json.loads((ROOT / ".verification/feature-map.json").read_text())["features"]}
-    if expected_features != {"config", "review-search", "health", "catalogue"}:
+    if expected_features != {"config", "review-search", "health", "catalogue", "owner-actions"}:
         raise RuntimeError("feature map and verification journeys differ")
     env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TMPDIR') if key in os.environ}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -45,6 +50,26 @@ def main():
         json.loads(run('health', ['--config', str(config), 'health']))
         if state.read_bytes() != before:
             raise RuntimeError('read-only commands changed state')
+        ledger = work / 'owner.sqlite'
+        with sqlite3.connect(ledger) as db:
+            migrate(db, state)
+            DatabaseState.initialize(db)
+        options = ['--database-sqlite', str(ledger), '--database-writers-stopped']
+        search = ['--config', str(config), 'search', 'engineer', *options]
+        if [row['id'] for row in json.loads(run('search', search))] != ['example']:
+            raise RuntimeError('search did not find the retained opportunity')
+        run('feedback', ['--config', str(config), 'feedback', 'example', 'Interesting work', *options])
+        rows = json.loads(run('search-feedback', search))
+        if rows[0]['feedback'] != ['Interesting work']:
+            raise RuntimeError('feedback was not retained')
+        json.loads(run('research', ['--config', str(config), 'research', 'example', *options]))
+        run('skip', ['--config', str(config), 'skip', 'example', *options])
+        if json.loads(run('search-skipped', search)):
+            raise RuntimeError('skipped opportunity remained visible')
+        rows = json.loads(run('search-include-skipped', [*search, '--include-skipped']))
+        if len(rows) != 1 or not rows[0]['skipped']:
+            raise RuntimeError('skipped opportunity could not be recovered')
+        run('apply-conflicting-options', ['apply', 'example', '--confirm-submitted', '--resume', 'unused.pdf'], 2)
         database = work / 'catalogue.sqlite'
         run('catalogue-init', ['catalogue', 'init', '--db', str(database)])
         json.loads(run('catalogue-stats', ['catalogue', 'stats', '--db', str(database)]))

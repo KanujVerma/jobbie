@@ -20,10 +20,13 @@ def main():
     parser.add_argument('--head')
     args = parser.parse_args()
     revisions = [args.base] + ([args.head] if args.head else [])
-    names = git('diff', '--name-only', '--diff-filter=ACM', *revisions, '--', '*.py', 'jobbie', 'scripts/verify').splitlines()
+    changes = git('diff', '--name-status', '-z', '--diff-filter=ACMR', *revisions, '--', '*.py', 'jobbie', 'scripts/verify').split('\0')
     failures = []
-    for name in names:
-        diff = git('diff', '--unified=0', *revisions, '--', name)
+    while changes and changes[0]:
+        status = changes.pop(0)
+        old_name = changes.pop(0)
+        name = changes.pop(0) if status.startswith('R') else old_name
+        diff = git('diff', '--unified=0', *revisions, '--', old_name, name)
         added = set()
         line = 0
         in_hunk = False
