@@ -104,7 +104,7 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
             raise ValueError('row observation must fall within the scan')
         entry = records.get(url)
         published = _publication(job)
-        last_published = (_aware(job.posted_at) if job.source_platform in {'ashby', 'smartrecruiters'}
+        last_published = (_aware(job.posted_at) if job.source_platform in {'ashby', 'recruitee', 'smartrecruiters'}
                           and job.posted_at_kind == 'last_published' else None)
         date_expiry = _date_expiry(job.source_posted_date)
         relative = (re.fullmatch(r'Posted\s+(\d+)\+?\s+Days?\s+Ago',

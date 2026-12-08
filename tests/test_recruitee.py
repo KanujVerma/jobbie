@@ -1,10 +1,12 @@
-from xml.etree import ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
+from xml.etree import ElementTree as ET
 
 import pytest
 
 from src.adapters import ADAPTER_REGISTRY
 from src.adapters.public_board import PublicBoardError
+from src.freshness import assess_freshness, observe_scan
 from src.http import HTTPClient
 
 
@@ -124,3 +126,27 @@ def test_recruitee_rejects_xml_dtd_even_on_a_healthy_http_response():
     with pytest.raises(PublicBoardError):
         list(adapter.fetch())
     assert not adapter.complete_scan_evidence
+
+
+
+@pytest.mark.parametrize(("offset", "fresh"), [
+    (timedelta(days=-2), False),
+    (timedelta(minutes=5), False),
+    (timedelta(minutes=-3), True),
+])
+def test_recruitee_publication_time_constrains_observed_freshness(offset, fresh):
+    state = {}
+    now = datetime(2026, 12, 8, 12, 30, tzinfo=timezone.utc)
+    prior = now - timedelta(minutes=15)
+    baseline = scan([])
+    observe_scan(state, "Example", list(baseline.fetch()), prior, prior,
+                 complete=baseline.complete_scan_evidence)
+
+    adapter = scan([posting(published_at=(now + offset).isoformat())])
+    jobs = list(adapter.fetch())
+    observe_scan(state, "Example", jobs, now, now,
+                 complete=adapter.complete_scan_evidence)
+    decision = assess_freshness(state, jobs[0], now)
+    assert decision.fresh is fresh
+    if fresh:
+        assert decision.basis == "observed"
