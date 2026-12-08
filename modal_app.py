@@ -1,4 +1,5 @@
 """Native Modal entry point; do not deploy until cutover gates are verified."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import signal
@@ -52,9 +53,31 @@ if endpoint_mode not in ("", "false", "true", "only"):
 openai_mode = os.getenv("JOBBIE_OPENAI_DEPLOY", "false")
 
 
+class _ScanTerminated(SystemExit):
+    pass
+
+
 def _interrupt_scan(signum, _frame):
     """Unwind the scanner's resource stack when Modal terminates the runner."""
-    raise SystemExit(128 + signum)
+    raise _ScanTerminated(128 + signum)
+
+
+@contextmanager
+def _defer_termination():
+    """Finish a writer claim or cleanup before acting on SIGTERM."""
+    interrupted = False
+
+    def remember(_signum, _frame):
+        nonlocal interrupted
+        interrupted = True
+
+    previous_handler = signal.signal(signal.SIGTERM, remember)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous_handler)
+        if interrupted:
+            _interrupt_scan(signal.SIGTERM, None)
 
 
 def _package_source(image):
@@ -108,11 +131,16 @@ if endpoint_mode != "only":
         args = SimpleNamespace(command='run', config='/root/companies.yaml', dry_run=False,
                                database_turso_url=url, database_writers_stopped=True)
         if current_thread() is main_thread():
+            args.defer_termination = _defer_termination
             previous_handler = signal.signal(signal.SIGTERM, _interrupt_scan)
             try:
-                result = main.do_run(args)
-            finally:
-                signal.signal(signal.SIGTERM, previous_handler)
+                try:
+                    result = main.do_run(args)
+                finally:
+                    signal.signal(signal.SIGTERM, previous_handler)
+            except _ScanTerminated:
+                signal.raise_signal(signal.SIGTERM)
+                raise
         else:
             result = main.do_run(args)
         if result != 0:

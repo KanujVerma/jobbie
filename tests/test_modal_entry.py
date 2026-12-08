@@ -232,7 +232,7 @@ def test_scheduled_entry_runs_real_scanner_with_mocked_providers(tmp_path, monke
     db.close()
 
 
-@pytest.mark.parametrize('phase', ['acquired', 'delivery', 'database_write'])
+@pytest.mark.parametrize('phase', ['claim_returned', 'acquired', 'delivery', 'database_write', 'release'])
 def test_scheduled_sigterm_preserves_delivery_fences(tmp_path, phase):
     script = '''
 import signal
@@ -268,23 +268,43 @@ with pytest.MonkeyPatch.context() as patch:
     factory = InterruptedWrite if phase == 'database_write' else sqlite3.Connection
     scan_db = sqlite3.connect(db_path, isolation_level=None, factory=factory)
 
-    class InterruptedAcquire(AtomicState):
+    class InterruptibleState(AtomicState):
+        def _change(self, sql, params):
+            rows = super()._change(sql, params)
+            if phase == 'claim_returned' and sql.startswith('UPDATE atomic_state SET owner=?'):
+                signal.raise_signal(signal.SIGTERM)
+            return rows
+
         def acquire(self):
             super().acquire()
-            signal.raise_signal(signal.SIGTERM)
+            if phase == 'acquired':
+                signal.raise_signal(signal.SIGTERM)
 
-    store_type = InterruptedAcquire if phase == 'acquired' else AtomicState
-    patch.setattr(main, '_local_database', lambda *_: store_type(scan_db))
+        def release(self):
+            if phase == 'release':
+                signal.raise_signal(signal.SIGTERM)
+            super().release()
+
+    patch.setattr(main, '_local_database', lambda *_: InterruptibleState(scan_db))
 
     def interrupt_delivery(*args, **kwargs):
         signal.raise_signal(signal.SIGTERM)
 
-    sender.send_job_alert.side_effect = interrupt_delivery
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    if phase == 'delivery':
+        sender.send_job_alert.side_effect = interrupt_delivery
+    else:
+        sender.send_job_alert.return_value = True
+    redelivered = []
+
+    def runner_handler(signum, _frame):
+        redelivered.append(signum)
+
+    signal.signal(signal.SIGTERM, runner_handler)
     with pytest.raises(SystemExit) as stopped:
         modal_app.run_jobbie.local()
     assert stopped.value.code == 128 + signal.SIGTERM
-    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    assert signal.getsignal(signal.SIGTERM) is runner_handler
+    assert redelivered == [signal.SIGTERM]
     scan_db.close()
 
     with sqlite3.connect(db_path, isolation_level=None) as reopened:
@@ -294,9 +314,13 @@ with pytest.MonkeyPatch.context() as patch:
     if phase == 'database_write':
         assert held
         sender.send_job_alert.assert_not_called()
-    elif phase == 'acquired':
+    elif phase in ('claim_returned', 'acquired'):
         assert not held
         sender.send_job_alert.assert_not_called()
+    elif phase == 'release':
+        assert not held
+        assert state['companies']['Acme']['seen_jobs'][job.id]['alerted'] is True
+        sender.send_job_alert.assert_called_once()
     else:
         assert not held
         assert state['delivery_attempts'][job.url]['status'] == 'uncertain'
