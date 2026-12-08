@@ -19,6 +19,24 @@ TypeSafe's signed-in Playground ran `jev-latest` with the eight questions from `
 
 The model agreed on 20 of 21 hand-labeled dimensions. Median displayed latency was 201 ms, with a range of 151 to 230 ms. The Roboflow model result marked required experience as unknown, while the label treated the unquantified requirements as not stated. Keep this case for calibration because the listing permits new grads and also demands hands-on deployment experience. The sample measures individual dimensions on excerpts. Eligible-job recall, alert relevance, calibration thresholds, the authenticated runtime API path and real alert behavior still need their own verification.
 
+## December 8 complete-posting evaluation
+
+The earlier complete-posting run used six calibration cases and 11 held-out postings, including two positive additions at the same threshold. None of the six candidate thresholds met both targets on calibration. The held-out diagnostic at threshold 0.0 recalled 2 of 3 known-eligible jobs and produced 2 of 2 confirmed-relevant alerts. The missed job was [Scale AI's software engineering new-grad role](https://scale.com/careers/4730836005). Jev classified the fictional candidate's December 2026 graduation as incompatible with a Fall 2026 cohort.
+
+A second held-out batch froze 14 new posting labels before inference. It kept the fictional bachelor's-level profile, `screening-v4`, and diagnostic threshold 0.0. Inputs included complete public posting requirements and location evidence. Jev returned HTTP 200 for all 14 calls and reported `jev-1.14.0`. The run did not exercise publication freshness or delivery. The groups below use the primary role type for each posting.
+
+| Batch or group | Postings | Eligible jobs recalled | Confirmed-relevant would-be alerts |
+| --- | ---: | ---: | ---: |
+| Forward-deployed engineering | 5 | 1/1 | 1/1 |
+| Applied AI | 4 | 1/1 | 1/1 |
+| Early-career software | 5 | 4/4 | 4/5 |
+| New batch | 14 | 6/6 | 6/7 |
+| Both held-out batches | 25 | 8/9 (88.9%) | 8/9 (88.9%) |
+
+Recall counts known-eligible jobs that the screening gate marked hard eligible. Relevance counts relevant labels among all jobs routed to alert. The expanded batch had four unresolved eligibility labels. One of those, [Applied Intuition's new-grad software role](https://jobs.ashbyhq.com/applied/a837cbd6-9fe4-4d74-a2dc-84f602c40694), was routed to alert despite unresolved education and experience equivalency. No known-ineligible job alerted. The combined sample missed both release targets of 95% recall and 90% relevance. It does not qualify Jev for scheduled activation.
+
+The new sample included [C3 AI's forward-deployed new-grad role](https://c3.ai/job-description/8804558002), [Chalk's forward-deployed new-grad role](https://jobs.ashbyhq.com/chalk/927c74a5-1b40-490d-b3be-a29baec4db6f), [Julius AI's new-grad product software role](https://jobs.ashbyhq.com/julius/5e0b677a-f677-44de-93c6-f7848ab5a8e6), and [Strada's new-grad software role](https://jobs.ashbyhq.com/stradahq/626411c6-808e-4eb2-b28d-76f5d88e0af6). A separate supervised runtime probe exercised the mounted provider credentials. See [production status](PRODUCTION.md#screening-and-funding).
+
 ## Historical phase verification
 
 The matrices below record earlier acceptance criteria.
