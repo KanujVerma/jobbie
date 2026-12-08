@@ -78,7 +78,6 @@ class RecruiteeAdapter(BaseAdapter):
                 or not 0 < len(title) <= 4096 or not url
                 or urlsplit(url).path.rstrip("/") != f"/o/{slug}" or urlsplit(url).query):
             raise PublicBoardError("invalid Recruitee offer identity")
-        # Emit one URL per ID even if the provider varies the trailing slash.
         url = f"https://{host}/o/{slug}"
 
         overview, overview_complete = description(offer.findtext("description"), is_html=True)
