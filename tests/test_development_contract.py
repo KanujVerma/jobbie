@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_FILES = {'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'CONTRIBUTING.md', '.cursorrules'}
 DEVELOPMENT_DOCS = {
@@ -19,7 +21,8 @@ AGENT_DIRECTORIES = (
     '.github/PULL_REQUEST_TEMPLATE/', 'docs/agent-prompts/',
 )
 MODEL_OR_AGENT = re.compile(
-    r'\bgpt[- ]?\d|\b(?:sol-loop|claude|codex|gemini|anthropic|chatgpt|openai|cursor|deepseek|grok|qwen)\b',
+    r'\bgpt[- ]?\d|\b(?:claude|codex|gemini|anthropic|chatgpt|openai|cursor|deepseek|grok|qwen)\b'
+    r'|\b(?:opus|sonnet|haiku|terra|fable|sol|luna)\b',
     re.IGNORECASE,
 )
 DEVELOPMENT_SECTION = re.compile(r'^(?:development\b|engineering simplicity\b|execution principles\b)', re.I)
@@ -75,3 +78,11 @@ def test_verification_children_ignore_dotenv_next_to_the_cli(tmp_path):
     environment = runpy.run_path(str(ROOT / 'scripts/verify'))['cli_environment']()
     run = subprocess.run([sys.executable, str(cli)], cwd=scratch, env=environment, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize('instruction', [
+    'Use Opus 4.6 High for every independent review.',
+    'Use Sonnet 4.6 for every implementation pass.',
+])
+def test_provider_guard_detects_bare_model_family_pins(instruction):
+    assert MODEL_OR_AGENT.search(instruction)
