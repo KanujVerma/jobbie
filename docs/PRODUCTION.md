@@ -45,20 +45,20 @@ Four Workday hosts returned new 429s on permitted hourly probes. The other provi
 
 The v11 scanner's first ordinary run loaded 656 cached leads. A separate read-only replay of that image with three previously captured licensed feed responses retained 930 leads across 920 distinct URLs and isolated nine malformed rows. The replay measured zero employer confirmations. [Feed contract](PUBLIC_FEEDS.md)
 
-Two independent Recruitee endpoints returned HTTP 200 after the robots check on December 8. The provider documents the endpoint for published jobs without authentication. Each employer links to its board from its careers page. [Recruitee Careers Site API](https://docs.recruitee.com/reference/offers)
+Two independent Recruitee XML offer feeds returned HTTP 200 after the robots check on December 8. Each employer links to its board from its careers page. The XML listings matched the IDs returned by the JSON API that day. The adapter candidate uses the documented XML feed. The February 10, 2027 Careers Site API token requirement excludes that feed. [Recruitee XML feed](https://support.recruitee.com/en/articles/8213076-faq-api) · [Token scope and deadline](https://docs.recruitee.com/reference/authentication-1)
 
 | Employer | Published listings | Description and requirements available |
 | --- | ---: | ---: |
 | [Constructive Dialogue Institute](https://constructivedialogue.org/careers/) | 4 | 4 |
 | [Aikido Security](https://www.aikido.dev/company/careers) | 76 | 75 |
 
-The existing scanner has no deployed Recruitee adapter. Local replay through the adapter candidate normalized all 80 listings and generated a silent baseline for each board without altering a retained acknowledgement. These are source and local adapter counts. Hosted activation and its first scheduled baseline remain pending. Persimmons' documented public Workable endpoint returned a redirect. Planview, Boeing, and BAE Systems have readable employer pages and still need a verified complete automated source.
+The existing scanner has no deployed Recruitee adapter. Local XML replay through the adapter candidate normalized all 80 listings and generated a silent baseline for each board without altering a retained acknowledgement. These are source and local adapter counts. Hosted activation and its first scheduled baseline remain pending. Persimmons' documented public Workable endpoint returned a redirect. Planview, Boeing, and BAE Systems have readable employer pages and still need a verified complete automated source.
 
 ## Screening and funding
 
 The scanner has a dedicated Jev credential. A supervised hosted probe exercised live Jev and OpenAI Decisions with public job evidence and a fictional profile. It reached Decisions after an injected definitive authentication failure and deferred after an injected ambiguous Jev outcome. The scheduled scanner still selects its attested OpenAI Decisions route. The expanded Jev evaluation missed the release targets. [Screening evaluation](EVALS.md#december-8-complete-posting-evaluation)
 
-The OpenAI account showed an active grant expiring December 24 and a linked ChatGPT subscription benefit. Eligible subscriptions renew their grant with the paid subscription. A successor grant had yet to appear in the credit ledger. Keep the existing restricted credential and confirm that the same API organization receives the next grant. With no available credit, screening defers unresolved jobs. Employer scans and deterministic freshness checks can still run. [OpenAI subscription credit rules](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
+The OpenAI account showed an active grant expiring December 24 and a linked ChatGPT subscription benefit. Eligible subscriptions renew their grant with the paid subscription. A successor grant had yet to appear in the credit ledger. The account showed no paid API billing. Keep billing and auto-recharge off. Verify the mounted credential's validity and project binding separately from the next grant in the same organization. With no available credit, screening defers unresolved jobs. Employer scans and deterministic freshness checks can still run. [OpenAI subscription credit rules](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
 
 Turso database readback established persistence and measured approximately 122 MB of logical database size. The Turso platform rejected the CLI organization lookup without an account login. Verify the current plan, usage, sync bytes, and overage setting with organization access. [Turso login](https://docs.turso.tech/cli/auth/login) · [Organization usage](https://docs.turso.tech/api-reference/organizations/usage)
 
