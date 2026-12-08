@@ -40,7 +40,7 @@ class TestCIWorkflowVerification:
         steps = jobs["test"].get("steps", [])
         step_runs = [s.get("run", "") for s in steps]
         assert any("pytest" in r for r in step_runs), "CI must execute pytest"
-        assert any("main.py validate-config" in r for r in step_runs), "CI must validate configuration"
+        assert any("./scripts/verify" in r for r in step_runs), "CI must run user-flow verification"
 
 
 class TestSchedulerCadenceVerification:

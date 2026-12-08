@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import subprocess
+import sqlite3
+import sys
+import tempfile
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.database_state import DatabaseState
+from src.turso_migration import migrate
+
+
+def main():
+    results = []
+    expected_features = {feature["id"] for feature in json.loads((ROOT / ".verification/feature-map.json").read_text())["features"]}
+    if expected_features != {"config", "review-search", "health", "catalogue", "owner-actions"}:
+        raise RuntimeError("feature map and verification journeys differ")
+    env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TMPDIR') if key in os.environ}
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    with tempfile.TemporaryDirectory(prefix='jobbie-verify-') as temporary:
+        work = Path(temporary)
+        state = work / 'state.json'
+        state.write_text(json.dumps({'version': 2, 'companies': {}, 'alerted_urls': {},
+            'review_queue': {'example': {'company': 'Example', 'title': 'AI Engineer',
+                'url': 'https://example.test/job', 'raw_text': 'PRIVATE_MARKER'}}}))
+        config = work / 'config.yaml'
+        config.write_text(yaml.safe_dump({'defaults': {'state_path': str(state)}, 'filters': {}, 'companies': []}))
+
+        def run(name, args, expected=0):
+            process = subprocess.run([sys.executable, str(ROOT / 'main.py'), *args],
+                                     cwd=work, env=env, text=True, capture_output=True, timeout=60)
+            results.append({'step': name, 'exit_code': process.returncode,
+                            'expected_exit_code': expected, 'stderr': process.stderr})
+            if process.returncode != expected:
+                raise RuntimeError(name + ' returned an unexpected exit code')
+            return process.stdout
+
+        run('validate-config', ['--config', str(ROOT / 'companies.yaml'), 'validate-config'])
+        run('missing-config', ['--config', str(work / 'missing.yaml'), 'validate-config'], 1)
+        before = state.read_bytes()
+        rows = json.loads(run('review-search', ['--config', str(config), 'review-search', '--text', 'engineer']))
+        if len(rows) != 1 or rows[0]['id'] != 'example' or 'PRIVATE_MARKER' in json.dumps(rows):
+            raise RuntimeError('review-search returned unexpected or private data')
+        json.loads(run('health', ['--config', str(config), 'health']))
+        if state.read_bytes() != before:
+            raise RuntimeError('read-only commands changed state')
+        ledger = work / 'owner.sqlite'
+        with sqlite3.connect(ledger) as db:
+            migrate(db, state)
+            DatabaseState.initialize(db)
+        options = ['--database-sqlite', str(ledger), '--database-writers-stopped']
+        search = ['--config', str(config), 'search', 'engineer', *options]
+        if [row['id'] for row in json.loads(run('search', search))] != ['example']:
+            raise RuntimeError('search did not find the retained opportunity')
+        run('feedback', ['--config', str(config), 'feedback', 'example', 'Interesting work', *options])
+        rows = json.loads(run('search-feedback', search))
+        if rows[0]['feedback'] != ['Interesting work']:
+            raise RuntimeError('feedback was not retained')
+        json.loads(run('research', ['--config', str(config), 'research', 'example', *options]))
+        run('skip', ['--config', str(config), 'skip', 'example', *options])
+        if json.loads(run('search-skipped', search)):
+            raise RuntimeError('skipped opportunity remained visible')
+        rows = json.loads(run('search-include-skipped', [*search, '--include-skipped']))
+        if len(rows) != 1 or not rows[0]['skipped']:
+            raise RuntimeError('skipped opportunity could not be recovered')
+        run('apply-conflicting-options', ['apply', 'example', '--confirm-submitted', '--resume', 'unused.pdf'], 2)
+        database = work / 'catalogue.sqlite'
+        run('catalogue-init', ['catalogue', 'init', '--db', str(database)])
+        json.loads(run('catalogue-stats', ['catalogue', 'stats', '--db', str(database)]))
+        missing = work / 'missing.sqlite'
+        run('catalogue-missing', ['catalogue', 'stats', '--db', str(missing)], 1)
+        if missing.exists():
+            raise RuntimeError('read created a catalogue')
+    return results
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps({'ok': True, 'steps': main()}))
+    except Exception as error:
+        print(json.dumps({'ok': False, 'error': str(error)}))
+        sys.exit(1)
