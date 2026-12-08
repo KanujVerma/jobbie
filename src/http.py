@@ -14,7 +14,12 @@ logger = logging.getLogger(__name__)
 
 _RETRY_DELAYS = [1, 2, 4]
 _WORKDAY_PROBE_INTERVAL = 3600
+_RATE_LIMIT_ACTIVE = "Provider rate limit is still active"
 _WORKDAY_HOST = re.compile(r"[a-z0-9][a-z0-9.-]*\.myworkdayjobs\.com")
+
+
+class ProviderHold(requests.RequestException):
+    """A local provider safety decision made before sending a request."""
 
 
 def recover_workday_probe_deadlines(state, companies, now):
@@ -31,7 +36,7 @@ def recover_workday_probe_deadlines(state, companies, now):
         info = saved.get(company.get('name'), {})
         config = company.get('config', {})
         if (not isinstance(info, dict) or not isinstance(config, dict)
-                or info.get('last_error') not in ('HTTP 429', 'RequestException')):
+                or info.get('last_error') not in ('HTTP 429', 'RequestException', _RATE_LIMIT_ACTIVE)):
             continue
         try:
             parsed = urlsplit(config.get('base_url', ''))
@@ -63,7 +68,7 @@ def provider_hold_reason(state: dict, host: str, now: float) -> str | None:
     until = limits.get(host)
     if until is not None and (isinstance(until, bool) or not isinstance(until, (int, float))
                               or not math.isfinite(until) or now < until):
-        return "Provider rate limit is still active"
+        return _RATE_LIMIT_ACTIVE
     return None
 
 
@@ -89,7 +94,7 @@ class HTTPClient:
     def _check_provider_cooldown(self, host: str) -> None:
         reason = provider_hold_reason(self._rate_state, host, time.time())
         if reason is not None:
-            raise requests.RequestException(reason)
+            raise ProviderHold(reason)
 
     def _record_provider_cooldown(self, host: str, delay: float | None) -> None:
         limits = self._rate_state.setdefault("provider_rate_limit_until", {})

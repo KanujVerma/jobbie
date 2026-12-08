@@ -101,6 +101,19 @@ def test_not_modified_is_allowed_only_for_explicit_conditional_get():
     with pytest.raises(requests.HTTPError):client.get('https://example.com/feed',allow_not_modified=True)
 
 
+def test_workday_reports_pending_request_without_another_attempt():
+    from src.adapters.workday import WorkdayAdapter
+
+    host = 'sample.wd1.myworkdayjobs.com'
+    client, session = make_client([])
+    client.configure_rate_limit({'provider_requests_pending': {host: True}}, lambda: None)
+    board = WorkdayAdapter('Sample', {'base_url': 'https://' + host, 'tenant': 'sample', 'site': 'External'}, client)
+
+    assert list(board.fetch()) == []
+    assert board.fetch_errors == ['Provider request outcome is unknown']
+    session.request.assert_not_called()
+
+
 @pytest.mark.parametrize(('headers', 'classification'), [
     ({}, 'missing'),
     ({'Retry-After': 'secret-invalid-value'}, 'invalid'),

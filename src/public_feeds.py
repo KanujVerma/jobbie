@@ -371,26 +371,37 @@ def fetch_feed(source, state, *, http=None, now=None, allow_network=True):
                     continue
                 raise ValueError('feed lead URL is unsafe or missing')
             canonical=canonical_job_url(url)
-            identifier=field('id')
+            identifier = field('id')
             if identifier is not None:
-                if isinstance(identifier,bool) or not isinstance(identifier,(str,int)):raise ValueError('invalid source ID')
-                identifier=_text(str(identifier),128)
+                if type(identifier) not in (str, int):
+                    raise ValueError('invalid source ID')
+                identifier = _text(str(identifier), 128)
             identity=identifier or hashlib.sha256(canonical.encode()).hexdigest()
-            req=_text(str(field('official_req_id')),128) if field('official_req_id') is not None else None
-            title,location=_text(field('title')),_text(field('location'))
+            try:
+                req = _text(str(field('official_req_id')), 128) if field('official_req_id') is not None else None
+                employer = _text(field('company'), 160)
+                title, location = _text(field('title')), _text(field('location'))
+            except ValueError:
+                if source['format'] != 'csv':
+                    raise
+                if identity in seen:
+                    raise ValueError('conflicting feed source ID') from None
+                seen[identity] = None
+                report['invalid_count'] += 1
+                continue
             posted=field('posted_at');calendar=None
             if isinstance(posted,str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}',posted):
                 from datetime import date
                 try:calendar=date.fromisoformat(posted).isoformat()
                 except ValueError:pass
             instant=_time(posted)
-            fingerprint=(canonical,_text(field('company'),160),req,title,location,instant,calendar)
+            fingerprint=(canonical,employer,req,title,location,instant,calendar)
             if identity in seen:
                 if seen[identity]!=fingerprint:raise ValueError('conflicting feed source ID')
                 report['duplicate_count']+=1;continue
             seen[identity]=fingerprint
             leads.append(FeedLead(lead_id=f'{sid}:{identity}',source_id=sid,source_url=endpoint,
-                source_record_id=identifier,employer=fingerprint[1],title=title,
+                source_record_id=identifier,employer=employer,title=title,
                 location=location,url=url,observed_at=now,source_blob_sha256=digest,
                 feed_updated_at=updated,reported_posted_at=instant,reported_posted_date=calendar,official_req_id=req,
                 rights_metadata={'status':rights['status'],'url':rights['url'],'basis':rights['basis'],

@@ -639,14 +639,6 @@ def mark_alerted(jobs: list[Job], company: str, state: dict) -> None:
             seen_jobs[job.id].pop("cap_suppressed", None)
 
 
-def mark_cap_suppressed(jobs: list[Job], company: str, state: dict) -> None:
-    """Mark jobs silenced by max_alerts_per_run cap. They will retry next run."""
-    seen_jobs = state["companies"].get(company, {}).get("seen_jobs", {})
-    for job in jobs:
-        if job.id in seen_jobs:
-            seen_jobs[job.id]["cap_suppressed"] = True
-
-
 def update_last_checked(company: str, state: dict, now: datetime) -> None:
     """Update last_checked_at for company. Creates the company entry if missing. now must be tz-aware."""
     if now.tzinfo is None:

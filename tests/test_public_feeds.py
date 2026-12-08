@@ -156,6 +156,28 @@ def test_csv_source_preserves_unverified_posting_date_and_skips_bad_url():
     assert leads[0].employer_posted_at is None and leads[0].confirmation_status=='lead'
 
 
+def test_csv_oversized_location_keeps_other_attributed_leads():
+    oversized = 'City, CA; ' * 100
+    data = ('job_id,company,title,locations,posted,apply_url\n'
+            '1,Example Labs,AI Engineer,US,2026-12-03,https://example.com/jobs/1\n'
+            f'2,Other,Engineer,"{oversized}",2026-12-03,https://example.com/jobs/2\n'
+            '3,Example Labs,Software Engineer,US,2026-12-03,https://example.com/jobs/3\n').encode()
+    http = MagicMock()
+    http.get.return_value = MagicMock(status_code=200, headers={'ETag': '"v1"'},
+                                     iter_content=MagicMock(return_value=[data]))
+    cfg = load_manifest('public-feeds.yaml')[0]
+    state = {}
+    now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+
+    leads, report = fetch_feed(cfg, state, http=http, now=now)
+
+    assert report['status'] == 'partial' and report['invalid_count'] == 1
+    assert report['returned_count'] == 2
+    assert [lead.source_record_id for lead in leads] == ['1', '3']
+    assert all(lead.confirmation_status == 'lead' and lead.employer_posted_at is None for lead in leads)
+    assert state[cfg['id']]['cached_invalid_count'] == 1
+
+
 def test_csv_duplicate_header_is_rejected():
     data=b'id,id,url\n1,2,https://example.com/jobs/1\n'
     http=MagicMock()
@@ -164,6 +186,25 @@ def test_csv_duplicate_header_is_rejected():
                format='csv',rows_key=None,owner_approval=None)
     leads,report=fetch_feed(cfg,{},http=http,now=NOW)
     assert not leads and report['status']=='failed'
+
+
+@pytest.mark.parametrize('malformed_first', [False, True])
+def test_csv_malformed_row_cannot_hide_conflicting_source_id(malformed_first):
+    oversized = 'City, CA; ' * 100
+    rows = ['1,Example Labs,Engineer,US,2026-12-03,https://example.com/jobs/1\n',
+            f'1,Example Labs,Engineer,"{oversized}",2026-12-03,https://example.com/jobs/2\n']
+    if malformed_first:
+        rows.reverse()
+    data = ('job_id,company,title,locations,posted,apply_url\n' + ''.join(rows)).encode()
+    http = MagicMock()
+    http.get.return_value = MagicMock(status_code=200, headers={}, iter_content=MagicMock(return_value=[data]))
+    cfg = load_manifest('public-feeds.yaml')[0]
+    state = {}
+
+    leads, report = fetch_feed(cfg, state, http=http, now=datetime(2026, 12, 8, tzinfo=timezone.utc))
+
+    assert not leads and report['status'] == 'failed'
+    assert 'cached_leads' not in state[cfg['id']]
 
 
 def test_unchanged_feed_reuses_cached_unverified_leads_and_etag():

@@ -1,6 +1,27 @@
-# Phase verification archive
+# Screening evaluation and phase verification
 
-For current verification, see the [development checks](MAINTENANCE.md). The phase matrices below record earlier acceptance criteria.
+See [development checks](MAINTENANCE.md) for CI and [production status](PRODUCTION.md) for hosted evidence.
+
+## December 8 Jev exploratory evaluation
+
+TypeSafe's signed-in Playground ran `jev-latest` with the eight questions from `screening-v4`. Inputs were factual excerpts from public postings and a fictional bachelor-level candidate profile. No production candidate facts or ledger data were sent. The two initial cases with incorrect or missing source locations were rerun against the verified location and excluded from the scored results.
+
+| Posting | Labeled dimensions matched | Displayed latency |
+| --- | ---: | ---: |
+| [Stripe new-grad software engineer, Taipei](https://stripe.com/careers/listing/software-engineer-new-grad/8202299) | 4/4 | 230 ms |
+| [Roblox early-career software engineer](https://careers.roblox.com/jobs/8072244) | 2/2 | 209 ms |
+| [Visa new-grad associate product manager](https://visa.wd5.myworkdayjobs.com/en-US/Visa_Early_Careers/job/US---Foster-City-CA/Associate-Product-Manager--APM---New-College-Graduate-Rotational-Program--2027_REF088600W-2) | 2/2 | 171 ms |
+| [Roboflow forward deployed engineer](https://www.ycombinator.com/companies/roboflow/jobs/VaMFHs6-forward-deployed-engineer) | 4/5 | 201 ms |
+| [Palantir UK government new-grad forward deployed engineer](https://jobs.lever.co/palantir/b4aa51a2-bc43-4d67-bf55-12db7feefb3a) | 2/2 | 155 ms |
+| [Databricks data science internship](https://www.databricks.com/company/careers/open-positions) | 2/2 | 207 ms |
+| [Microsoft principal Copilot engineer, archived capture](../tests/fixtures/eightfold_pcsx_microsoft.json) | 1/1 | 151 ms |
+| [EggNest.ai AI consultant, Colorado](https://www.eggnest.ai/hubfs/Job%20Descriptions/EggNest.ai%20AI%20Consultant%20Job%20Description%2020JAN2026.pdf) | 3/3 | 201 ms |
+
+The model agreed on 20 of 21 hand-labeled dimensions. Median displayed latency was 201 ms, with a range of 151 to 230 ms. The Roboflow model result marked required experience as unknown, while the label treated the unquantified requirements as not stated. Keep this case for calibration because the listing permits new grads and also demands hands-on deployment experience. The sample measures individual dimensions on excerpts. Eligible-job recall, alert relevance, calibration thresholds, the authenticated runtime API path and real alert behavior still need their own verification.
+
+## Historical phase verification
+
+The matrices below record earlier acceptance criteria.
 
 ## Evidence levels
 - `SPECIFIED`: docs only.

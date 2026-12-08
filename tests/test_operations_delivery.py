@@ -1,5 +1,7 @@
 from unittest.mock import Mock
 
+import pytest
+
 from src.health import publish_operations
 from src.notifier import DeliveryUncertain
 
@@ -39,6 +41,31 @@ def test_rejected_notice_can_be_retried():
     report(ops, sender)
     assert sender.send_operations.call_count == 2
     assert "pending" not in ops
+
+
+def test_execution_gap_notice_describes_the_checkpoint_it_measures():
+    ops = {}
+    sender = Mock()
+    sender.send_operations.return_value = True
+
+    publish_operations(sender, ops, {'per_adapter_breakdown': {}, 'scheduler_gap_detected': True,
+                                    'alert_failure_count': 0, 'alert_success_count': 0}, {}, lambda: None)
+
+    sender.send_operations.assert_called_once_with('Jobbie operations update', 'Gap since last scanner heartbeat')
+    assert ops['reported'] == ['Scanner start delayed']
+
+
+@pytest.mark.parametrize('state_key', ['reported', 'pending'])
+def test_execution_gap_preserves_deduplication_of_existing_notices(state_key):
+    ops = {state_key: ['Scanner start delayed']}
+    sender, persist = Mock(), Mock()
+
+    publish_operations(sender, ops, {'per_adapter_breakdown': {}, 'scheduler_gap_detected': True,
+                                    'alert_failure_count': 0, 'alert_success_count': 0}, {}, persist)
+
+    sender.send_operations.assert_not_called()
+    persist.assert_not_called()
+    assert ops == {state_key: ['Scanner start delayed']}
 
 
 def test_scanner_sends_job_and_operational_messages_to_distinct_destinations(tmp_path, monkeypatch):

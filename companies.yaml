@@ -7,7 +7,6 @@ defaults:
   rocketlist_discovery: true
   startup_portfolio_discovery: true
   timezone: America/Los_Angeles
-  max_alerts_per_run: 25
   first_seen_ttl_days: 180
   # How long a company may return zero postings before the bot reports it as dead.
   # A patience window, not a schedule — the cron cadence is unchanged. Any single

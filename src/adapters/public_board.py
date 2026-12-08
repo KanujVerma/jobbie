@@ -20,7 +20,7 @@ import requests
 from bs4 import BeautifulSoup
 from bs4.element import Comment, Declaration, Doctype, ProcessingInstruction
 
-from src.http import HTTPClient
+from src.http import HTTPClient, ProviderHold
 from src.models import CompensationRange
 
 logger = logging.getLogger(__name__)
@@ -134,6 +134,8 @@ def read_public_json(http: HTTPClient, endpoint: str, params: dict | None = None
             shape = "object" if expected_type is dict else "array"
             raise PublicBoardError(f"public board response must be a JSON {shape}")
         return payload
+    except ProviderHold as error:
+        raise PublicBoardError(str(error)) from None
     except (requests.RequestException, ValueError) as error:
         # Do not include source response text, headers, query credentials, or HTML in logs.
         if isinstance(error, requests.HTTPError) and error.response is not None:

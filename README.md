@@ -2,15 +2,13 @@
 
 **Personal, Discord-first new-grad job search assistant.** Canonical repository: [KanujVerma/jobbie](https://github.com/KanujVerma/jobbie).
 
-> **Requirements:** [SPEC.md](SPEC.md) · **Development:** [AGENTS.md](AGENTS.md). The deployed bot remains the existing GitHub Actions scanner; changes on a development branch are not a production deployment.
+Read the [product requirements](SPEC.md), [development instructions](AGENTS.md) and [production status](docs/PRODUCTION.md).
 
-## Working functionality
-- Python 3.12 job monitors for 18 configured employer sources, 16 enabled and 2 disabled; scheduled by best-effort GitHub Actions plus manual dispatch.
-- Tri-state role filter (`eligible`, `needs_review`, `excluded`) focused on full-time US entry/new-grad roles; internships/co-ops excluded from normal alerts. Degree/experience interpretation remains rule-based, not a guarantee of suitability.
-- Original-company `NETWORK PRIORITY` star displayed on eligible jobs. A network connection is NOT a confirmed referral; every original source defaults to `referral_status: unconfirmed`.
-- Discord outbound webhooks, company/source health records, a local review queue, versioned seen-job history and canonical URL deduplication. Historical backfill and unverified review digests are not sent as job alerts.
-- Automated regression tests on PRs and main via `.github/workflows/test.yml`.
-- **P1-E corrected** bachelor's degree/tenure pathways (PR #18); its historical post-merge run is [Actions #42698015121](https://github.com/KanujVerma/jobbie/actions/runs/42698015121). That run had 0 eligible matches, so it proves pipeline execution, not job relevance or Discord alert delivery.
+## Job discovery and screening
+
+- Jobbie configures 22 active source entries and keeps two historical entries disabled in `companies.yaml`.
+- The hosted scanner uses deterministic freshness and deduplication checks before semantic screening. Its configured fallback is OpenAI Decisions. The screening order starts with Jev when its credential and policy validation are configured.
+- Network priority ranks eligible jobs and keeps referral status unconfirmed. Job alerts require demonstrated freshness and a confirmed delivery updates the ledger.
 
 Search locally held opportunities with `python main.py review-search --text "engineer"`.
 Results need review and may be older than 24 hours; they are not alerts. Add
@@ -63,19 +61,16 @@ alerts channel with up to three recent, eligible near matches and the evidence f
 Tap a work-type or employer button on the private reply to see more eligible matches. Undo is available on the confirmation. Jobbie reads the last saved scan and checks freshness again when invoked.
 
 ## Actual deployment and cadence
-- Monitor: `.github/workflows/job-alerts.yml` uses a scheduled 15-minute cron expression and `workflow_dispatch`.
-- **This does not mean it runs every 15 minutes.** Observed gaps have reached many hours. No near-real-time or SLA claim is justified.
-- Production job history: `state/seen_jobs.json`. **Never delete or reset it to force new alerts**; that risks lost history or spam. Follow [Operations](docs/OPERATIONS.md) for safe migration, rollback and diagnostic procedures.
-- Diagnostics distinguish a failed fetch (e.g. Plaid Lever 404) from a genuinely empty source. Source outages should not stop other company checks.
-- Jobbie sends Discord webhooks. Application preparation, résumé tailoring and recording confirmed submissions run in the local CLI.
+
+Modal schedules the production scanner every 15 minutes. Turso holds the authoritative job and delivery history. The old GitHub Actions scanner is disabled and `state/seen_jobs.json` is a historical snapshot. See the dated [production status](docs/PRODUCTION.md) for observed cadence, coverage and delivery evidence and [operations](docs/OPERATIONS.md) for recovery rules.
 
 ## Current development
 
-[SPEC.md](SPEC.md) defines the current product and architecture. Earlier phase plans in `docs/` are historical and do not override it. The candidate includes a guarded Turso ledger, model screening and a Modal entry point; they are not yet deployed. Safe migration of existing delivery history, live screening quality, billing controls and the hosted end-to-end path need verification before activation. The existing GitHub schedule remains in place until a replacement is verified.
+Current requirements are in [SPEC.md](SPEC.md). Development and CI use isolated state for [verification](docs/MAINTENANCE.md). Consult the production record before using any historical phase procedure.
 
 Keep credentials, personal profile data and webhook URLs outside this public repository. Do not reset delivery history or send unapproved applications or outreach.
 
-The candidate screening runtime requires each enabled provider's `JOBBIE_*_VALIDATED` flag to be `true` and its corresponding `JOBBIE_*_VALIDATED_POLICY` value to match the current `POLICY` in `src/screening_gate.py` (for example, `JOBBIE_JEV_VALIDATED_POLICY`). Decisions, Responses and reasoning each require their own policy value. Set these only after validating that provider against the current contract; a policy value is an operator attestation, not proof of screening quality. Jev calibration and the other runtime and deployment prerequisites still apply.
+The screening runtime requires each enabled provider's `JOBBIE_*_VALIDATED` flag and a matching `JOBBIE_*_VALIDATED_POLICY` value from `src/screening_gate.py`. Decisions, Responses and reasoning each require their own attestation. Jev also needs a calibrated confidence threshold. Verify provider quality before setting these values.
 
 ### Search and annotate retained opportunities
 
@@ -138,7 +133,7 @@ private ledger and stops the model run on failed validation, a cooldown, or an i
 Add `--profile-file /private/profile.json` to include supplied facts for form filling. CLI output
 can contain private information. These commands prepare files locally and stop before submission.
 
-For separate Discord destinations, configure the existing job webhook for `#job-alerts` and `DISCORD_OPS_WEBHOOK_URL` for `#jobbie-ops`. Full live scans group source failures, prolonged empty results, scheduler gaps and job-delivery problems into a change report. Repeated identical conditions stay quiet. A later confirmed job delivery clears a delivery problem. Dry runs do not send operational notices.
+For separate Discord destinations, configure the existing job webhook for `#job-alerts` and `DISCORD_OPS_WEBHOOK_URL` for `#jobbie-ops`. Full live scans group source failures, prolonged empty results, gaps between scanner heartbeats and job-delivery problems into a change report. Repeated identical conditions stay quiet. A later confirmed job delivery clears a delivery problem. Dry runs suppress operational notices.
 
 A research import also refreshes the original Discord job alert when the private ledger has its message receipt and the matching Discord app or job webhook is configured. Only the employer-reported product and interview fields are displayed there. Unchanged fields require no Discord request. Use `jobbie research "$job_id" --update-alert` with the same database options to reconcile an edit. Historical alerts without message IDs remain available in Jobbie's research view.
 
