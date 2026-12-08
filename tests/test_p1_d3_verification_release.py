@@ -32,7 +32,7 @@ class TestCIWorkflowVerification:
         assert "push" in triggers
         assert "pull_request" in triggers
         assert "main" in triggers["push"].get("branches", [])
-        assert "main" in triggers["pull_request"].get("branches", [])
+        assert triggers["pull_request"] is None, "CI must also run on PRs stacked on feature branches"
 
         # Jobs and steps
         jobs = parsed.get("jobs", {})

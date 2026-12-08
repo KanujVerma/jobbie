@@ -16,13 +16,19 @@ from src.database_state import DatabaseState
 from src.turso_migration import migrate
 
 
+def cli_environment() -> dict[str, str]:
+    env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TMPDIR') if key in os.environ}
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    env['PYTHON_DOTENV_DISABLED'] = '1'
+    return env
+
+
 def main():
     results = []
     expected_features = {feature["id"] for feature in json.loads((ROOT / ".verification/feature-map.json").read_text())["features"]}
     if expected_features != {"config", "review-search", "health", "catalogue", "owner-actions"}:
         raise RuntimeError("feature map and verification journeys differ")
-    env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TMPDIR') if key in os.environ}
-    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    env = cli_environment()
     with tempfile.TemporaryDirectory(prefix='jobbie-verify-') as temporary:
         work = Path(temporary)
         state = work / 'state.json'

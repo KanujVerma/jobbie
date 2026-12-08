@@ -1,6 +1,6 @@
-# Jobbie agent router
+# Jobbie
 
-- Read `SPEC.md` for current requirements and development model settings.
-- Read `README.md` for setup and user commands.
-- Run `./scripts/verify` with the development dependencies installed.
-- Run `pytest -q` for the full local regression suite.
+- Setup and commands in [README.md](README.md).
+- Product requirements in [SPEC.md](SPEC.md).
+- Run `./scripts/verify` and `pytest -q`.
+- See the [rule-to-enforcement table](docs/MAINTENANCE.md#rule-to-enforcement).

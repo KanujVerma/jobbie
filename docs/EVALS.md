@@ -50,7 +50,7 @@ At least 20 sourced company facts, zero guessed business contacts, no unsolicite
 - Do not claim uptime/SLA. Record actual delay distribution, missing checks, source errors and fallback behavior.
 
 ## Mandatory PR evidence template
-`Base SHA:`, `Head SHA:`, `Files changed:`, `Reproduced behavior:`, `Tests (command / result):`, `Coverage (fixtures / live):`, `External source URLs/time:`, `Privacy review:`, `Known unknowns:`, `Rollout / rollback:`, `Codex review status / resolved findings:`, `Release gate status:`.
+`Base SHA:`, `Head SHA:`, `Files changed:`, `Reproduced behavior:`, `Tests (command / result):`, `Coverage (fixtures / live):`, `External source URLs/time:`, `Privacy review:`, `Known unknowns:`, `Rollout / rollback:`, `Independent review status / resolved findings:`, `Release gate status:`.
 
 No PR merges solely because an LLM or README says tests passed.
 

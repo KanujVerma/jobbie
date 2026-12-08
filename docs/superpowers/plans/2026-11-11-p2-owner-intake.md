@@ -13,7 +13,7 @@ Steps/tests first:
 2. Alias/canonical-name/source-ID collision checks against all existing enabled/disabled entries; no auto-merge or roster mutation.
 3. Typed ownership/permission provenance, supported ATS/board consistency and denied/missing evidence; no network until permitted and no arbitrary fetch. Fixture-backed actual adapter health/listing normalization, 403/404/429, empty/error distinction and no activation. Preserve meaningful requested scope and unknowns.
 4. End-to-end CLI/form/request/evidence/proposal round trip and hashes proving production config/state unchanged; no sender imported/constructed/called by intake.
-5. Full pytest/config/compileall/docs continuity, permitted public provider smoke and no-webhook normal dry-run with hashes. Sol-loop, real PR, exact-head CI/hosted review then authorized merge. Preserve queued CI handles; no bypass or timer-based restart.
+5. Full pytest/config/compileall/docs continuity, permitted public provider smoke and no-webhook normal dry-run with hashes. Independent review, real PR, exact-head CI/hosted review then authorized merge. Preserve queued CI handles; no bypass or timer-based restart.
 
 Migrations: none. Rollback removes the CLI/form/helper and preserves original polling/config/state; all proposals remain disabled documents. Activation is a separate owner-approved reviewed PR with exact source/role/location, source-revision baseline (requires merged source guard), initial-volume/dedup/rollback proof. No activation command in this capability. Missing activation approval does not block feeds/catalogue implementation.
 

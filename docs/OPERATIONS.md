@@ -2,22 +2,7 @@
 
 **Currently: Phase 1 implemented on the original GitHub Actions + Discord webhook architecture.** See [STATUS.md](STATUS.md) for precise code and live confidence. Phase 2+ private/cloud services are NOT deployed merely because their design is documented.
 
-## Pre-flight each coding session
-1. Confirm repo actual identity with `gh repo view` or GitHub API, default branch and HEAD; rename status at `docs/RENAME.md`.
-2. Check open PRs and recent workflow runs; state auto-commits can move main during work.
-3. Read `AGENTS.md`, `docs/DECISIONS.md`, current phase, tests, `companies.yaml`, workflow, active adapters.
-4. Reproduce relevant issue using dry-run fixture, not live outgoing traffic. Record exactly which tools/credentials are available; never guess.
-5. Work on branch, use commit SHA lease or rebase before merge if main advanced.
-
-## Current local commands
-`python3 -m venv .venv`
-`source .venv/bin/activate`
-`pip install -r requirements-dev.txt`
-`python main.py validate-config`
-`python main.py needs-browser`
-`python main.py run --dry-run --verbose`
-`python main.py run --company Microsoft --dry-run --verbose`
-`pytest -q`
+For local setup and verification, follow [AGENTS.md](../AGENTS.md).
 
 Run `python main.py test-discord` ONLY with owner's configured webhook/approved test destination. It posts an actual Discord message. Use real `python main.py run` only after first-run/backfill behavior and state backup are understood. Never paste webhook URL in terminal logs/issues.
 
@@ -81,7 +66,6 @@ Every new provider/feature behind flag and isolated from legacy polling. P2 cata
 - Merged source change [PR #18](https://github.com/KanujVerma/jobbie/pull/18) `9c9365ae5f3d936b20fc8a90c7ac22a5e0c6ff42`; [CI run #42329594922](https://github.com/KanujVerma/jobbie/actions/runs/42329594922) 716 passing tests on equivalent source, Codex review completed with no findings.
 - A source merge and green tests are not evidence of a post-merge live job alert. Observe next scheduled run and compare its job classification + webhook confirmations before updating `STATUS.md` or marking P1E `LIVE_VERIFIED`.
 - For safe backfill auditing: never run `--rerun-backfill` on production merely to prove it works; use a private copy of state with synthetic fixtures and explicit dry-run first. The real production state is an append-only operational record; never delete/reinitialize.
-- For future changes, update `docs/HANDOFF.md`, `docs/STATUS.md` and `docs/RELEASE_LOG.md` **in every functional PR**. CI enforces these files were touched. After deployment record actual run ID, not only mock test counts.
 
 ## Live source and outage distinctions
 - Plaid Lever has returned an HTTP 404 (failed source). Label it failed; do not claim the employer has no open jobs.

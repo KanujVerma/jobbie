@@ -1,9 +1,18 @@
-# Documentation and delivery
+# Development checks
 
-`SPEC.md` is the current product specification and `AGENTS.md` contains the current development rules. Historical phase documents, handoffs, and release logs provide context, not proof of current behavior or additional release gates. Inspect the code, current GitHub state, and external service state when needed.
+Use the operator-configured provider for development and review. Update the canonical docs when a change affects their accuracy. Report live evidence separately from fixture and CI results.
 
-Update documentation when a change makes it inaccurate or when a durable decision or operational procedure needs to be recorded. Do not require three handoff edits on every functional change. The existing `scripts/check_handoff_docs.py` and its tests are historical; `.github/workflows/test.yml` does not invoke the script.
+## Rule to enforcement
 
-Run relevant local checks as the primary verification gate. Run applicable CI asynchronously for the exact revision and report its actual status; pending or failed remote CI does not replace local verification or automatically block a merge. Record meaningful results, risks, and remaining blockers in the pull request. Preserve delivery history, privacy, and existing runtime safeguards during migration. A synthetic test does not establish live deployment or production behavior.
-
-Resolve major review findings before merging; never merge unresolved P0 privacy, consent, or data-loss issues. Respect applicable repository protections and required approvals.
+| Rule | Enforcement |
+| --- | --- |
+| Contributor instructions are provider-neutral. The root instructions point to the verification command and this table. | [Development contract tests](../tests/test_development_contract.py) |
+| Routine CI runs local verification, comment checks and regressions, including on stacked PRs. | [Tests workflow](../.github/workflows/test.yml) and [workflow contract](../tests/test_p1_d3_verification_release.py) |
+| Added Python comments use a short invariant with a test path or protocol URL. | [Comment check](../scripts/check_comments.py) and [rename regression](../tests/test_check_comments.py) |
+| Verification runs real CLI commands with temporary state and without loading checkout environment files. | [Verification command](../scripts/verify), [feature map](../.verification/feature-map.json) and [environment regression](../tests/test_development_contract.py) |
+| Initial or incomplete source scans cannot prove freshness. Recheck freshness before sending or retrying. | [Freshness runtime](../tests/test_freshness_runtime.py) and [delivery freshness](../tests/test_strict_alert_freshness.py) |
+| Preserve delivery acknowledgements. Ambiguous outcomes block repeat delivery. | [Database state](../tests/test_database_state.py) and [delivery uncertainty](../tests/test_delivery_uncertainty.py) |
+| Unknown source permission or ownership prevents live probes or activation. Provider holds apply during discovery. | [Company intake](../tests/test_company_intake.py), [feed rights](../tests/test_public_feeds.py) and [discovery](../tests/test_auto_discovery.py) |
+| Network preference cannot establish eligibility. | [Eligibility fixtures](../tests/test_eligibility.py) and [screening gate](../tests/test_screening_gate.py) |
+| Preparation leaves submission to the owner. Recording a confirmed submission is idempotent. | [Application CLI](../tests/test_application_cli.py) and [form review](../tests/test_application_autofill.py) |
+| Failed delivery logs omit webhook credentials and response bodies. | [Reliability regressions](../tests/test_p2_reliability.py) |
