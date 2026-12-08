@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock
 from xml.etree import ElementTree as ET
 
@@ -197,3 +198,33 @@ def test_recruitee_slug_change_cannot_make_a_previous_offer_fresh():
     updated, new = jobs
     assert not assess_freshness(state, updated, current).fresh
     assert assess_freshness(state, new, current).basis == "observed"
+
+
+
+def test_recruitee_reused_slug_cannot_inherit_another_offers_freshness():
+    state = {}
+    start = datetime(2026, 12, 8, 12, 30, tzinfo=timezone.utc)
+    empty = scan([])
+    observe_scan(state, "Example", list(empty.fetch()), start, start,
+                 complete=empty.complete_scan_evidence)
+
+    original = scan([
+        posting(title="Talent pool", published_at=(start - timedelta(days=2)).isoformat()),
+        posting(id=13, title="Talent pool", slug="reused", published_at=None,
+                careers_url="https://example.recruitee.com/o/reused"),
+    ])
+    first = start + timedelta(minutes=15)
+    observe_scan(state, "Example", list(original.fetch()), first, first,
+                 complete=original.complete_scan_evidence)
+
+    edited = scan([
+        posting(slug="reused", published_at=None, careers_url="https://example.recruitee.com/o/reused"),
+        posting(id=14, slug="new", published_at=None, careers_url="https://example.recruitee.com/o/new"),
+    ])
+    now = first + timedelta(minutes=15)
+    jobs = list(edited.fetch())
+    observe_scan(state, "Example", jobs, now, now, complete=edited.complete_scan_evidence)
+    reused, new = jobs
+    assert not assess_freshness(state, reused, now).fresh
+    assert not assess_freshness(state, SimpleNamespace(url=reused.url), now).fresh
+    assert assess_freshness(state, new, now).basis == "observed"
