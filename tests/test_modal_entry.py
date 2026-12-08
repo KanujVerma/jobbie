@@ -232,6 +232,112 @@ def test_scheduled_entry_runs_real_scanner_with_mocked_providers(tmp_path, monke
     db.close()
 
 
+@pytest.mark.parametrize('phase', ['claim_returned', 'acquired', 'delivery', 'database_write', 'release'])
+def test_scheduled_sigterm_preserves_delivery_fences(tmp_path, phase):
+    script = '''
+import signal
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+import modal_app
+from src.atomic_state_prototype import AtomicState
+from tests.test_delivery_uncertainty import setup_run
+
+with pytest.MonkeyPatch.context() as patch:
+    directory, phase = Path(sys.argv[1]), sys.argv[2]
+    main, source, job, sender, _ = setup_run(directory, patch)
+    patch.setenv('JOBBIE_CUTOVER_READY', 'true')
+    patch.setenv('JOBBIE_LEGACY_WRITERS_STOPPED', 'true')
+    patch.setenv('TURSO_DATABASE_URL', 'libsql://example.turso.io')
+    db_path = directory / 'ledger.db'
+
+    class InterruptedWrite(sqlite3.Connection):
+        def execute(self, sql, params=()):
+            cursor = super().execute(sql, params)
+            if sql.startswith('UPDATE atomic_state SET revision=revision+1'):
+                cursor.fetchall()
+                signal.raise_signal(signal.SIGTERM)
+            return cursor
+
+    with sqlite3.connect(db_path, isolation_level=None) as db:
+        AtomicState.initialize_from_legacy(db, source)
+    db.close()
+    factory = InterruptedWrite if phase == 'database_write' else sqlite3.Connection
+    scan_db = sqlite3.connect(db_path, isolation_level=None, factory=factory)
+
+    class InterruptibleState(AtomicState):
+        def _change(self, sql, params):
+            rows = super()._change(sql, params)
+            if phase == 'claim_returned' and sql.startswith('UPDATE atomic_state SET owner=?'):
+                signal.raise_signal(signal.SIGTERM)
+            return rows
+
+        def acquire(self):
+            super().acquire()
+            if phase == 'acquired':
+                signal.raise_signal(signal.SIGTERM)
+
+        def release(self):
+            if phase == 'release':
+                signal.raise_signal(signal.SIGTERM)
+            super().release()
+
+    patch.setattr(main, '_local_database', lambda *_: InterruptibleState(scan_db))
+
+    def interrupt_delivery(*args, **kwargs):
+        signal.raise_signal(signal.SIGTERM)
+
+    if phase == 'delivery':
+        sender.send_job_alert.side_effect = interrupt_delivery
+    else:
+        sender.send_job_alert.return_value = True
+    redelivered = []
+
+    def runner_handler(signum, _frame):
+        redelivered.append(signum)
+
+    signal.signal(signal.SIGTERM, runner_handler)
+    with pytest.raises(SystemExit) as stopped:
+        modal_app.run_jobbie.local()
+    assert stopped.value.code == 128 + signal.SIGTERM
+    assert signal.getsignal(signal.SIGTERM) is runner_handler
+    assert redelivered == [signal.SIGTERM]
+    scan_db.close()
+
+    with sqlite3.connect(db_path, isolation_level=None) as reopened:
+        state, _ = AtomicState(reopened).load()
+        held, = reopened.execute('SELECT owner IS NOT NULL FROM atomic_state').fetchone()
+    reopened.close()
+    if phase == 'database_write':
+        assert held
+        sender.send_job_alert.assert_not_called()
+    elif phase in ('claim_returned', 'acquired'):
+        assert not held
+        sender.send_job_alert.assert_not_called()
+    elif phase == 'release':
+        assert not held
+        assert state['companies']['Acme']['seen_jobs'][job.id]['alerted'] is True
+        sender.send_job_alert.assert_called_once()
+    else:
+        assert not held
+        assert state['delivery_attempts'][job.url]['status'] == 'uncertain'
+        retry_db = sqlite3.connect(db_path, isolation_level=None)
+        patch.setattr(main, '_local_database', lambda *_: AtomicState(retry_db))
+        assert modal_app.run_jobbie.local() is None
+        assert sender.send_job_alert.call_count == 1
+        assert retry_db.execute('SELECT owner FROM atomic_state').fetchone() == (None,)
+        retried_state, _ = AtomicState(retry_db).load()
+        assert retried_state['delivery_attempts'][job.url] == state['delivery_attempts'][job.url]
+        retry_db.close()
+'''
+    result = subprocess.run([sys.executable, '-c', script, str(tmp_path), phase],
+                            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, f'{result.returncode}: {result.stdout}{result.stderr}'
+
+
 def test_local_entry_does_not_probe_inaccessible_root(monkeypatch):
     import main
     import modal_app

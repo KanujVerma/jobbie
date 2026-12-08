@@ -52,9 +52,19 @@ from src.public_feeds import collect_feeds, confirm_lead, build_official_index
 from src.catalogue_cli import add_catalogue_parser, cmd_catalogue
 from src.catalogue_shadow import ShadowBridge
 from src.catalogue_operations import add_shadow_parser, cmd_shadow
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 
 _SOURCE_REVIEW_PREFIX = "source eligibility: needs_review: "
+
+
+class _ScanResources(ExitStack):
+    def __init__(self, defer_termination):
+        super().__init__()
+        self.defer_termination = defer_termination
+
+    def __exit__(self, *exception):
+        with self.defer_termination():
+            return super().__exit__(*exception)
 
 
 def _register_database_close(resources, db):
@@ -81,7 +91,7 @@ def _register_database_release(resources, database):
     from src.database_state import StateOutcomeUnknown
     from src.turso_migration import _is_control_signal
     def release(_type, original, _traceback):
-        if database.unknown:
+        if database.unknown or database.token is None:
             return False
         try:
             database.release()
@@ -245,7 +255,7 @@ def do_run(args, *, database=None, screening=None) -> int:
 
 def _run_with_resources(args, *, database=None, screening=None) -> int:
     load_dotenv()
-    with ExitStack() as resources:
+    with _ScanResources(getattr(args, 'defer_termination', nullcontext)) as resources:
         if database is None:
             try:
                 database = _local_database(args, resources)
@@ -294,12 +304,14 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     state_path = config.defaults.get("state_path", "state/seen_jobs.json")
     revision = None
     if database is not None:
+        if database.token is None:
+            _register_database_release(resources, database)
         try:
-            database.acquire()
+            with resources.defer_termination():
+                database.acquire()
         except Exception as error:
             logger.error("Cannot acquire database writer (%s)", type(error).__name__)
             return 1
-        _register_database_release(resources, database)
 
     def read_state(*, raw=False):
         nonlocal revision
