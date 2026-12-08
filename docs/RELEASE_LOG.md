@@ -62,7 +62,7 @@ This is an **append-only summary of verified engineering milestones**, not a cla
 - **Live read-only #42342377775:** https://github.com/KanujVerma/jobbie/actions/runs/42342377775 . GET requests observed 19 Greenhouse and 73 Ashby postings; all were classifier-excluded on these smoke boards. Metadata receipt confirms unchanged config/state hashes, no Discord sends and production_enabled=false.
 - **Independent Codex review:** https://github.com/KanujVerma/jobbie/pull/23#issuecomment-6702690334 . Completed with no findings on exact runtime source `5e56bc6` after fixing inline HTML splitting numeric tenure from experience. Added seven regression cases before re-review.
 - **Durable proof:** [verification narrative](evidence/P2-A-VERIFICATION.md) and [raw receipt](evidence/P2-A-live-2026-11-07.json). Receipt source SHA `00111df...` is the synthetic PR merge checkout of 5e56bc6 into d98afe7, NOT a production merge.
-- **Remaining:** Phase 1 issue #6 post-P1-E runtime check, final-head consistency, conditional merge/post-merge CI, separately authorized employer activation. Existing original 13 company config and history unchanged. Reviewers should follow [exact completion runbook](agent-prompts/PHASE-2A-VERIFY.md), not reimplement source or start Phase 2B/C.
+- **Follow-up:** [The Phase 2A verification archive](agent-prompts/PHASE-2A-VERIFY.md) records the evidence for the PR that merged on November 9.
 
 ## 2026-11-09: Phase 1 post-P1-E production verification
 - **Workflow:** Job Alerts (`.github/workflows/job-alerts.yml`), scheduled run https://github.com/KanujVerma/jobbie/actions/runs/42698015121 , job 129434952835.
