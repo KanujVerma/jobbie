@@ -6,9 +6,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_FILES = {'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'CONTRIBUTING.md', '.cursorrules'}
-DEVELOPMENT_DOCS = {'docs/DECISIONS.md', 'docs/MAINTENANCE.md'}
+DEVELOPMENT_DOCS = {
+    '.github/PULL_REQUEST_TEMPLATE.md',
+    'docs/DECISIONS.md',
+    'docs/EVALS.md',
+    'docs/MAINTENANCE.md',
+    'docs/PHASES.md',
+}
 AGENT_FORMATS = {'.md', '.mdc', '.txt', '.json', '.yaml', '.yml', '.toml'}
-AGENT_DIRECTORIES = ('.agents/', '.claude/', '.cursor/', '.github/instructions/', '.github/prompts/', 'docs/agent-prompts/')
+AGENT_DIRECTORIES = (
+    '.agents/', '.claude/', '.cursor/', '.github/instructions/', '.github/prompts/',
+    '.github/PULL_REQUEST_TEMPLATE/', 'docs/agent-prompts/',
+)
 MODEL_OR_AGENT = re.compile(
     r'\bgpt[- ]?\d|\b(?:sol-loop|claude|codex|gemini|anthropic|chatgpt|openai|cursor|deepseek|grok|qwen)\b',
     re.IGNORECASE,

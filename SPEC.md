@@ -547,7 +547,7 @@ No unattended job application submission or unapproved external outreach.
 
 ## 15. Engineering simplicity
 
-Keep one scheduler and one authoritative database. Prefer existing modules and integrations with verified access and semantics. Add components for demonstrated problems and preserve regression coverage when replacing implementations.
+Keep Jobbie a single-user CLI and Discord application with one scheduler and one authoritative database. Keep web dashboards, multi-user services, production agent frameworks, separate indexes, and additional storage or deployment layers out of the architecture. Prefer existing integrations with verified access and semantics. Add components for demonstrated problems and preserve regression coverage when replacing implementations.
 
 ## 16. Acceptance criteria
 
