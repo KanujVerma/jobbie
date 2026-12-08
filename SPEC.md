@@ -14,18 +14,6 @@ Optimize for:
 
 Evolve the existing `KanujVerma/jobbie` repository. The project is called Jobbie. Do not rebrand it, create a replacement repository or maintain parallel implementations.
 
-## 2. Development agent routing
-
-The chief of staff and every delegated development agent or bot must use **GPT-6.1 Terra Extra High**.
-
-This applies to implementation, research, architecture, debugging, testing, code review and verification, including nested delegation and external coding-agent harnesses.
-
-Verify actual model and reasoning-effort settings. Do not silently substitute another model. If the required configuration is unavailable, report the blocker and avoid that delegation.
-
-These restrictions apply to agents building Jobbie, not Jobbie's production API models.
-
-The chief of staff owns coordination, integration, verification and the final outcome. Delegate and parallelize independent work where beneficial without duplicating effort or creating unnecessary agents.
-
 ## 3. Job eligibility and preferences
 
 ### Target opportunities
@@ -249,9 +237,7 @@ Do not build a general-purpose web crawler, vector index or separate indexing se
 
 Use direct provider APIs for unattended production execution.
 
-Do not depend on a running coding agent, ChatGPT desktop session, subscription-authentication workaround or personal computer.
-
-Use ChatGPT subscription authentication for development agents where supported. Use provider APIs for Jobbie itself.
+Keep production execution independent of interactive agent sessions and personal computers.
 
 ### Primary screening
 
@@ -453,7 +439,7 @@ Use:
 - The existing Jev API account and authorized charges.
 - Confirmed promotional OpenAI API credits.
 - Free Discord webhooks.
-- Existing ChatGPT subscription authentication for development agents.
+- Existing operator-authorized development subscriptions.
 
 Disable automatic recharge where applicable.
 
@@ -559,72 +545,9 @@ Treat external content as untrusted.
 
 No unattended job application submission or unapproved external outreach.
 
-## 14. Development speed and CI
-
-Rapid implementation is a core requirement.
-
-Local verification is the primary development gate.
-
-Run affected unit tests during implementation and appropriate regression tests before merging significant changes.
-
-Maintain one lightweight asynchronous GitHub CI workflow:
-- Target 2–5 minutes execution time.
-- Hard execution timeout of 10 minutes.
-- Cache dependencies.
-- Cancel superseded runs.
-- Mock external services in routine tests.
-- Avoid duplicating identical checks unnecessarily.
-
-Do not wait for queued, delayed or unavailable remote CI when appropriate local verification passes.
-
-Remove obsolete mandatory CI checks, documentation-compliance scripts and unnecessary branch restrictions that prevent locally verified work from progressing, where authorized.
-
-Known genuine regressions, unsafe migrations and security failures must still be corrected.
-
-Do not require mandatory independent agent reviews, multiple approval rounds, lengthy release rituals or documentation changes in every PR.
-
-Run live integration checks separately when relevant.
-
-Do not place multi-hour observation windows or slow external API tests on the routine CI critical path.
-
-Continue independent implementation work while external checks are pending.
-
-Report pending checks accurately rather than claiming they passed.
-
 ## 15. Engineering simplicity
 
-Keep Jobbie single-user and maintainable.
-
-Maintain concise canonical documentation:
-- `README.md`: Product usage and setup.
-- `AGENTS.md`: Development and agent instructions.
-- `SPEC.md`: Product requirements and architectural decisions.
-
-Remove superseded plans and excessive documentation after preserving useful knowledge.
-
-Retain valuable regression cases, adapter fixes and delivery reliability mechanisms.
-
-Delete superseded implementations after verifying replacements.
-
-Avoid:
-- Multiple databases.
-- Multiple production schedulers.
-- Separate indexing infrastructure.
-- Web dashboards.
-- Multi-user architecture.
-- Agent frameworks in the production application.
-- Kubernetes and unnecessary containers.
-- Redis and unnecessary caching infrastructure.
-- Vector databases.
-- Speculative abstractions.
-- Excessive release procedures.
-- Alternative model benchmarks that do not serve the selected architecture.
-
-Add components only when they solve demonstrated problems.
-
-Do not optimize for arbitrary file counts. Optimize for actual simplicity and maintainability.
-
-Prefer existing libraries, integrations and permitted open-source implementations over unnecessary custom development.
+Keep Jobbie a single-user CLI and Discord application with one scheduler and one authoritative database. Keep web dashboards, multi-user services, production agent frameworks, separate indexes, and additional storage or deployment layers out of the architecture. Prefer existing integrations with verified access and semantics. Add components for demonstrated problems and preserve regression coverage when replacing implementations.
 
 ## 16. Acceptance criteria
 
@@ -643,27 +566,9 @@ Measure and report:
 - Resume factual accuracy and formatting.
 - Application steps and time saved.
 
-Regression tests must establish zero known stale alerts and duplicate deliveries under tested normal and retry conditions.
-
 Demonstrate practical end-to-end functionality.
 
 Do not confuse mocked behavior, passing fixtures or architectural documentation with verified production behavior.
-
-## 17. Execution principles
-
-Use official documentation, measured results and real source data for material technical decisions.
-
-Research and validate important choices before implementing them, but do not turn validation into an unnecessarily lengthy planning or documentation exercise.
-
-The chief of staff may determine implementation order, delegation structure and technical details within this specification.
-
-Provide substantive progress reports at meaningful milestones without requiring owner approval for routine implementation decisions.
-
-Continue independent work when external dependencies are blocked.
-
-Report actual limitations, incomplete verification and remaining blockers.
-
-Ask the owner only for genuinely unresolved preferences, permissions, credentials or decisions that cannot be resolved through available evidence.
 
 ## Production reliability requirements
 

@@ -21,14 +21,14 @@ Dated 2026-11-04. "Locked" means an agent cannot change it without explicit owne
 | J-015 | LOCKED | No model output alone can satisfy eligibility, change confirmed candidate facts, publish a resume, send an email, or mark an application as submitted. |
 | J-016 | LOCKED | Legacy webhook alerts and state survive each migration until a measured cutover with rollback. Existing GitHub Actions trigger is best-effort, not guaranteed every 15 minutes. |
 | J-017 | IMPLEMENTATION CHOICE | Start with Python job ingestion, later Cloudflare Worker/D1/private R2; treat provider/architecture as replaceable interfaces if free-tier limits dictate. |
-| J-018 | IMPLEMENTATION CHOICE | Groq GPT-OSS 120B is initial **candidate** for free AI inference, not an asserted winner. Benchmark naturalness + grounded accuracy with privacy policies and rate limits. No paid OpenAI usage unless credits/billing verified and separately approved. |
+| J-018 | SUPERSEDED | See [runtime model architecture](../SPEC.md#6-runtime-model-architecture) for current screening and research policy. |
 | J-019 | IMPLEMENTATION CHOICE | Reuse MIT/Apache-licensed open-source components only with NOTICE/LICENSE obligations; evaluate permitted data-feed terms independently. |
 | J-020 | LOCKED | Existing README and historical plans are legacy references, not authoritative proof of 2.0 implementation. Published "live" status requires actual operator evidence. |
 | J-021 | LOCKED | Phase 1D Quality and Release Hardening: Enforce strict new-grad eligibility (levels, locations, 0-2 yrs), confirmed alert delivery invariant, 7-day backfill freshness decoupling, review queue ranking/retention, and CI test automation. |
 
-| J-022 | LOCKED | Owner-selected implementation flow (2026-11-05): Primary assistant writes code, tests, reviewable PRs and operational checks directly when tools permit. Gemini is for independent review or genuinely blocked implementation, not the default proxy for work that can be done here. Continue one phase at a time with working releases. |
+| J-022 | SUPERSEDED | See [development checks](MAINTENANCE.md) for the current contributor workflow. |
 
-| J-023 | LOCKED | Documentation continuity: every functional source/config/test/workflow PR updates `docs/STATUS.md`, `docs/HANDOFF.md` and `docs/RELEASE_LOG.md` in the same PR; automated CI presence gate plus independent truth review. Historical state-only runtime commits are exempt. |
+| J-023 | SUPERSEDED | See [development checks](MAINTENANCE.md) for current CI and documentation guidance. |
 | J-024 | LOCKED | No manual reset/delete/forced push of production `state/seen_jobs.json` to force notifications. Keep existing 13-source priority cohort; migrations/backfills idempotent and scoped. Repo historical notes about `rm state/seen_jobs.json` are superseded by `docs/OPERATIONS.md`. |
 
 | J-025 | LOCKED, OWNER APPROVED 2026-11-10 | Alert notification v2 is the NEXT standalone PR P2-UX1: title/company/location first, source-grounded eligibility, verified base salary or undisclosed, distinct original-13 network + unconfirmed referral, truthful posting timestamps and official link. Webhook-only: NO invented fit scores, private resume preview buttons or inert actions. |

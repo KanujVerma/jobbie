@@ -1,30 +1,13 @@
 # Operations, baseline, migration and incident runbook
 
-**Currently: Phase 1 implemented on the original GitHub Actions + Discord webhook architecture.** See [STATUS.md](STATUS.md) for precise code and live confidence. Phase 2+ private/cloud services are NOT deployed merely because their design is documented.
+See [README.md](../README.md) for current commands and [SPEC.md](../SPEC.md) for operational policy. The Phase 1 and Phase 2 sections record earlier runs and rollout decisions.
 
-## Pre-flight each coding session
-1. Confirm repo actual identity with `gh repo view` or GitHub API, default branch and HEAD; rename status at `docs/RENAME.md`.
-2. Check open PRs and recent workflow runs; state auto-commits can move main during work.
-3. Read `AGENTS.md`, `docs/DECISIONS.md`, current phase, tests, `companies.yaml`, workflow, active adapters.
-4. Reproduce relevant issue using dry-run fixture, not live outgoing traffic. Record exactly which tools/credentials are available; never guess.
-5. Work on branch, use commit SHA lease or rebase before merge if main advanced.
+`python main.py test-discord` sends an actual message. Use an owner-approved destination and keep the webhook credential private. Before a real scan, verify its configuration, the delivery ledger and first-run behavior.
 
-## Current local commands
-`python3 -m venv .venv`
-`source .venv/bin/activate`
-`pip install -r requirements-dev.txt`
-`python main.py validate-config`
-`python main.py needs-browser`
-`python main.py run --dry-run --verbose`
-`python main.py run --company Microsoft --dry-run --verbose`
-`pytest -q`
-
-Run `python main.py test-discord` ONLY with owner's configured webhook/approved test destination. It posts an actual Discord message. Use real `python main.py run` only after first-run/backfill behavior and state backup are understood. Never paste webhook URL in terminal logs/issues.
-
-## Existing GitHub Actions
+## Legacy GitHub Actions scheduler
 Workflow path `.github/workflows/job-alerts.yml`; configured cron `*/15 * * * *`; workflow_dispatch manual; existing group `job-alerts` serializes runs; logs may contain untrusted web content. Check actual run start/finish gaps. The old bot was observed to run hours apart; do not label 15-minute polling guaranteed. Track last success time, adapter duration, missed runs and notification failures.
 
-## Phase 1 deployment protocol
+## Phase 1 deployment record
 1. Snapshot latest `main` SHA and copy `state/seen_jobs.json` to a private safe backup (do not create public `.bak` copy in repo).
 2. Merge P1-A tests, then P1-B embeds, then P1-C state/health. Keep old modes/feature flag for rollback.
 3. Produce `--dry-run` output and verify original `state/seen_jobs.json` hash unchanged. Check 13 flags, reason matrix, controlled backfill preview and accurate posted_at vs first_seen.
@@ -81,23 +64,19 @@ Every new provider/feature behind flag and isolated from legacy polling. P2 cata
 - Merged source change [PR #18](https://github.com/KanujVerma/jobbie/pull/18) `9c9365ae5f3d936b20fc8a90c7ac22a5e0c6ff42`; [CI run #42329594922](https://github.com/KanujVerma/jobbie/actions/runs/42329594922) 716 passing tests on equivalent source, Codex review completed with no findings.
 - A source merge and green tests are not evidence of a post-merge live job alert. Observe next scheduled run and compare its job classification + webhook confirmations before updating `STATUS.md` or marking P1E `LIVE_VERIFIED`.
 - For safe backfill auditing: never run `--rerun-backfill` on production merely to prove it works; use a private copy of state with synthetic fixtures and explicit dry-run first. The real production state is an append-only operational record; never delete/reinitialize.
-- For future changes, update `docs/HANDOFF.md`, `docs/STATUS.md` and `docs/RELEASE_LOG.md` **in every functional PR**. CI enforces these files were touched. After deployment record actual run ID, not only mock test counts.
 
 ## Live source and outage distinctions
 - Plaid Lever has returned an HTTP 404 (failed source). Label it failed; do not claim the employer has no open jobs.
 - A healthy API returning 0 is separate from a failed API.
 - The scheduled cron has documented multi-hour gaps even with a 15-minute expression. Observability is not a scheduler fix; if timeliness is a new scope, introduce a measured, free, authorized scheduling alternative in its own reviewed PR, without breaking existing source polling.
-## New owner-approved delivery plan (2026-11-10)
-Before any new source activation, implement P2-UX1 source-grounded embed layout using ONLY synthetic payload fixtures and current notifier interface. Do not change `state/seen_jobs.json`, force backfill, create inert approval buttons, or claim a delivered job without a webhook result. Then source-verify and get owner approval for new boards in P2-ACT. Future private resume preview and per-job autoapplication executor are NOT deployed; follow `docs/AUTO_APPLY.md` and only permit exact one-job owner-approved submissions when Phase 5 gates pass.
-
 ## Phase 2 health and opt-in rollout (2026-11-11)
 P2-UX1 #29 is merged; live delivery remains unverified. P2-R1 adds `python main.py health` (JSON) or `python main.py health --format markdown`. This command reads the existing snapshot without network, sender construction or state migration writes. Missing counters stay unknown; snapshot age is visible. A future finish timestamp has unknown age and is treated as stale; inspect clocks and the stored timestamp. Actions appends this report to its summary even after a failed step. Inspect failed/empty sources against official careers pages, not only Actions conclusion. Successful webhook responses log HTTP acknowledgement without payload/URL; failures omit response bodies and secret-bearing exception strings.
 
 Legacy query errors remain visible while partial observations survive. They do not count as healthy scans or recovery. Original adapters can still have bounded searches, missing qualification fields or incomplete provider coverage; health is not recall certification. Filter reasons, candidates, acknowledgements and timings support diagnosis of zero alerts without relaxing eligibility. A dry-run loads old v1 state in memory only. Malformed state fails closed; preserve the original file for repair.
 
-Company intake and optional feeds produce disabled proposals; no mandatory employer count. Activation requires exact owner approval and source permission. Catalogue shadow/cutover is separately gated; no state reset or forced backfill. Follow the current Phase 2 plan instead of historical UX-only/shortlist instructions. Rollback P2-R1 by reverting code/workflow, preserving state/config.
+Company intake and optional feeds produce disabled proposals; no mandatory employer count. Activation requires exact owner approval and source permission. Catalogue shadow/cutover is separately gated; no state reset or forced backfill. Rollback P2-R1 by reverting code/workflow, preserving state/config.
 
-Hosted review H1 (ef4d864) found that an all-failed/partial scan can save successful delivery ACKs locally but return 1, causing Actions to skip Commit state. Reproduced with a synthetic partial scan: one successful fake send, failed run result, ACK saved locally, missing workflow failure override. The regression failed before correction and now passes. Commit state now runs after an executed scan succeeds or fails, excluding cancellation/skipped scans; the workflow still reports the scan failure. No live failure or test send was induced. New exact-head CI/hosted review required before merge.
+Hosted review H1 (ef4d864) found that an all-failed/partial scan can save successful delivery ACKs locally but return 1, causing Actions to skip Commit state. Reproduced with a synthetic partial scan: one successful fake send, failed run result, ACK saved locally, missing workflow failure override. The regression failed before correction and now passes. Commit state now runs after an executed scan succeeds or fails, excluding cancellation/skipped scans; the workflow still reports the scan failure. No live failure or test send was induced.
 
 ## P2-ACT onboarding and rollback
 Use [COMPANY_INTAKE.md](COMPANY_INTAKE.md) for issue/CLI round trip, manual source evidence, optional fixed-ATS health read and OFF output. A request is not an approved employer. Unknown ownership/rights and source failures remain explicit. Roles/locations/priority guide source review; existing global new-grad eligibility remains in force. A healthy board does not prove a suitable opening or referral.

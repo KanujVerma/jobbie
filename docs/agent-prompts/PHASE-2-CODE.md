@@ -1,13 +1,5 @@
-# Remaining Phase 2 goal (owner-approved 2026-11-11)
+# Phase 2 implementation archive
 
-Complete ALL feasible remaining Phase 2 in scoped sequential PRs after P2-A #23 and P2-UX1 #29. Read AGENTS, HANDOFF, STATUS, PHASES, PRODUCT, DECISIONS, CONTRACTS, SECURITY, OPERATIONS, EVALS and Phase 2 specs. First inspect actual main, CI, issues, scheduled runs and code. Follow docs/superpowers/plans/2026-11-11-phase-2-completion.md.
-
-Audit/fix reproduced original-13 reliability defects; distinguish source failures/partial coverage from empty responses and no eligible results. Preserve eligibility, dedup, rate limits, caps, backfill and delivery ACK. Implement P2-ACT owner-directed issue/CLI intake and disabled proposals instead of mandatory roster expansion. Implement bounded OFF optional feeds with rights/provenance and official employer confirmation. Missing rights stays BLOCKED_SOURCE_RIGHTS. Implement P2-C SQLite pre-filter catalogue, stable identities/provenance/history, dedup/reclassification/search/export and rollback-ready shadow comparison. Existing seen state remains delivery authority through >=72h measured shadow and explicit approved cutover; then observe a real scheduled run.
-
-No new production employer/feed without exact owner approval, no production reset/forced backfill, unapproved test send, private data, paid infrastructure, invented dot API or application submissions. Original 13 enabled and 2 historical disabled persist. Complete independent work despite approval/rights/72h blockers. Every functional PR updates STATUS/HANDOFF/RELEASE_LOG and affected docs/issues/prompts. Full pytest/config/no-mutation dry-run/permitted live reads, exact-head CI and independent review before authorized merge. Phase 3 private profile, matching and resume upload is the next major goal, not part of this task.
-
-Current checkpoint: #30/#32/#31/#33 are merged. Reuse their code and source receipts; do not reimplement. P2-B #34 and C1 #35 are merged; rights records are in PUBLIC_FEEDS.md/evidence/P2-B-*.md. All feeds remain OFF. Finish C2 #36 release/ordinary shadow verification and real operational gates. STATUS/HANDOFF contain live proof limits.
-
-P2-C implementation plan is docs/superpowers/plans/2026-11-12-p2-c-catalogue.md. Finish both C1 store/query and C2 persistent pre-filter shadow/parity/rollback, not merely a local helper. Real>=72h/approval gates must remain explicit; never invent a completed window/cutover.
-
-C1 #35 merged1614d804; source baselines are actually verified in43140198821. C2 implementation is no longer a stub: compact logical history, shadow replay/parity/ACKs and encrypted cache workflow are local candidate code. C2 #36 merged830dcd13 and the private key is provisioned. Finish ordinary live verification and the genuine72h/approval gates without disclosing/replacing the key. Never count capacity fixtures as72h evidence or enable canonical authority without exact owner approval.
+- [PHASE-2](../phases/PHASE-2.md)
+- [PHASE-2-ACCEPTANCE](../PHASE-2-ACCEPTANCE.md)
+- [RELEASE_LOG](../RELEASE_LOG.md)

@@ -28,12 +28,11 @@ cd jobbie
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-python main.py validate-config
+./scripts/verify
 pytest -q
-python main.py run --company Microsoft --dry-run --verbose
 ```
 
-The dry run does not send webhooks or persist job observations, but it persists provider request and rate-limit safety state because it makes real source requests. See [rate-limit recovery](docs/RATE_LIMIT_RECOVERY.md). Do not run a real alert scan with a new/empty state unless backfill and delivery are explicitly reviewed.
+An operational `python main.py run --dry-run` makes real source requests and can persist provider request and rate-limit safety state. See [rate-limit recovery](docs/RATE_LIMIT_RECOVERY.md). Do not run a real alert scan with a new/empty state unless backfill and delivery are explicitly reviewed.
 
 GitHub Actions alerts use the existing `DISCORD_WEBHOOK_URL` secret. **Never expose Discord credentials** in public issues, commits or logs. `python main.py test-discord` sends a REAL message. Use it only with an owner-approved test destination.
 

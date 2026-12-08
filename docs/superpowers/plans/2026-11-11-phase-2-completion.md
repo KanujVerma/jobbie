@@ -1,4 +1,6 @@
-# Remaining Phase 2 delivery plan (owner instruction 2026-11-11)
+# Phase 2 delivery plan archive (2026-11-11)
+
+See [development checks](../../MAINTENANCE.md) for the current contributor workflow.
 
 Base inspected: main 9779cd0, including P2-UX1 #29 e0346f49bd572179250fe08bed73131db0ba311a. The owner explicitly authorized full-send across scoped PRs. No automatic roster expansion, feed activation, production state reset, test send, or catalogue cutover is authorized.
 
@@ -7,6 +9,5 @@ Base inspected: main 9779cd0, including P2-UX1 #29 e0346f49bd572179250fe08bed731
 3. P2-ACT replacement: issue form plus versioned JSON request (company, optional careers URL, aliases, role/location, priority, monitor/startup-research). CLI validates and generates OFF proposals only after official ownership/rights/health checks. No arbitrary URL fetching; no implied referral. Test hostile URLs, alias collisions, unapproved activations and original roster preservation. Update roadmap/issues/prompts.
 4. P2-B: bounded reusable optional feed reader, provenance/rights gate, OFF by default. Evaluate current upstream rights from primary sources, keep BLOCKED_SOURCE_RIGHTS where unclear. Leads cannot become alerts before official employer confirmation. Test errors, stale/malformed data, hostile links and isolation. No approved feeds currently.
 5. P2-C: standard-library SQLite ($0 local software/storage, bounded artifacts) stores normalized listings before filtering, source identity/provenance/observations, explicit unknown dates/status, cross-source dedup, closures only on complete scans, reopens, reclassification/search/export. Legacy seen state remains delivery authority. Test at least 30 identity/history cases, transactional failure, corrupt store, comparison and rollback. Add disabled shadow workflow wiring, receipts, >=72h comparison gate and explicit cutover checklist. No silent production activation/cutover.
-6. Every functional PR updates STATUS/HANDOFF/RELEASE_LOG and affected specs; run full pytest, validate-config, compileall, safe read-only live checks and no-mutation dry-run. Sol-loop review followed by exact-head hosted Codex review/CI, then merge when gates pass. Record actual merge/run evidence separately. Complete independent work despite activation/rights/72h blockers. Next major goal is Phase 3 private profile, matching and resumes, not applications.
 
 Current audit: scheduled run 43032487797 on da898dc: 12/13 responding, Plaid Lever 404, 2 matched, 309 review, 9002 excluded, 0 job alerts, 0 failed job sends. Gap 28373.03 seconds after previous finish. Oracle/SanDisk empty API responses do not establish employer-wide no openings. Webhook delivery for P2-UX1 remains unverified.

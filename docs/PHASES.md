@@ -1,9 +1,8 @@
-# Jobbie incremental delivery roadmap — current 2026-11-11 owner plan
+# Jobbie delivery roadmap archive
+
+The 2026-11-11 roadmap is preserved for phase history. See [SPEC.md](../SPEC.md) for current requirements and [development checks](MAINTENANCE.md) for verification.
 
 **Evidence:** Phase 1 and Phase 2A were implemented/merged; P2-A Greenhouse/Ashby API reads verified but no additional employer boards are production enabled. See [STATUS.md](STATUS.md) for actual main HEAD. P2-UX1 #29 is merged; ordinary webhook acceptance is verified in schedule43100310762, with client rendering unassessed. Other future slots are **PLANNED**, not implementation claims. PR slot IDs are stable design labels, not GitHub numeric PRs.
-
-## Delivery principle
-One small user-usable release at a time. Each functionality PR must keep earlier job polling/alerts available, pass full regression tests, receive independent review and update STATUS/HANDOFF/RELEASE_LOG. No huge one-shot implementation, no pseudo-buttons, no mass applications, no silent paid provider use.
 
 | Order | PR slot / phase | User-visible completion | Dependencies |
 |---|---|---|---|
@@ -40,19 +39,7 @@ One small user-usable release at a time. Each functionality PR must keep earlier
 - Phase 5 starts with a dot manual-handoff test. A supported direct dot API is UNKNOWN; no claimed automated trigger until verified. If unavailable, keep manual handoff or a separately approved local browser runner. No vendor ToS evasion or hidden paid runtime.
 - Phase 6 rehouses previously planned Phase 5 startup outreach and Phase 6 reminders/feedback. Old phase documents and goal prompts must follow this new plan.
 
-## Generic PR acceptance
-1. Exact latest main/head, safe branch and no loss of bot-generated `state/seen_jobs.json`.
-2. Scoped implementation, synthetic/adversarial fixtures and full `pytest` with documented actual counts.
-3. Source/data/license/ToS checks, negative consent/privacy/replay tests where relevant.
-4. Full PR docs: `docs/STATUS.md`, `docs/HANDOFF.md`, `docs/RELEASE_LOG.md`, and affected architecture/security/contracts and phase files.
-5. Actual code review/CI logs and accurate `IMPLEMENTED / TESTED / LIVE_VERIFIED / MERGED / PRODUCTION_ENABLED` states.
-6. Proven rollback. A mock alert or automated form fixture is NOT proof of a real delivered alert or submitted employer application.
-7. Blocked secret/provider/consent means `BLOCKED_LIVE` or `BLOCKED_APPROVAL`. Do not forge success.
-
-## Current executable work
-Follow the [remaining Phase 2 goal](agent-prompts/PHASE-2-CODE.md) and [delivery plan](superpowers/plans/2026-11-11-phase-2-completion.md). Complete scoped reliability, owner intake, optional feeds and catalogue PRs sequentially. Never collapse them into one PR. Phase 2 stays PARTIAL/BLOCKED while live-delivery, source health, approval, rights or >=72h/cutover evidence remains missing. No forced production changes to manufacture a pass.
-
-## Subsequent phase specs
+## Phase specifications
 - [P2-B/C](phases/PHASE-2.md)
 - [Phase 3](phases/PHASE-3.md)
 - [Phase 4](phases/PHASE-4.md)
