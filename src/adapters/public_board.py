@@ -109,9 +109,8 @@ def validate_public_board_config(platform: str, config: dict) -> PublicBoardConf
     return PublicBoardConfig(platform, slug, board, employer, frozenset(hosts), limit)
 
 
-def read_public_json(http: HTTPClient, endpoint: str, params: dict | None = None, *,
-                     expected_type: type[dict] | type[list] = dict) -> dict | list:
-    """Bounded GET with shared retry policy; source errors propagate to health."""
+def read_public_body(http: HTTPClient, endpoint: str, params: dict | None = None) -> bytes:
+    """Bounded GET with shared retry policy and complete-response checks."""
     response = None
     try:
         response = http.get(endpoint, params=params or {}, allow_redirects=False, stream=True)
@@ -127,13 +126,7 @@ def read_public_json(http: HTTPClient, endpoint: str, params: dict | None = None
             if size > MAX_RESPONSE_BYTES:
                 raise PublicBoardError("public board response exceeds bounded size")
             chunks.append(part)
-        def reject_constant(_):
-            raise ValueError("non-finite JSON constant")
-        payload = json.loads(b"".join(chunks), parse_constant=reject_constant)
-        if not isinstance(payload, expected_type):
-            shape = "object" if expected_type is dict else "array"
-            raise PublicBoardError(f"public board response must be a JSON {shape}")
-        return payload
+        return b"".join(chunks)
     except ProviderHold as error:
         raise PublicBoardError(str(error)) from None
     except (requests.RequestException, ValueError) as error:
@@ -146,6 +139,21 @@ def read_public_json(http: HTTPClient, endpoint: str, params: dict | None = None
     finally:
         if response is not None:
             response.close()
+
+
+def read_public_json(http: HTTPClient, endpoint: str, params: dict | None = None, *,
+                     expected_type: type[dict] | type[list] = dict) -> dict | list:
+    body = read_public_body(http, endpoint, params)
+    try:
+        def reject_constant(_):
+            raise ValueError("non-finite JSON constant")
+        payload = json.loads(body, parse_constant=reject_constant)
+        if not isinstance(payload, expected_type):
+            shape = "object" if expected_type is dict else "array"
+            raise PublicBoardError(f"public board response must be a JSON {shape}")
+        return payload
+    except ValueError as error:
+        raise PublicBoardError(f"public board read failed ({type(error).__name__})") from None
 
 
 def listing_rows(payload: dict, *, greenhouse: bool = False) -> list[dict]:

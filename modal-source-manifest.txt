@@ -14,6 +14,7 @@ adapters/microsoft_research.py
 adapters/oracle_careers.py
 adapters/phenom_people.py
 adapters/public_board.py
+adapters/recruitee.py
 adapters/smartrecruiters.py
 adapters/workday.py
 atomic_state_prototype.py

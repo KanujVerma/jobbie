@@ -455,3 +455,25 @@ companies:
     notes: "Disabled: careers page uses ADP Workforce Now JS-rendered portal. No static job cards or public JSON endpoint found. Could be supported later with a dedicated adp_workforce_now Playwright adapter."
     config:
       url: https://www.applieddigital.com/careers
+
+  - name: Constructive Dialogue Institute
+    adapter: recruitee
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: constructivedialogue-recruitee-2026-12-08
+    config:
+      board_slug: constructivedialogue
+      employer_careers_url: https://constructivedialogue.org/careers/
+
+  - name: Aikido Security
+    adapter: recruitee
+    enabled: true
+    network_priority: false
+    cohort: discovered
+    referral_status: unavailable
+    source_revision: aikidosecurity-recruitee-2026-12-08
+    config:
+      board_slug: aikidosecurity
+      employer_careers_url: https://www.aikido.dev/company/careers
