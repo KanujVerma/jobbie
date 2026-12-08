@@ -81,7 +81,7 @@ def _register_database_release(resources, database):
     from src.database_state import StateOutcomeUnknown
     from src.turso_migration import _is_control_signal
     def release(_type, original, _traceback):
-        if database.unknown:
+        if database.unknown or database.token is None:
             return False
         try:
             database.release()
@@ -294,12 +294,13 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     state_path = config.defaults.get("state_path", "state/seen_jobs.json")
     revision = None
     if database is not None:
+        if database.token is None:
+            _register_database_release(resources, database)
         try:
             database.acquire()
         except Exception as error:
             logger.error("Cannot acquire database writer (%s)", type(error).__name__)
             return 1
-        _register_database_release(resources, database)
 
     def read_state(*, raw=False):
         nonlocal revision

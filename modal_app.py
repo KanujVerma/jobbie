@@ -1,6 +1,8 @@
 """Native Modal entry point; do not deploy until cutover gates are verified."""
 import os
 from pathlib import Path
+import signal
+from threading import current_thread, main_thread
 from types import SimpleNamespace
 
 import modal
@@ -48,6 +50,11 @@ endpoint_mode = os.getenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", "false")
 if endpoint_mode not in ("", "false", "true", "only"):
     raise ValueError("JOBBIE_DISCORD_ENDPOINT_DEPLOY must be false, true or only")
 openai_mode = os.getenv("JOBBIE_OPENAI_DEPLOY", "false")
+
+
+def _interrupt_scan(signum, _frame):
+    """Unwind the scanner's resource stack when Modal terminates the runner."""
+    raise SystemExit(128 + signum)
 
 
 def _package_source(image):
@@ -100,7 +107,15 @@ if endpoint_mode != "only":
         import main
         args = SimpleNamespace(command='run', config='/root/companies.yaml', dry_run=False,
                                database_turso_url=url, database_writers_stopped=True)
-        if main.do_run(args) != 0:
+        if current_thread() is main_thread():
+            previous_handler = signal.signal(signal.SIGTERM, _interrupt_scan)
+            try:
+                result = main.do_run(args)
+            finally:
+                signal.signal(signal.SIGTERM, previous_handler)
+        else:
+            result = main.do_run(args)
+        if result != 0:
             raise RuntimeError('Jobbie scan failed')
 
 
