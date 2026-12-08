@@ -363,7 +363,6 @@ def test_presend_write_abort_does_not_persist_a_false_hold(tmp_path, error):
         client.get("https://example.test/jobs")
     session.request.assert_not_called()
 
-    # Model normal persistence of another change from this scan, then a restart.
     state["heartbeat_note"] = "scan continued"
     save_state(state, path)
     restarted_state = load_state(path, raise_on_corrupt=True, persist_migration=False)

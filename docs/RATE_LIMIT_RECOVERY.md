@@ -42,7 +42,7 @@ The previous HTTP client could leave an in-memory host marker after an intent sa
 
    | Evidence | Decision |
    | --- | --- |
-   | Authoritative records tie this marker to an operation proved to stop before dispatch. | Treat the marker as false. Preserve any separate cooldown and provider permission requirement. |
+   | Authoritative records tie this marker to an operation proved to stop before dispatch. | Remove only that host key. Preserve any separate cooldown and provider permission requirement. |
    | A definitive response records a valid retry deadline, or the affected provider confirms a safe future resumption time for this client and endpoint. | Replace the pending marker with the verified deadline. Keep any later existing deadline. |
    | Workday reports 429 without a usable deadline and has no unresolved request. | Use the existing one-hour probe policy. |
    | The response, commit, permission, or required retry time remains unresolved. | Keep the hold. A Boolean marker and an incomplete log provide insufficient evidence to clear it. |
