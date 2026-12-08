@@ -48,7 +48,8 @@ class RecruiteeAdapter(BaseAdapter):
             offers = ElementTree.fromstring(xml)
         except (UnicodeError, ElementTree.ParseError):
             raise PublicBoardError("invalid Recruitee offer feed XML") from None
-        if offers.tag != "offers" or offers.attrib or len(offers) > MAX_JOBS:
+        if (offers.tag != "offers" or offers.attrib or len(offers) > MAX_JOBS
+                or (offers.text or "").strip() or any((offer.tail or "").strip() for offer in offers)):
             raise PublicBoardError("unexpected Recruitee offers response")
 
         now = datetime.now(timezone.utc)

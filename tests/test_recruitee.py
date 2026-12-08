@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 from xml.etree import ElementTree as ET
@@ -150,3 +151,49 @@ def test_recruitee_publication_time_constrains_observed_freshness(offset, fresh)
     assert decision.fresh is fresh
     if fresh:
         assert decision.basis == "observed"
+
+
+
+@pytest.mark.parametrize("with_offer", [False, True])
+def test_recruitee_rejects_error_text_in_an_offers_envelope(with_offer):
+    adapter = scan([posting()] if with_offer else [])
+    response = adapter.http.get.return_value
+    xml, = response.iter_content.return_value
+    response.iter_content.return_value = [
+        xml.replace(b"</offers>", b"Listing service unavailable</offers>")
+        if with_offer else b"<offers>Listing service unavailable</offers>"
+    ]
+    with pytest.raises(PublicBoardError):
+        list(adapter.fetch())
+    assert not adapter.complete_scan_evidence
+
+
+def test_recruitee_slug_change_cannot_make_a_previous_offer_fresh():
+    state = {}
+    start = datetime(2026, 12, 8, 12, 30, tzinfo=timezone.utc)
+    baseline = scan([])
+    observe_scan(state, "Example", list(baseline.fetch()), start, start,
+                 complete=baseline.complete_scan_evidence)
+
+    original = scan([posting(title="Outside the search scope", published_at=None)])
+    first_observed = start + timedelta(minutes=15)
+    observe_scan(state, "Example", list(original.fetch()), first_observed, first_observed,
+                 complete=original.complete_scan_evidence)
+
+    previous = start + timedelta(days=2)
+    observe_scan(state, "Example", list(original.fetch()), previous, previous,
+                 complete=original.complete_scan_evidence)
+    state = json.loads(json.dumps(state))
+
+    edited = scan([
+        posting(slug="software-engineer-updated", published_at=None,
+                careers_url="https://example.recruitee.com/o/software-engineer-updated"),
+        posting(id=13, slug="new-software-engineer", published_at=None,
+                careers_url="https://example.recruitee.com/o/new-software-engineer"),
+    ])
+    current = previous + timedelta(minutes=15)
+    jobs = list(edited.fetch())
+    observe_scan(state, "Example", jobs, current, current, complete=edited.complete_scan_evidence)
+    updated, new = jobs
+    assert not assess_freshness(state, updated, current).fresh
+    assert assess_freshness(state, new, current).basis == "observed"

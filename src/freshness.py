@@ -103,6 +103,11 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
         if not start <= first_observed <= observed:
             raise ValueError('row observation must fall within the scan')
         entry = records.get(url)
+        previously_observed_offer = False
+        if job.source_platform == 'recruitee':
+            offer_ids = root.setdefault('recruitee_offer_ids', {})
+            previously_observed_offer = job.id in offer_ids
+            offer_ids[job.id] = True
         published = _publication(job)
         last_published = (_aware(job.posted_at) if job.source_platform in {'ashby', 'recruitee', 'smartrecruiters'}
                           and job.posted_at_kind == 'last_published' else None)
@@ -116,7 +121,7 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
             # initial scan also cannot later be reinterpreted as a new posting.
             absent = prior_at if successful and prior_at and url not in previous_urls else None
             legacy = state.get('companies', {}).get(job.company, {}).get('seen_jobs', {}).get(job.id)
-            if legacy is not None:
+            if legacy is not None or previously_observed_offer:
                 absent = None
             entry = records[url] = {
                 'first_observed_at': first_observed.isoformat(),
