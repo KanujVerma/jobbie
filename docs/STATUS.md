@@ -1,6 +1,6 @@
 # Jobbie canonical project status
 
-> Historical phase status follows; `SPEC.md` and `AGENTS.md` govern current requirements.
+For the current hosted scanner, see [production status](PRODUCTION.md). The records below describe historical phases.
 
 PR #61 changes screening to defer unresolved eligibility and requires provider validation against the current policy. SmartRecruiters records without qualifications are incomplete. Synthetic integration tests do not establish live screening quality or production readiness; check GitHub for final review and CI.
 

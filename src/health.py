@@ -73,9 +73,9 @@ def compute_run_diagnostics(
     alert_count: int,
     alert_failure_count: int = 0,
 ) -> dict:
-    """Compute run diagnostics, duration, and scheduler gap detection.
+    """Compute run duration and elapsed time since the last completed heartbeat.
 
-    Pure and deterministic: timestamps are parameters.
+    Timestamps are parameters. Ledger field names remain compatible with earlier heartbeats.
     """
     if start_time.tzinfo is None or finish_time.tzinfo is None:
         raise ValueError("compute_run_diagnostics: timestamps must be tz-aware")
@@ -94,7 +94,6 @@ def compute_run_diagnostics(
         try:
             prev_finish = datetime.fromisoformat(prev_finish_str)
             gap_sec = round((start_time - prev_finish).total_seconds(), 2)
-            # Gap detected if elapsed time > 45 minutes or 3x configured cadence
             threshold_sec = max(45 * 60, configured_cadence_minutes * 60 * 3)
             if gap_sec > threshold_sec:
                 scheduler_gap_detected = True
@@ -184,7 +183,7 @@ def health_report(state: dict, now: datetime) -> dict:
         "sources_failed": failed if valid_counts else None,
         "source_fetch_status": fetch_status,
         "sources": sources,
-        "interpretation": "Empty is a source response, not proof of no employer openings. Missing counters are unknown. Inspect official careers pages for failed/empty sources. GitHub cron is best effort. Job ACK counts do not prove digest delivery.",
+        "interpretation": "An empty source response does not establish employer-wide availability. Missing counters are unknown. Measure scheduling intervals from hosted call records. Job acknowledgements count individual deliveries.",
     }
 
 
@@ -195,7 +194,7 @@ def render_health_markdown(report: dict) -> str:
         return html.escape(str(value)).replace("|", "&#124;").replace("\n", " ").replace("\r", " ")[:200]
     lines = ["## Jobbie health snapshot", "",
              f"Finished: {cell(report['snapshot_finished_at'])}. Stale: {report['snapshot_stale']}.",
-             f"Scheduler gap: {cell(report['gap_since_last_run_seconds'])} seconds.",
+             f"Time since the prior completed heartbeat: {cell(report['gap_since_last_run_seconds'])} seconds.",
              f"Job sends acknowledged: {cell(report['alert_success_count'])}; failed: {cell(report['alert_failure_count'])}.", "",
              f"Last recorded source fetches: {cell(report['sources_succeeded'])} of {cell(report['sources_attempted'])} succeeded; {cell(report['sources_failed'])} failed; complete scans: {cell(report['complete_source_scans'])}.", "",
              "| Source | Scan | Fetched | Matched | Review | Excluded | Candidates | Sent | Seconds |",
@@ -217,8 +216,9 @@ def publish_operations(sender, ops, diag, companies, persist):
             conditions.append(f"{name}: failed or partial scan")
         elif companies.get(name, {}).get("health", {}).get("alerted"):
             conditions.append(f"{name}: prolonged gap in nonempty results")
+    heartbeat_gap = "Scanner start delayed"
     if diag["scheduler_gap_detected"]:
-        conditions.append("Scanner start delayed")
+        conditions.append(heartbeat_gap)
     delivery_problem = "Job delivery requires attention"
     if diag["alert_failure_count"] or (delivery_problem in previous and not diag["alert_success_count"]):
         conditions.append(delivery_problem)
@@ -227,7 +227,9 @@ def publish_operations(sender, ops, diag, companies, persist):
     # Persist intent first: loss of the response must not repeat an identical notice every scan.
     ops["pending"] = conditions
     persist()
-    text = ("\n".join(conditions) if conditions else "The latest full scan has no outstanding reported conditions.")
+    text = ("\n".join("Gap since last scanner heartbeat" if condition == heartbeat_gap else condition
+                      for condition in conditions)
+            if conditions else "The latest full scan has no outstanding reported conditions.")
     try:
         acknowledged = sender.send_operations("Jobbie operations update", text)
     except DeliveryUncertain:

@@ -1,6 +1,12 @@
 # Operations, baseline, migration and incident runbook
 
-See [README.md](../README.md) for current commands and [SPEC.md](../SPEC.md) for operational policy. The Phase 1 and Phase 2 sections record earlier runs and rollout decisions.
+See the [README](../README.md) for commands, [SPEC.md](../SPEC.md) for policy and [production status](PRODUCTION.md) for current hosted evidence.
+
+Observe ordinary runs in Modal and compare the call record with the persisted heartbeat. Check each source for complete, partial, held or failed coverage. Use [rate-limit recovery](RATE_LIMIT_RECOVERY.md) for provider holds. Reconcile an uncertain delivery against its Discord receipt and the ledger before any operator-approved recovery.
+
+## Historical operations
+
+The sections below record GitHub Actions and JSON-ledger procedures from earlier phases. The active writer is the Modal scanner and its authoritative state is in Turso.
 
 `python main.py test-discord` sends an actual message. Use an owner-approved destination and keep the webhook credential private. Before a real scan, verify its configuration, the delivery ledger and first-run behavior.
 

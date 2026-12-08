@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from src.models import Job
-from src.http import HTTPClient
+from src.http import HTTPClient, ProviderHold
 
 if TYPE_CHECKING:
     from src.browser import BrowserClient
@@ -35,9 +35,12 @@ class BaseAdapter(ABC):
         """Expose a failed query without retaining response bodies or URLs."""
         response = getattr(error, "response", None)
         status = getattr(response, "status_code", None)
-        label = f"HTTP {status}" if isinstance(status, int) else (
-            type(error).__name__ if isinstance(error, Exception) else error
-        )
+        if isinstance(error, ProviderHold):
+            label = str(error)
+        elif isinstance(status, int):
+            label = f"HTTP {status}"
+        else:
+            label = type(error).__name__ if isinstance(error, Exception) else error
         if label not in self.fetch_errors:
             self.fetch_errors.append(label)
 

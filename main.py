@@ -797,7 +797,6 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
 
             actually_alerted: list = []
-            cap_suppressed_jobs: list = []
             alerted = 0
 
             for job in alert_candidates:
@@ -940,7 +939,6 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 "review": review_count,
                 "alerted": alerted,
                 "acknowledged": len(actually_alerted),
-                "cap_suppressed": len(cap_suppressed_jobs),
             })
             logger.info(
                 "%s: status=%s fetched=%d matched=%d review=%d excluded=%d candidates=%d alerted=%d duration=%.2fs",
@@ -993,7 +991,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
         diag["feed_confirmed_count"] = len(feed_confirmations)
     gap_display = f"{diag['gap_since_last_run_seconds']}s" if diag['gap_since_last_run_seconds'] is not None else "initial"
     logger.info(
-        "Run heartbeat: duration=%.2fs, gap=%s, scheduler_gap=%s, adapters=%d/%d (zero=%d), matched=%d, review=%d, excluded=%d, alerted=%d",
+        "Run heartbeat: duration=%.2fs, gap_since_prior_finish=%s, heartbeat_gap=%s, adapters=%d/%d (zero=%d), matched=%d, review=%d, excluded=%d, alerted=%d",
         diag["duration_seconds"],
         gap_display,
         diag["scheduler_gap_detected"],
@@ -1008,7 +1006,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     if diag["scheduler_gap_detected"]:
         gap_mins = diag["gap_since_last_run_seconds"] / 60.0
         logger.warning(
-            "Scheduler gap detected! Elapsed since last run: %.1f minutes (expected ~%d min). Actions schedule drift observed.",
+            "Scanner heartbeat gap: %.1f minutes since the previous recorded finish (configured cadence %d min).",
             gap_mins, cadence_min,
         )
 

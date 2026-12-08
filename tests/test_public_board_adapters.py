@@ -56,6 +56,22 @@ def first_job(platform, data=None, **config):
     return list(adapter(platform, **config).fetch())[0]
 
 
+@pytest.mark.parametrize(('platform', 'host', 'state_key', 'value', 'reason'), [
+    ('ashby', 'api.ashbyhq.com', 'provider_requests_pending', True, 'Provider request outcome is unknown'),
+    ('greenhouse', 'boards-api.greenhouse.io', 'provider_rate_limit_until', 'unknown',
+     'Provider rate limit is still active'),
+])
+@responses.activate
+def test_public_board_explains_host_hold_without_a_request(platform, host, state_key, value, reason):
+    board = adapter(platform)
+    board.http.configure_rate_limit({state_key: {host: value}}, lambda: None)
+
+    with pytest.raises(PublicBoardError, match=reason):
+        list(board.fetch())
+
+    assert not responses.calls
+
+
 @pytest.mark.parametrize('platform', ['greenhouse', 'ashby'])
 @responses.activate
 def test_partial_invalid_board_keeps_valid_jobs_but_marks_scan_incomplete(platform):

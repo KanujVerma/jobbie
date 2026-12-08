@@ -1,6 +1,6 @@
 # Jobbie agent handoff
 
-> Historical phase handoff: the material below records earlier work and is not the active plan. `SPEC.md` and `AGENTS.md` supersede conflicting phase instructions and gates; inspect the current branch, runtime, and provider state before acting.
+Use [production status](PRODUCTION.md) for current recovery evidence and [SPEC.md](../SPEC.md) for requirements. The handoff below records earlier phases.
 
 ## Screening policy checkpoint (2026-12-01)
 

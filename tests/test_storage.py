@@ -186,7 +186,7 @@ class TestMigrateV1ToV2:
 
 
 from datetime import timedelta
-from src.storage import classify_jobs, mark_alerted, mark_cap_suppressed
+from src.storage import classify_jobs, mark_alerted
 
 _NOW_V3 = datetime(2026, 5, 8, 12, 0, 0, tzinfo=timezone.utc)
 _FRESHNESS = 48.0  # hours
@@ -298,22 +298,6 @@ class TestMarkAlerted:
     def test_empty_list_is_noop(self):
         state = _make_v2_state()
         mark_alerted([], "TestCo", state)  # must not raise
-
-
-class TestMarkCapSuppressed:
-    def test_sets_cap_suppressed(self):
-        job = make_job(_jid(1))
-        state = _make_v2_state(seen_jobs={
-            _jid(1): {"first_seen": _NOW_V3.isoformat(), "last_seen": _NOW_V3.isoformat(), "alerted": False}
-        })
-        mark_cap_suppressed([job], "TestCo", state)
-        entry = state["companies"]["TestCo"]["seen_jobs"][_jid(1)]
-        assert entry.get("cap_suppressed") is True
-        assert entry["alerted"] is False  # NOT marked as alerted
-
-    def test_empty_list_is_noop(self):
-        state = _make_v2_state()
-        mark_cap_suppressed([], "TestCo", state)  # must not raise
 
 
 from src.storage import update_last_checked, prune_seen_jobs
