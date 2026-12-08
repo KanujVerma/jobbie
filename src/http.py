@@ -115,11 +115,20 @@ class HTTPClient:
         self._finish_provider_request(host)
 
     def _begin_provider_request(self, host: str) -> None:
-        pending = self._rate_state.setdefault("provider_requests_pending", {})
+        key = "provider_requests_pending"
+        pending = self._rate_state.get(key, {})
         if not isinstance(pending, dict):
             raise requests.RequestException("Invalid provider request state")
-        pending[host] = True
-        self._persist_rate_state()
+        had_pending = key in self._rate_state
+        try:
+            self._rate_state[key] = {**pending, host: True}
+            self._persist_rate_state()
+        except BaseException:
+            if had_pending:
+                self._rate_state[key] = pending
+            else:
+                self._rate_state.pop(key, None)
+            raise
 
     def _finish_provider_request(self, host: str) -> None:
         pending = self._rate_state.get("provider_requests_pending", {})

@@ -8,6 +8,7 @@ import pytest
 import requests
 import responses
 
+from src.database_state import StateConflict, StateOutcomeUnknown
 from src.http import HTTPClient
 
 
@@ -338,6 +339,64 @@ def test_provider_persist_failure_never_sends():
     with pytest.raises(OSError):
         client.get('https://example.test/jobs')
     session.request.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [OSError, StateConflict, SystemExit, KeyboardInterrupt])
+def test_presend_write_abort_does_not_persist_a_false_hold(tmp_path, error):
+    from src.storage import load_state, save_state
+
+    path = str(tmp_path / "state.json")
+    old_hold = {"other.test": True}
+    initial = {
+        "provider_requests_pending": old_hold.copy(),
+        "provider_rate_limit_until": {"other.test": "unknown"},
+    }
+    save_state(initial, path)
+    state = load_state(path, raise_on_corrupt=True, persist_migration=False)
+    client, session = make_client([])
+
+    def rejected_write():
+        raise error("provider intent write rejected before dispatch")
+
+    client.configure_rate_limit(state, rejected_write)
+    with pytest.raises(error):
+        client.get("https://example.test/jobs")
+    session.request.assert_not_called()
+
+    # Model normal persistence of another change from this scan, then a restart.
+    state["heartbeat_note"] = "scan continued"
+    save_state(state, path)
+    restarted_state = load_state(path, raise_on_corrupt=True, persist_migration=False)
+    assert restarted_state["provider_requests_pending"] == old_hold
+    assert restarted_state["provider_rate_limit_until"] == {"other.test": "unknown"}
+    restarted, later = make_client([make_resp(200)])
+    restarted.configure_rate_limit(restarted_state, lambda: None)
+    assert restarted.get("https://example.test/jobs").status_code == 200
+    later.request.assert_called_once()
+
+
+
+def test_presend_unknown_commit_keeps_the_durable_marker(tmp_path):
+    from src.storage import load_state, save_state
+
+    path = str(tmp_path / "state.json")
+    state = {}
+    client, session = make_client([])
+
+    def uncertain_write():
+        save_state(state, path)
+        raise StateOutcomeUnknown("intent write did not return a confirmed result")
+
+    client.configure_rate_limit(state, uncertain_write)
+    with pytest.raises(StateOutcomeUnknown):
+        client.get("https://example.test/jobs")
+    session.request.assert_not_called()
+
+    restarted, later = make_client([])
+    restarted.configure_rate_limit(load_state(path, raise_on_corrupt=True), lambda: None)
+    with pytest.raises(requests.RequestException):
+        restarted.get("https://example.test/jobs")
+    later.request.assert_not_called()
 
 
 def test_crash_after_429_before_recording_deadline_remains_blocked(monkeypatch):
