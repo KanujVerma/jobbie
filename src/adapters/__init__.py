@@ -47,9 +47,11 @@ ADAPTER_REGISTRY["eightfold_pcsx"] = EightfoldPCSXAdapter
 
 from src.adapters.greenhouse import GreenhouseAdapter  # noqa: E402
 from src.adapters.ashby import AshbyAdapter  # noqa: E402
+from src.adapters.recruitee import RecruiteeAdapter
 
 ADAPTER_REGISTRY["greenhouse"] = GreenhouseAdapter
 ADAPTER_REGISTRY["ashby"] = AshbyAdapter
+ADAPTER_REGISTRY["recruitee"] = RecruiteeAdapter
 
 
 def browser_required(

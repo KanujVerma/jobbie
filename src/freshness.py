@@ -103,8 +103,16 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
         if not start <= first_observed <= observed:
             raise ValueError('row observation must fall within the scan')
         entry = records.get(url)
+        previously_observed_offer = False
+        if job.source_platform == 'recruitee':
+            offer_ids = root.setdefault('recruitee_offer_ids', {})
+            previously_observed_offer = job.id in offer_ids
+            offer_ids[job.id] = True
+            if entry is not None and entry.get('recruitee_offer_id') != job.id:
+                entry['identity_conflict'] = True
+                continue
         published = _publication(job)
-        last_published = (_aware(job.posted_at) if job.source_platform in {'ashby', 'smartrecruiters'}
+        last_published = (_aware(job.posted_at) if job.source_platform in {'ashby', 'recruitee', 'smartrecruiters'}
                           and job.posted_at_kind == 'last_published' else None)
         date_expiry = _date_expiry(job.source_posted_date)
         relative = (re.fullmatch(r'Posted\s+(\d+)\+?\s+Days?\s+Ago',
@@ -116,7 +124,7 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
             # initial scan also cannot later be reinterpreted as a new posting.
             absent = prior_at if successful and prior_at and url not in previous_urls else None
             legacy = state.get('companies', {}).get(job.company, {}).get('seen_jobs', {}).get(job.id)
-            if legacy is not None:
+            if legacy is not None or previously_observed_offer:
                 absent = None
             entry = records[url] = {
                 'first_observed_at': first_observed.isoformat(),
@@ -130,6 +138,8 @@ def observe_scan(state: dict, source: str, jobs: list, scan_started: datetime,
                 'invalid_publication': bool((published and published > first_observed) or
                                             (last_published and last_published > first_observed)),
             }
+            if job.source_platform == 'recruitee':
+                entry['recruitee_offer_id'] = job.id
         else:
             entry['known_stale'] = entry.get('known_stale', False) or known_stale
             # Failed scans may add conservative stale vetoes, but may not add
@@ -155,7 +165,8 @@ def assess_freshness(state: dict, job, now: datetime) -> Freshness:
         return Freshness(False)
     root = state.get('freshness_evidence', {})
     entry = root.get('jobs', {}).get(url, {}) if isinstance(root, dict) else {}
-    if not isinstance(entry, dict) or entry.get('invalid_publication') or entry.get('known_stale'):
+    if (not isinstance(entry, dict) or entry.get('identity_conflict')
+            or entry.get('invalid_publication') or entry.get('known_stale')):
         return Freshness(False)
     first, absent, published = (_parse(entry.get(k)) for k in
                                 ('first_observed_at', 'absence_at', 'published_at'))
