@@ -474,6 +474,26 @@ def test_bad_new_source_does_not_prevent_next_source(tmp_path,monkeypatch,capsys
 
 
 @responses.activate
+def test_scanner_only_paces_boards_that_dispatched_requests(tmp_path):
+    from main import do_run
+    config, state_path = _temp_run_config(tmp_path, [
+        {'name': 'Held', 'adapter': 'greenhouse', 'enabled': True, 'config': GH_CONFIG},
+        {'name': 'Read', 'adapter': 'ashby', 'enabled': True, 'config': AS_CONFIG},
+    ])
+    state = json.loads(state_path.read_text())
+    state['provider_requests_pending'] = {'boards-api.greenhouse.io': True}
+    state_path.write_text(json.dumps(state))
+    responses.add(responses.GET, AS_URL, json=payload('ashby'))
+    args = SimpleNamespace(config=str(config), dry_run=True, verbose=False, company=None)
+
+    with patch.object(HTTPClient, 'polite_delay') as delay:
+        assert do_run(args) == 0
+    assert len(responses.calls) == 1
+    delay.assert_called_once()
+    assert json.loads(state_path.read_text()) == state
+
+
+@responses.activate
 def test_source_facts_survive_review_queue_reclassification():
     from src.storage import _empty_state, record_review_job, clean_review_queue
     d=payload('ashby');d['jobs'][0].pop('descriptionPlain');d['jobs'][0]['employmentType']='PartTime'

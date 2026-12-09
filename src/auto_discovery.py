@@ -53,7 +53,7 @@ def _known_names(companies):
 
 
 def choose_candidate(leads, companies, state, now, *, directory=()):
-    """Choose at most one relevant candidate, at most once a day per board."""
+    """Prefer job-backed leads and consider an employer at most once a day."""
     if not isinstance(state, dict) or not isinstance(leads, list):
         return None
     attempts = state.get('auto_source_attempts', {})
@@ -65,16 +65,14 @@ def choose_candidate(leads, companies, state, now, *, directory=()):
     boards = {(c.get('adapter'), str(c.get('config', {}).get(SOURCE_SLUG_FIELD[c['adapter']], '')).casefold())
               for c in known if isinstance(c, dict) and c.get('adapter') in SOURCE_SLUG_FIELD
               and isinstance(c.get('config'), dict)}
-    interesting = set()
-    for row in leads:
-        if isinstance(row, dict) and isinstance(row.get('title'), str) and ROLE.search(row['title']):
-            for group in candidate_boards([row]):
-                interesting.add((group['provider'], group['board_id'].casefold()))
+    relevant = [row for row in leads if isinstance(row, dict)
+                and isinstance(row.get('title'), str) and ROLE.search(row['title'])]
+    interesting = {(group['provider'], group['board_id'].casefold()) for group in candidate_boards(relevant)}
     feed = [g for g in candidate_boards(leads) if (g['provider'], g['board_id'].casefold()) in interesting]
     # Give an untried directory board a turn before reconsidering an older unsuccessful one.
     ordered = sorted(directory, key=lambda g: g['provider'] + ':' + g['board_id'].casefold() in attempts)
     timestamp = now.timestamp()
-    for group in [*ordered, *feed]:
+    for group in [*feed, *ordered]:
         slug = group['board_id'].casefold()
         provider = group['provider']
         key = provider + ':' + slug
