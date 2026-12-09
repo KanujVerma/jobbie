@@ -26,6 +26,10 @@ _PUBLIC_LISTING_PATHS = {
         r"/HeadcountLabs/(?:entry-level-jobs|new-grad-software-engineer-jobs|ai-ml-engineer-jobs)/main/data/jobs\.csv"
     ),
 }
+_LISTING_TRANSPORT_ERRORS = (
+    requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ContentDecodingError,
+)
 
 
 class ProviderHold(requests.RequestException):
@@ -300,8 +304,7 @@ class HTTPClient:
         def tracked_chunks(*args, **kwargs):
             try:
                 yield from read_chunks(*args, **kwargs)
-            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError,
-                    requests.exceptions.ContentDecodingError):
+            except _LISTING_TRANSPORT_ERRORS:
                 response.close()
                 self._stop_listing_host(host, None)
                 raise
@@ -312,8 +315,8 @@ class HTTPClient:
         last_attempt = min(self.max_retries, 2)
         for attempt in range(last_attempt + 1):
             try:
-                response = self._send("GET", url, kwargs)
-            except (requests.Timeout, requests.ConnectionError) as error:
+                response = self._send("GET", url, {**kwargs, "stream": True})
+            except _LISTING_TRANSPORT_ERRORS as error:
                 if isinstance(error, requests.ConnectTimeout) and attempt < last_attempt:
                     time.sleep(_RETRY_DELAYS[attempt])
                     continue
@@ -340,8 +343,9 @@ class HTTPClient:
             elif status >= 400:
                 response.close()
             response.raise_for_status()
-            if kwargs.get("stream"):
-                self._track_listing_stream(response, host)
+            self._track_listing_stream(response, host)
+            if not kwargs.get("stream"):
+                _ = response.content
             return response
 
     def polite_delay(self, min_s: float = 2.0, max_s: float = 4.0) -> None:

@@ -494,6 +494,49 @@ def test_public_listing_stream_interruption_stops_same_host(monkeypatch, error):
     assert transport.request.call_count == 1
 
 
+@pytest.mark.parametrize("error", [requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError])
+def test_buffered_listing_interruption_stops_same_host(monkeypatch, error):
+    host = "api.smartrecruiters.com"
+    url = f"https://{host}/v1/companies/WesternDigital/postings"
+    now = 2000000000
+    monkeypatch.setattr("src.http.time.time", lambda: now)
+    client, transport = make_client([error("body interrupted"), make_resp(200)])
+    state = {}
+    writes = []
+    client.configure_rate_limit(state, lambda: writes.append(1), public_listing_reads=True)
+
+    with pytest.raises(error):
+        client.get(url)
+    assert state["provider_rate_limit_until"] == {host: now + 3600}
+    assert writes == [1]
+    with pytest.raises(ProviderHold):
+        client.get(url.replace("WesternDigital", "sandisk"))
+    assert transport.request.call_count == 1
+
+
+def test_buffered_listing_keeps_retry_header_without_reading_a_broken_error_body(monkeypatch):
+    host = "api.smartrecruiters.com"
+    url = f"https://{host}/v1/companies/WesternDigital/postings"
+    now = 2000000000
+    monkeypatch.setattr("src.http.time.time", lambda: now)
+    client, transport = make_client([])
+    state = {}
+    client.configure_rate_limit(state, lambda: None, public_listing_reads=True)
+    response = make_resp(429, {"Retry-After": "7200"})
+    response.iter_content.side_effect = requests.exceptions.ChunkedEncodingError("body interrupted")
+
+    def read_listing(*args, stream=False, **kwargs):
+        if not stream:
+            response.iter_content()
+        return response
+
+    transport.request.side_effect = read_listing
+    with pytest.raises(requests.HTTPError):
+        client.get(url)
+    assert state["provider_rate_limit_until"] == {host: now + 7200}
+    response.iter_content.assert_not_called()
+
+
 def test_public_listing_reads_do_not_write_for_success_or_definitive_server_retry(monkeypatch):
     monkeypatch.setattr("src.http.time.sleep", lambda seconds: None)
     url = "https://boards-api.greenhouse.io/v1/boards/example/jobs"
