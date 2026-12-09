@@ -1,6 +1,6 @@
 # Offline rate-limit recovery
 
-An interrupted provider request or Discord webhook may have received a 429 whose deadline was lost. Jobbie blocks the affected provider host, or all Discord sends, until the uncertain request is reconciled. A timeout also leaves the marker in place. An uncertain job delivery remains separately recorded and is never automatically retried. Provider redirects fail closed; a source that needs a redirect must be configured and verified separately before it can be scanned.
+A provider request or Discord webhook interrupted after dispatch may have received a 429 whose deadline was lost. If the provider intent save raises before dispatch, the HTTP client restores its previous in-memory map. Read back any durable or uncertain intent. A process can stop between saving the intent and starting transport. Keep the hold when the available evidence cannot distinguish that gap from an interrupted request. Jobbie blocks the affected provider host, or all Discord sends, until the uncertain request is reconciled. A timeout also leaves the marker in place. An uncertain job delivery remains separately recorded and is never automatically retried. Provider redirects fail closed; a source that needs a redirect must be configured and verified separately before it can be scanned.
 
 When a Workday host returns a confirmed 429 without a usable `Retry-After`, Jobbie waits one hour before allowing one later probe. This is a conservative local retry policy, not a claim about the provider's limit. A new 429 starts another cooldown, and a valid longer provider deadline is respected. Previously stored unknown Workday cooldowns are eligible only when the corresponding recorded source error identifies the 429 or a later blocked check, with no unresolved request. Other unknown provider deadlines remain blocked.
 
@@ -33,6 +33,20 @@ Read the ordinary scan logs before scheduling a probe. The saved host marker onl
 | Amazon | Local pending marker on the jobs host | Use the employer career site for manual discovery. Obtain a permitted read interface and retry window from Amazon before resuming automation. [Amazon Jobs conditions](https://www.amazon.jobs/en/privacy_page?notice_id=us-conditions-english&region_id=region_us) |
 | Apple | Local pending marker on the jobs host | Keep automation on hold pending an Apple-authorized interface or written permission. Apple's site terms restrict automated monitoring. [Apple site terms](https://www.apple.com/legal/internet-services/terms/site.html) |
 
-A deterministic reproduction rejected the intent write before dispatch. The HTTP client had already changed the in-memory pending map. A later save of that map produced a hold despite zero outgoing requests. A fix can roll back a marker on a definitive pre-dispatch write rejection. An uncertain request or database write still requires reconciliation. Existing Boolean markers contain insufficient history for a bulk clear.
+## Reconcile one hosted provider marker
 
-After receiving provider evidence, stop all hosted writers and retain a verified authoritative backup. Reconcile only the named host through an approved Turso procedure with a verified retry deadline. The local JSON command above cannot alter Turso. Confirm the change with a readback and observe the next ordinary scheduled source scan. Preserve longer deadlines, pending Discord deliveries, and historical acknowledgements.
+The previous HTTP client could leave an in-memory host marker after an intent save was rejected. A later successful save made that marker durable even though the request had never been dispatched. The regression covers a rejected write and interruptions while saving the intent. It also verifies that a failed or unknown outcome after transport starts still holds the host.
+
+1. Identify the exact host, affected adapters, current marker, and any saved deadline. Correlate the first appearance with the writer revision, scan logs, and provider response evidence. A later error reporting an existing hold, elapsed time, or a response from a different client cannot identify the original outcome.
+2. Use the strongest evidence for that host.
+
+   | Evidence | Decision |
+   | --- | --- |
+   | Authoritative records tie this marker to an operation proved to stop before dispatch. | Remove only that host key. Preserve any separate cooldown and provider permission requirement. |
+   | A definitive response records a valid retry deadline, or the affected provider confirms a safe future resumption time for this client and endpoint. | Replace the pending marker with the verified deadline. Keep any later existing deadline. |
+   | Workday reports 429 without a usable deadline and has no unresolved request. | Use the existing one-hour probe policy. |
+   | The response, commit, permission, or required retry time remains unresolved. | Keep the hold. A Boolean marker and an incomplete log provide insufficient evidence to clear it. |
+
+3. Before a live state change, obtain approval for the named host and change. Stop every hosted and legacy writer. Confirm writer quiescence and retain a verified backup of the authoritative ledger. Record the current revision, safety digest, and the identity and delivery digests in the private evidence.
+4. Rehearse the change against an isolated copy. Use only a reviewed, revision-checked write to the authoritative safety state. Abort if the current revision or safety digest differs from the audited snapshot. Compare the before and after safety maps and confirm that only the selected host changed. Verify that Discord safety state, delivery attempts, and acknowledgement identities are identical. The local JSON command above cannot modify Turso.
+5. Read back the authoritative ledger before resuming the normal schedule. Observe the first ordinary probe after the deadline. A new 429 starts another cooldown. A successful complete scan supplies source evidence. Confirm any eventual alert against its persisted acknowledgement.
