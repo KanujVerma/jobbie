@@ -289,6 +289,25 @@ class HTTPClient:
         self.requests_started += 1
         return self.session.request(method, url, **kwargs)
 
+    def _stop_listing_host(self, host, delay):
+        self._listing_stopped.add(host)
+        self._set_cooldown(host, PUBLIC_READ_COOLDOWN_SECONDS if delay is None else delay)
+        self._persist_rate_state()
+
+    def _track_listing_stream(self, response, host):
+        read_chunks = response.iter_content
+
+        def tracked_chunks(*args, **kwargs):
+            try:
+                yield from read_chunks(*args, **kwargs)
+            except (requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError,
+                    requests.exceptions.ContentDecodingError):
+                response.close()
+                self._stop_listing_host(host, None)
+                raise
+
+        response.iter_content = tracked_chunks
+
     def _get_listing(self, url, host, allow_not_modified, kwargs):
         last_attempt = min(self.max_retries, 2)
         for attempt in range(last_attempt + 1):
@@ -298,9 +317,7 @@ class HTTPClient:
                 if isinstance(error, requests.ConnectTimeout) and attempt < last_attempt:
                     time.sleep(_RETRY_DELAYS[attempt])
                     continue
-                self._listing_stopped.add(host)
-                self._set_cooldown(host, PUBLIC_READ_COOLDOWN_SECONDS)
-                self._persist_rate_state()
+                self._stop_listing_host(host, None)
                 raise
             status = response.status_code
             if status == 304 and allow_not_modified:
@@ -311,9 +328,7 @@ class HTTPClient:
             if status == 429 or (status == 503 and "Retry-After" in response.headers):
                 delay = self._retry_after_delay(response)
                 response.close()
-                self._listing_stopped.add(host)
-                self._set_cooldown(host, PUBLIC_READ_COOLDOWN_SECONDS if delay is None else delay)
-                self._persist_rate_state()
+                self._stop_listing_host(host, delay)
             elif status in (401, 403):
                 response.close()
                 self._set_cooldown(url, None)
@@ -325,6 +340,8 @@ class HTTPClient:
             elif status >= 400:
                 response.close()
             response.raise_for_status()
+            if kwargs.get("stream"):
+                self._track_listing_stream(response, host)
             return response
 
     def polite_delay(self, min_s: float = 2.0, max_s: float = 4.0) -> None:

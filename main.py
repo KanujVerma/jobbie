@@ -962,7 +962,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                         f"candidates={len(alert_candidates)} alerted={alerted}"
                     )
 
-            if browser is not None or http.requests_started != requests_before:
+            if http.requests_started != requests_before or browser_required([company_cfg], ADAPTER_REGISTRY):
                 http.polite_delay(min_delay, max_delay)
 
     finally:

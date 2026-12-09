@@ -470,6 +470,30 @@ def test_public_listing_reads_restart_after_timeout_without_an_indefinite_hold(m
     assert len(writes) == 1
 
 
+@pytest.mark.parametrize("error", [requests.ConnectionError, requests.exceptions.ChunkedEncodingError])
+def test_public_listing_stream_interruption_stops_same_host(monkeypatch, error):
+    from src.adapters.public_board import PublicBoardError, read_public_body
+
+    url = "https://boards-api.greenhouse.io/v1/boards/example/jobs"
+    now = 2000000000
+    monkeypatch.setattr("src.http.time.time", lambda: now)
+    state = {}
+    writes = []
+    response = make_resp(200)
+    response.__enter__.return_value = response
+    response.iter_content.side_effect = error("body interrupted")
+    client, transport = make_client([response, make_resp(200)])
+    client.configure_rate_limit(state, lambda: writes.append(1), public_listing_reads=True)
+
+    with pytest.raises(PublicBoardError):
+        read_public_body(client, url)
+    assert state["provider_rate_limit_until"] == {"boards-api.greenhouse.io": now + 3600}
+    assert writes == [1]
+    with pytest.raises(ProviderHold):
+        client.get(url.replace("/example/", "/other/"))
+    assert transport.request.call_count == 1
+
+
 def test_public_listing_reads_do_not_write_for_success_or_definitive_server_retry(monkeypatch):
     monkeypatch.setattr("src.http.time.sleep", lambda seconds: None)
     url = "https://boards-api.greenhouse.io/v1/boards/example/jobs"
