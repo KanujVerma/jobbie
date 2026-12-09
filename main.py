@@ -422,7 +422,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     if recovered:
         persist_provider_limits()
         logger.info('Scheduled conservative Workday recovery probes for %d hosts', recovered)
-    http.configure_rate_limit(state, persist_provider_limits)
+    http.configure_rate_limit(state, persist_provider_limits, public_listing_reads=True)
 
     stale_after_hours = float(config.defaults.get("adapter_stale_after_hours", 24))
     alert_count = 0
@@ -477,7 +477,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             and not getattr(args, 'dry_run', False) and not getattr(args, 'company', None)):
         rows = [asdict(lead) for lead in feed_leads]
         directory = []
-        if directory_enabled or portfolios_enabled:
+        known_sources = list(config.companies) + all_dynamic
+        candidate = choose_candidate(rows, known_sources, state, run_start)
+        if candidate is None and (directory_enabled or portfolios_enabled):
             from src.startup_directory import refresh_directory, refresh_portfolios
 
             cache = state.setdefault("rocketlist_directory", {})
@@ -488,7 +490,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 if directory_enabled:
                     refresh_directory(cache, http, run_start.timestamp(), lambda: write_state(state))
                     directory.extend(cache.get("boards", ()))
-        candidate = choose_candidate(rows, list(config.companies) + all_dynamic, state, run_start, directory=directory)
+            candidate = choose_candidate([], known_sources, state, run_start, directory=directory)
         if candidate is not None:
             key = candidate['provider'] + ':' + candidate['board_id'].casefold()
             from_directory = candidate in directory
@@ -564,6 +566,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 logger.debug(f"Skipping {cname}: adapter '{adapter_key}' not registered")
                 continue
 
+            requests_before = http.requests_started
             adapter_cls = ADAPTER_REGISTRY[adapter_key]
             adapter = adapter_cls(cname, company_cfg.get("config", {}), http, browser=browser)
             if screening is not None and getattr(adapter, 'defer_screening_details', None) is False:
@@ -959,8 +962,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                         f"candidates={len(alert_candidates)} alerted={alerted}"
                     )
 
-            # Polite delay between companies
-            http.polite_delay(min_delay, max_delay)
+            if http.requests_started != requests_before or browser_required([company_cfg], ADAPTER_REGISTRY):
+                http.polite_delay(min_delay, max_delay)
 
     finally:
         if browser is not None:

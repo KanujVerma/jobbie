@@ -61,3 +61,32 @@ def test_provider_reconciliation_never_shortens_existing_cooldown(tmp_path):
     recovered = json.loads(path.read_text())
     assert recovered['provider_rate_limit_until']['example.test'] == later
     assert recovered['provider_requests_pending'] == {'other.test': True}
+
+
+def test_only_the_audited_public_listing_hold_can_use_a_local_recovery_window(tmp_path):
+    path = tmp_path / 'state.json'
+    state = _empty_state()
+    target = 'boards-api.greenhouse.io'
+    state['provider_requests_pending'] = {
+        target: True, 'api.ashbyhq.com': True, 'jobs.apple.com': True,
+    }
+    state['provider_rate_limit_until'] = {'api.ashbyhq.com': 'unknown'}
+    state['alerted_urls'] = {'https://example.test/old': {'company': 'Example'}}
+    path.write_text(json.dumps(state))
+    before = path.read_bytes()
+    args = ('--kind', 'provider', '--bounded-listing-recovery', '--no-active-writer')
+    for host in ('jobs.apple.com', 'api.ashbyhq.com'):
+        assert invoke(path, *args, '--host', host).returncode != 0
+        assert path.read_bytes() == before
+
+    now = datetime.now(timezone.utc)
+    result = invoke(path, *args, '--host', target)
+    assert result.returncode == 0, result.stderr
+    recovered = json.loads(path.read_text())
+    expected = json.loads(before)
+    deadline = recovered['provider_rate_limit_until'][target]
+    assert now.timestamp() + 3600 <= deadline <= datetime.now(timezone.utc).timestamp() + 3600
+    expected['provider_rate_limit_until'][target] = deadline
+    expected['provider_requests_pending'].pop(target)
+    assert recovered == expected
+    assert invoke(path, *args, '--host', target).returncode != 0

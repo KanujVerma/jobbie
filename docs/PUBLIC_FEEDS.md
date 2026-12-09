@@ -2,6 +2,8 @@
 
 Jobbie uses licensed feed records as discovery leads. The active manifest configures three Headcount Labs CSVs for entry-level, new-grad software and AI/ML roles. See [production status](PRODUCTION.md) for the latest read and replay evidence.
 
+Job-backed candidates take priority when choosing a new employer to verify. The scanner consults RocketList and portfolio directories when no licensed feed lead yields an eligible candidate. Configured direct ATS monitors continue to run on the ordinary scan schedule.
+
 ## Rights and source evaluation
 
 Headcount Labs licenses the database under ODbL 1.0 and its contents under DbCL 1.0. Employer descriptions retain their own rights. The manifest records the source URL, permission evidence and attribution. [Headcount Labs license](https://github.com/HeadcountLabs/entry-level-jobs#license)

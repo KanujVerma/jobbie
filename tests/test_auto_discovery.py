@@ -39,6 +39,17 @@ def test_discovery_can_consider_a_provider_after_its_deadline():
     assert choose_candidate([], [], state, NOW, directory=[CANDIDATE]) == CANDIDATE
 
 
+def test_discovery_prefers_a_job_backed_candidate_to_a_directory_entry():
+    from src.auto_discovery import choose_candidate
+
+    lead = {'employer': 'Other Labs', 'title': 'Software Engineer New Grad',
+            'url': 'https://job-boards.greenhouse.io/other/jobs/123'}
+    result = choose_candidate([lead], [], {}, NOW, directory=[CANDIDATE])
+
+    assert result['provider'] == 'greenhouse'
+    assert result['board_id'] == 'other'
+
+
 def pages(indexable=True, company='Example', link='https://jobs.ashbyhq.com/example/job-1'):
     app = {'organization': {'name': company, 'publicWebsite': 'https://example.com',
                             'hostedJobsPageSlug': 'example', 'allowJobPostIndexing': indexable}}

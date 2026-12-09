@@ -14,8 +14,22 @@ logger = logging.getLogger(__name__)
 
 _RETRY_DELAYS = [1, 2, 4]
 _WORKDAY_PROBE_INTERVAL = 3600
+PUBLIC_READ_COOLDOWN_SECONDS = 3600
 _RATE_LIMIT_ACTIVE = "Provider rate limit is still active"
 _WORKDAY_HOST = re.compile(r"[a-z0-9][a-z0-9.-]*\.myworkdayjobs\.com")
+_PUBLIC_LISTING_PATHS = {
+    "api.ashbyhq.com": r"/posting-api/job-board/[\w-]+",
+    "boards-api.greenhouse.io": r"/v1/boards/[\w-]+/jobs",
+    "api.lever.co": r"/v0/postings/[\w-]+",
+    "api.smartrecruiters.com": r"/v1/companies/[\w-]+/postings",
+    "raw.githubusercontent.com": (
+        r"/HeadcountLabs/(?:entry-level-jobs|new-grad-software-engineer-jobs|ai-ml-engineer-jobs)/main/data/jobs\.csv"
+    ),
+}
+_LISTING_TRANSPORT_ERRORS = (
+    requests.Timeout, requests.ConnectionError, requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ContentDecodingError,
+)
 
 
 class ProviderHold(requests.RequestException):
@@ -72,6 +86,14 @@ def provider_hold_reason(state: dict, host: str, now: float) -> str | None:
     return None
 
 
+def _is_public_listing(url, host):
+    path = _PUBLIC_LISTING_PATHS.get(host)
+    if path is None and re.fullmatch(r"[a-z0-9][a-z0-9-]*\.recruitee\.com", host):
+        path = r"/api/feeds/offers\.xml"
+    return (path is not None and url.scheme == "https" and url.netloc == host and not url.query and not url.fragment
+            and re.fullmatch(path, url.path, re.ASCII) is not None)
+
+
 class HTTPClient:
     def __init__(self, user_agent: str, timeout: int = 15, max_retries: int = 3):
         # urllib3 DEBUG logs include request paths and query strings. Keep our
@@ -86,10 +108,14 @@ class HTTPClient:
         self._persist_rate_state = lambda: None
         self._workday_responses = {}
         self._workday_stopped = set()
+        self._public_listing_reads = False
+        self._listing_stopped = set()
+        self.requests_started = 0
 
-    def configure_rate_limit(self, state: dict, persist) -> None:
+    def configure_rate_limit(self, state: dict, persist, *, public_listing_reads=False) -> None:
         self._rate_state = state
         self._persist_rate_state = persist
+        self._public_listing_reads = public_listing_reads
 
     def _check_provider_cooldown(self, host: str) -> None:
         reason = provider_hold_reason(self._rate_state, host, time.time())
@@ -97,22 +123,25 @@ class HTTPClient:
             raise ProviderHold(reason)
 
     def _record_provider_cooldown(self, host: str, delay: float | None) -> None:
-        limits = self._rate_state.setdefault("provider_rate_limit_until", {})
-        if not isinstance(limits, dict):
-            raise requests.RequestException("Invalid provider cooldown state")
         # A single cautious probe after an hour is our policy, not a claimed
         # provider deadline; a new 429 starts another cooldown.
         if delay is None and _WORKDAY_HOST.fullmatch(host):
             delay = _WORKDAY_PROBE_INTERVAL
+        self._set_cooldown(host, delay)
+        self._finish_provider_request(host)
+
+    def _set_cooldown(self, key, delay):
+        limits = self._rate_state.setdefault("provider_rate_limit_until", {})
+        if not isinstance(limits, dict):
+            raise requests.RequestException("Invalid provider cooldown state")
         deadline = time.time() + delay if delay is not None else None
         if deadline is None or not math.isfinite(deadline):
-            limits[host] = "unknown"
+            limits[key] = "unknown"
         else:
-            prior = limits.get(host)
+            prior = limits.get(key)
             if isinstance(prior, (int, float)) and not isinstance(prior, bool) and math.isfinite(prior):
                 deadline = max(prior, deadline)
-            limits[host] = deadline
-        self._finish_provider_request(host)
+            limits[key] = deadline
 
     def _begin_provider_request(self, host: str) -> None:
         key = "provider_requests_pending"
@@ -169,25 +198,36 @@ class HTTPClient:
 
     def _request(self, method: str, url: str, **kwargs) -> requests.Response:
         allow_not_modified = kwargs.pop('allow_not_modified', False) is True
-        host = urlsplit(url).hostname
+        parsed = urlsplit(url)
+        host = parsed.hostname
         if not host:
             raise requests.RequestException("Provider URL has no host")
         host = host.lower()
         workday = bool(_WORKDAY_HOST.fullmatch(host))
         if workday and host in self._workday_stopped:
             raise requests.RequestException("Workday host stopped after a rate limit")
+        if host in self._listing_stopped:
+            raise ProviderHold("Public listing host paused for this scan")
         self._check_provider_cooldown(host.lower())
         kwargs.setdefault("timeout", self.timeout)
         # Automatic redirects bypass the destination host's persisted blocker.
         # Fail closed instead of issuing an unchecked follow-up request.
         kwargs["allow_redirects"] = False
+        listing = method == "GET" and _is_public_listing(parsed, host)
+        if listing and provider_hold_reason(self._rate_state, url, time.time()) is not None:
+            raise ProviderHold("Public listing endpoint refused access")
+        if (self._public_listing_reads and listing
+                and not kwargs.get("auth") and not self.session.auth
+                and not any(header.lower() in {"authorization", "cookie"}
+                            for header in (kwargs.get("headers") or {}))):
+            return self._get_listing(url, host, allow_not_modified, kwargs)
         last_exc: Exception | None = None
         last_resp: requests.Response | None = None
 
         for attempt in range(self.max_retries + 1):
             try:
                 self._begin_provider_request(host.lower())
-                resp = self.session.request(method, url, **kwargs)
+                resp = self._send(method, url, kwargs)
                 if workday:
                     self._workday_responses[host] = self._workday_responses.get(host, 0) + 1
                     if resp.status_code != 429:
@@ -248,6 +288,65 @@ class HTTPClient:
         if last_resp is not None:
             last_resp.raise_for_status()
         raise last_exc or requests.RequestException(f"All retries failed for {url}")
+
+    def _send(self, method, url, kwargs):
+        self.requests_started += 1
+        return self.session.request(method, url, **kwargs)
+
+    def _stop_listing_host(self, host, delay):
+        self._listing_stopped.add(host)
+        self._set_cooldown(host, PUBLIC_READ_COOLDOWN_SECONDS if delay is None else delay)
+        self._persist_rate_state()
+
+    def _track_listing_stream(self, response, host):
+        read_chunks = response.iter_content
+
+        def tracked_chunks(*args, **kwargs):
+            try:
+                yield from read_chunks(*args, **kwargs)
+            except _LISTING_TRANSPORT_ERRORS:
+                response.close()
+                self._stop_listing_host(host, None)
+                raise
+
+        response.iter_content = tracked_chunks
+
+    def _get_listing(self, url, host, allow_not_modified, kwargs):
+        last_attempt = min(self.max_retries, 2)
+        for attempt in range(last_attempt + 1):
+            try:
+                response = self._send("GET", url, {**kwargs, "stream": True})
+            except _LISTING_TRANSPORT_ERRORS as error:
+                if isinstance(error, requests.ConnectTimeout) and attempt < last_attempt:
+                    time.sleep(_RETRY_DELAYS[attempt])
+                    continue
+                self._stop_listing_host(host, None)
+                raise
+            status = response.status_code
+            if status == 304 and allow_not_modified:
+                return response
+            if 300 <= status < 400:
+                response.close()
+                raise requests.HTTPError("Provider redirect requires explicit configuration", response=response)
+            if status == 429 or (status == 503 and "Retry-After" in response.headers):
+                delay = self._retry_after_delay(response)
+                response.close()
+                self._stop_listing_host(host, delay)
+            elif status in (401, 403):
+                response.close()
+                self._set_cooldown(url, None)
+                self._persist_rate_state()
+            elif status >= 500 and attempt < last_attempt:
+                response.close()
+                time.sleep(_RETRY_DELAYS[attempt])
+                continue
+            elif status >= 400:
+                response.close()
+            response.raise_for_status()
+            self._track_listing_stream(response, host)
+            if not kwargs.get("stream"):
+                _ = response.content
+            return response
 
     def polite_delay(self, min_s: float = 2.0, max_s: float = 4.0) -> None:
         """Sleep random seconds between min_s and max_s."""

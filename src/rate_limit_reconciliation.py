@@ -1,12 +1,17 @@
 """Offline, operator-attested recovery of rate-limit blockers; never resolves delivery."""
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 import math
 import os
 import re
 
 from src.storage import load_state, save_state
+from src.http import PUBLIC_READ_COOLDOWN_SECONDS
+
+_AUDITED_LISTING_HOSTS = frozenset({
+    "api.ashbyhq.com", "api.lever.co", "api.smartrecruiters.com", "boards-api.greenhouse.io",
+})
 
 
 def main():
@@ -14,16 +19,27 @@ def main():
     parser.add_argument('--state', required=True)
     parser.add_argument('--kind', required=True, choices=('discord', 'provider'))
     parser.add_argument('--host')
-    parser.add_argument('--not-before', required=True, help='Verified future ISO timestamp with timezone')
-    parser.add_argument('--verified-deadline', action='store_true', required=True,
-                        help='Attest the provider confirmed that requests at or after this time are permitted')
+    parser.add_argument('--not-before', help='Verified future ISO timestamp with timezone')
+    evidence = parser.add_mutually_exclusive_group(required=True)
+    evidence.add_argument('--verified-deadline', action='store_true',
+                          help='Attest the provider confirmed that requests at or after this time are permitted')
+    evidence.add_argument('--bounded-listing-recovery', action='store_true',
+                          help='Attest the audited host marker covers only permitted public listing reads')
     parser.add_argument('--no-active-writer', action='store_true', required=True,
                         help='Attest all other writers are stopped for the entire operation')
     args = parser.parse_args()
     try:
-        deadline = datetime.fromisoformat(args.not_before)
-        if deadline.tzinfo is None or deadline.utcoffset() is None or deadline <= datetime.now(timezone.utc):
-            raise ValueError('not-before must be a future, timezone-aware timestamp')
+        now = datetime.now(timezone.utc)
+        if args.bounded_listing_recovery:
+            if args.kind != 'provider' or args.host not in _AUDITED_LISTING_HOSTS or args.not_before is not None:
+                raise ValueError('bounded listing recovery requires one audited provider host and its built-in cooldown')
+            deadline = now + timedelta(seconds=PUBLIC_READ_COOLDOWN_SECONDS)
+        else:
+            if not args.not_before:
+                raise ValueError('verified-deadline requires not-before')
+            deadline = datetime.fromisoformat(args.not_before)
+            if deadline.tzinfo is None or deadline.utcoffset() is None or deadline <= now:
+                raise ValueError('not-before must be a future, timezone-aware timestamp')
         if args.kind == 'provider' and (not args.host or not re.fullmatch(r'[a-z0-9.-]+', args.host)):
             raise ValueError('provider requires a lowercase hostname')
         if args.kind == 'discord' and args.host:
@@ -44,6 +60,8 @@ def main():
             limits = state.get('provider_rate_limit_until', {})
             if not isinstance(pending, dict) or not isinstance(limits, dict):
                 raise ValueError('invalid provider safety state')
+            if args.bounded_listing_recovery and (pending.get(args.host) is not True or args.host in limits):
+                raise ValueError('audited marker changed or the host has a separate cooldown')
             if args.host not in pending and limits.get(args.host) != 'unknown':
                 raise ValueError('no unknown provider blocker for host')
             pending.pop(args.host, None)

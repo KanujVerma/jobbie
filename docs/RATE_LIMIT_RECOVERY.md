@@ -1,6 +1,10 @@
 # Offline rate-limit recovery
 
-A provider request or Discord webhook interrupted after dispatch may have received a 429 whose deadline was lost. If the provider intent save raises before dispatch, the HTTP client restores its previous in-memory map. Read back any durable or uncertain intent. A process can stop between saving the intent and starting transport. Keep the hold when the available evidence cannot distinguish that gap from an interrupted request. Jobbie blocks the affected provider host, or all Discord sends, until the uncertain request is reconciled. A timeout also leaves the marker in place. An uncertain job delivery remains separately recorded and is never automatically retried. Provider redirects fail closed; a source that needs a redirect must be configured and verified separately before it can be scanned.
+An interrupted Discord send can have delivered without returning a response. Its durable intent stays in place until reconciled. An uncertain job delivery is never automatically retried.
+
+The scanner uses bounded recovery for the documented public listing GETs on Ashby, Greenhouse, Lever, SmartRecruiters and Recruitee and the three configured Headcount Labs CSVs. Successful reads require no intent writes. The client retries connection timeouts and ordinary server errors at most twice. A terminal transport failure or a 429 with an absent or invalid deadline persists a one-hour cooldown. A valid `Retry-After` is persisted, and the client stops requests to that host for the rest of the scan. A 401 or 403 holds the specific listing endpoint. An abrupt stop before the response is recorded can leave an unknown remote deadline. The next eligible read uses the ordinary scan schedule.
+
+Other provider routes and older host-wide markers still require the existing recovery checks. If the provider intent save raises before dispatch, the client restores its previous in-memory map. A process can stop between saving that intent and starting transport. Read back any durable or uncertain intent. Redirects still require a separately verified endpoint.
 
 When a Workday host returns a confirmed 429 without a usable `Retry-After`, Jobbie waits one hour before allowing one later probe. This is a conservative local retry policy, not a claim about the provider's limit. A new 429 starts another cooldown, and a valid longer provider deadline is respected. Previously stored unknown Workday cooldowns are eligible only when the corresponding recorded source error identifies the 429 or a later blocked check, with no unresolved request. Other unknown provider deadlines remain blocked.
 
@@ -14,6 +18,14 @@ python -m src.rate_limit_reconciliation --state PATH --kind provider --host exam
 ```
 
 The command preserves existing delivery attempts, acknowledgements and any later known deadline. It does not determine whether Discord delivered a job alert. Inspect Discord and the retained `delivery_attempts` separately; an uncertain delivery stays blocked from automatic retry even after the global rate blocker is reconciled. The sample times and host are placeholders, not recommendations. This command handles local JSON only; it is not a procedure for altering hosted state.
+
+For an individually audited legacy marker on a permitted public listing host, use the local one-hour policy on an isolated JSON copy.
+
+```sh
+python -m src.rate_limit_reconciliation --state PATH --kind provider --host boards-api.greenhouse.io --bounded-listing-recovery --no-active-writer
+```
+
+This mode accepts only the four audited listing hosts, an exact `true` marker and an absent separate cooldown. It changes one host. Verify that the original marker represents an interrupted permitted read and check current access restrictions before using this mode. The resulting deadline is a local policy, not a provider instruction. Follow the hosted procedure below for any production change.
 
 ## December 8 provider recovery
 

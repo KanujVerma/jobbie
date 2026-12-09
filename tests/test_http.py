@@ -9,7 +9,7 @@ import requests
 import responses
 
 from src.database_state import StateConflict, StateOutcomeUnknown
-from src.http import HTTPClient
+from src.http import HTTPClient, ProviderHold
 
 
 def make_resp(status: int, headers: dict | None = None) -> MagicMock:
@@ -30,6 +30,7 @@ def make_resp(status: int, headers: dict | None = None) -> MagicMock:
 def make_client(responses: list) -> tuple[HTTPClient, MagicMock]:
     client = HTTPClient(user_agent="test-agent", timeout=15, max_retries=3)
     session = MagicMock()
+    session.auth = None
     session.request.side_effect = responses
     client.session = session
     return client, session
@@ -443,3 +444,158 @@ def test_unknown_429_deadline_blocks_restart_without_retry(headers):
     with pytest.raises(requests.RequestException):
         restarted.get('https://example.test/jobs')
     later.request.assert_not_called()
+def test_public_listing_reads_restart_after_timeout_without_an_indefinite_hold(monkeypatch):
+    url = "https://aikidosecurity.recruitee.com/api/feeds/offers.xml"
+    now = 2000000000
+    monkeypatch.setattr("src.http.time.time", lambda: now)
+    state = {}
+    writes = []
+    client, transport = make_client([requests.ReadTimeout("no response")])
+    client.configure_rate_limit(state, lambda: writes.append(dict(state)), public_listing_reads=True)
+
+    with pytest.raises(requests.ReadTimeout):
+        client.get(url)
+    assert transport.request.call_count == 1
+    assert "provider_requests_pending" not in state
+    assert state["provider_rate_limit_until"]["aikidosecurity.recruitee.com"] == now + 3600
+    assert len(writes) == 1
+
+    restarted, transport = make_client([make_resp(200)])
+    restarted.configure_rate_limit(state, lambda: writes.append(dict(state)), public_listing_reads=True)
+    with pytest.raises(ProviderHold):
+        restarted.get(url)
+    assert transport.request.call_count == 0
+    now += 3600
+    assert restarted.get(url).status_code == 200
+    assert len(writes) == 1
+
+
+@pytest.mark.parametrize("error", [requests.ConnectionError, requests.exceptions.ChunkedEncodingError])
+def test_public_listing_stream_interruption_stops_same_host(monkeypatch, error):
+    from src.adapters.public_board import PublicBoardError, read_public_body
+
+    url = "https://boards-api.greenhouse.io/v1/boards/example/jobs"
+    now = 2000000000
+    monkeypatch.setattr("src.http.time.time", lambda: now)
+    state = {}
+    writes = []
+    response = make_resp(200)
+    response.__enter__.return_value = response
+    response.iter_content.side_effect = error("body interrupted")
+    client, transport = make_client([response, make_resp(200)])
+    client.configure_rate_limit(state, lambda: writes.append(1), public_listing_reads=True)
+
+    with pytest.raises(PublicBoardError):
+        read_public_body(client, url)
+    assert state["provider_rate_limit_until"] == {"boards-api.greenhouse.io": now + 3600}
+    assert writes == [1]
+    with pytest.raises(ProviderHold):
+        client.get(url.replace("/example/", "/other/"))
+    assert transport.request.call_count == 1
+
+
+@pytest.mark.parametrize("error", [requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError])
+def test_buffered_listing_interruption_stops_same_host(monkeypatch, error):
+    host = "api.smartrecruiters.com"
+    url = f"https://{host}/v1/companies/WesternDigital/postings"
+    now = 2000000000
+    monkeypatch.setattr("src.http.time.time", lambda: now)
+    client, transport = make_client([error("body interrupted"), make_resp(200)])
+    state = {}
+    writes = []
+    client.configure_rate_limit(state, lambda: writes.append(1), public_listing_reads=True)
+
+    with pytest.raises(error):
+        client.get(url)
+    assert state["provider_rate_limit_until"] == {host: now + 3600}
+    assert writes == [1]
+    with pytest.raises(ProviderHold):
+        client.get(url.replace("WesternDigital", "sandisk"))
+    assert transport.request.call_count == 1
+
+
+def test_buffered_listing_keeps_retry_header_without_reading_a_broken_error_body(monkeypatch):
+    host = "api.smartrecruiters.com"
+    url = f"https://{host}/v1/companies/WesternDigital/postings"
+    now = 2000000000
+    monkeypatch.setattr("src.http.time.time", lambda: now)
+    client, transport = make_client([])
+    state = {}
+    client.configure_rate_limit(state, lambda: None, public_listing_reads=True)
+    response = make_resp(429, {"Retry-After": "7200"})
+    response.iter_content.side_effect = requests.exceptions.ChunkedEncodingError("body interrupted")
+
+    def read_listing(*args, stream=False, **kwargs):
+        if not stream:
+            response.iter_content()
+        return response
+
+    transport.request.side_effect = read_listing
+    with pytest.raises(requests.HTTPError):
+        client.get(url)
+    assert state["provider_rate_limit_until"] == {host: now + 7200}
+    response.iter_content.assert_not_called()
+
+
+def test_public_listing_reads_do_not_write_for_success_or_definitive_server_retry(monkeypatch):
+    monkeypatch.setattr("src.http.time.sleep", lambda seconds: None)
+    url = "https://boards-api.greenhouse.io/v1/boards/example/jobs"
+    client, transport = make_client([make_resp(503), make_resp(200), make_resp(304)])
+    writes = []
+    client.configure_rate_limit({}, lambda: writes.append(1), public_listing_reads=True)
+
+    assert client.get(url).status_code == 200
+    assert client.get(url, allow_not_modified=True).status_code == 304
+    assert transport.request.call_count == 3
+    assert writes == []
+
+
+def test_public_listing_429_stops_this_scan_and_keeps_longer_provider_deadline(monkeypatch):
+    now = 2000000000
+    monkeypatch.setattr("src.http.time.time", lambda: now)
+    url = "https://api.ashbyhq.com/posting-api/job-board/example"
+    client, transport = make_client([make_resp(429, {"Retry-After": "7200"})])
+    state = {}
+    writes = []
+    client.configure_rate_limit(state, lambda: writes.append(1), public_listing_reads=True)
+
+    with pytest.raises(requests.HTTPError):
+        client.get(url)
+    assert state["provider_rate_limit_until"]["api.ashbyhq.com"] == now + 7200
+    assert len(writes) == transport.request.call_count == 1
+    now += 7200
+    with pytest.raises(ProviderHold):
+        client.get(url)
+
+
+def test_public_listing_refusal_is_durable_and_keeps_unrelated_boards_available():
+    failed = "https://boards-api.greenhouse.io/v1/boards/denied/jobs"
+    allowed = "https://boards-api.greenhouse.io/v1/boards/other/jobs"
+    client, transport = make_client([make_resp(403)])
+    state = {}
+    client.configure_rate_limit(state, lambda: None, public_listing_reads=True)
+    with pytest.raises(requests.HTTPError):
+        client.get(failed)
+    assert transport.request.call_count == 1
+
+    restarted, transport = make_client([make_resp(200)])
+    restarted.configure_rate_limit(state, lambda: None)
+    with pytest.raises(ProviderHold):
+        restarted.get(failed)
+    assert restarted.get(allowed).status_code == 200
+    assert transport.request.call_count == 1
+
+
+def test_public_listing_mode_keeps_legacy_host_markers_and_unrelated_routes():
+    host = "api.ashbyhq.com"
+    url = "https://api.ashbyhq.com/posting-api/job-board/example"
+    state = {"provider_requests_pending": {host: False}}
+    client, transport = make_client([make_resp(200)])
+    writes = []
+    client.configure_rate_limit(state, lambda: writes.append(1), public_listing_reads=True)
+    with pytest.raises(ProviderHold):
+        client.get(url)
+    assert state["provider_requests_pending"] == {host: False}
+    assert transport.request.call_count == 0
+    assert client.post("https://other.example/private").status_code == 200
+    assert len(writes) == 2
