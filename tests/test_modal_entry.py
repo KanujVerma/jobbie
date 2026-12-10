@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import os
 from pathlib import Path
 import subprocess
 import shutil
@@ -398,6 +399,34 @@ def test_sdk_generated_mount_inventory_contains_nested_runtime_files(tmp_path, m
     result = subprocess.run([sys.executable, '-c', 'import modal_app; import main'], cwd=tmp_path,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
     assert result.returncode == 0, result.stderr.decode()
+
+
+def test_feedback_readiness_is_set_before_source_mounts():
+    script = '''
+from modal import Image
+
+env = Image.env
+add_dir = Image.add_local_dir
+steps = []
+
+def record_env(image, variables):
+    if variables.get("JOBBIE_DISCORD_FEEDBACK_READY") == "true":
+        steps.append("feedback readiness")
+    return env(image, variables)
+
+def record_dir(image, *args, **kwargs):
+    steps.append("source mount")
+    return add_dir(image, *args, **kwargs)
+
+Image.env = record_env
+Image.add_local_dir = record_dir
+import modal_app
+assert steps.index("feedback readiness") < steps.index("source mount")
+'''
+    deployment_env = dict(os.environ, JOBBIE_DISCORD_ENDPOINT_DEPLOY="true", JOBBIE_DISCORD_FEEDBACK_READY="true")
+    result = subprocess.run([sys.executable, "-c", script], env=deployment_env,
+                            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
 
 
 def test_discord_endpoint_registration_is_opt_in(monkeypatch):

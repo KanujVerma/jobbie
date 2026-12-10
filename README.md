@@ -41,15 +41,18 @@ interaction handler before the first scanner cutover with `JOBBIE_DISCORD_ENDPOI
 Modal app. Give the handler's `jobbie-discord-feedback` secret the application ID and public key
 (`DISCORD_APPLICATION_ID`, `DISCORD_PUBLIC_KEY`), channel and owner IDs
 (`DISCORD_ALERT_CHANNEL_ID`, `DISCORD_OWNER_ID`), and access to the scanner's Turso ledger
-(`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`). Set the resulting HTTPS URL as the app's Interactions
-Endpoint URL. Verify Discord accepts the signed PING and measure response time across cold starts
-before enabling delivery with buttons. In this mode the Modal app contains only the receiver.
+(`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`). Configure the existing Radar Worker's `/jobbie` route with
+the Jobbie public key, application and channel IDs, and the resulting Modal HTTPS URL. Set the
+Worker route as the Discord app's Interactions Endpoint URL. It defers the private reply before
+forwarding the signed request. Modal publishes Undo before saving a choice. Verify signed PING,
+cold and warm clicks, and Undo before enabling delivery with buttons. In `only` mode the Modal
+app contains only the receiver.
 Once the frozen Turso ledger has been verified and the legacy writer is stopped, deploy the same
 app with `JOBBIE_DISCORD_ENDPOINT_DEPLOY=true` to include the scanner on its 15-minute schedule.
 Redeploying a running scanner with `only` removes its schedule.
 
 For the scanner, supply the same Discord IDs and public key, `DISCORD_BOT_TOKEN`, and
-`JOBBIE_DISCORD_FEEDBACK_READY=true` in its runtime configuration once verified.
+`JOBBIE_DISCORD_FEEDBACK_READY=true` in its runtime configuration or Modal deployment environment once verified.
 The scanner creates the preference table in its existing private ledger before it first
 posts buttons. Preferences affect the next scan. The Discord app can post without a job webhook.
 Clear the readiness flag to resume ordinary delivery when a job webhook is configured.
@@ -133,7 +136,7 @@ private ledger and stops the model run on failed validation, a cooldown, or an i
 Add `--profile-file /private/profile.json` to include supplied facts for form filling. CLI output
 can contain private information. These commands prepare files locally and stop before submission.
 
-For separate Discord destinations, configure the existing job webhook for `#job-alerts` and `DISCORD_OPS_WEBHOOK_URL` for `#jobbie-ops`. Full live scans group source failures, prolonged empty results, gaps between scanner heartbeats and job-delivery problems into a change report. Repeated identical conditions stay quiet. A later confirmed job delivery clears a delivery problem. Dry runs suppress operational notices.
+Job discovery and interactions go to `#jobs`. The existing `DISCORD_OPS_WEBHOOK_URL` sends operational notices to `#radar`. Full live scans group source failures, prolonged empty results, gaps between scanner heartbeats and job-delivery problems into a change report. Repeated identical conditions stay quiet. A later confirmed job delivery clears a delivery problem. Dry runs suppress operational notices.
 
 A research import also refreshes the original Discord job alert when the private ledger has its message receipt and the matching Discord app or job webhook is configured. Only the employer-reported product and interview fields are displayed there. Unchanged fields require no Discord request. Use `jobbie research "$job_id" --update-alert` with the same database options to reconcile an edit. Historical alerts without message IDs remain available in Jobbie's research view.
 

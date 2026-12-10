@@ -51,6 +51,11 @@ endpoint_mode = os.getenv("JOBBIE_DISCORD_ENDPOINT_DEPLOY", "false")
 if endpoint_mode not in ("", "false", "true", "only"):
     raise ValueError("JOBBIE_DISCORD_ENDPOINT_DEPLOY must be false, true or only")
 openai_mode = os.getenv("JOBBIE_OPENAI_DEPLOY", "false")
+feedback_ready = os.getenv("JOBBIE_DISCORD_FEEDBACK_READY", "")
+if feedback_ready not in ("", "false", "true"):
+    raise ValueError("JOBBIE_DISCORD_FEEDBACK_READY must be false or true")
+if feedback_ready == "true" and endpoint_mode != "true":
+    raise ValueError("Discord feedback delivery requires both the scanner and the interaction handler")
 
 
 class _ScanTerminated(SystemExit):
@@ -98,11 +103,14 @@ if endpoint_mode in ("only", "true"):
     feedback_secret = modal.Secret.from_name("jobbie-discord-feedback")
 
 if endpoint_mode != "only":
-    scanner_image = _package_source(
+    scanner_image = (
         modal.Image.debian_slim(python_version="3.12")
         .pip_install_from_requirements(str(ROOT / "requirements.txt"))
         .pip_install_from_requirements(str(ROOT / "requirements-turso.txt"))
     )
+    if feedback_ready:
+        scanner_image = scanner_image.env({"JOBBIE_DISCORD_FEEDBACK_READY": feedback_ready})
+    scanner_image = _package_source(scanner_image)
     runtime_secrets = [runtime_secret]
     if openai_mode == "true":
         runtime_secrets.append(modal.Secret.from_name("jobbie-openai-verified"))
