@@ -356,8 +356,8 @@ Avoid repeating identical company research for multiple positions.
 
 Use two Discord channels:
 
-- `#job-alerts`: Relevant, eligible and fresh opportunities.
-- `#jobbie-ops`: Significant operational failures, source coverage issues, model outages and budget warnings.
+- `#jobs`: Relevant, eligible and fresh opportunities, with private job-discovery interactions.
+- `#radar`: Significant operational failures, source coverage issues, model outages and budget warnings.
 
 Each job alert should contain, where available:
 - Clickable official job title.

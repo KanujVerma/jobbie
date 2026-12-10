@@ -287,7 +287,10 @@ class FeedbackStore:
         row = self.db.execute("""
             INSERT INTO jobbie_discord_preferences
                 (scope, target, direction, previous, signal_id, last_interaction_id)
-            VALUES (?, ?, ?, NULL, ?, ?)
+            SELECT ?, ?, ?, NULL, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM jobbie_discord_preferences WHERE scope = 'cancelled' AND target = ?
+            )
             ON CONFLICT(scope, target) DO UPDATE SET
                 previous = CASE WHEN direction IS NOT excluded.direction THEN direction ELSE previous END,
                 signal_id = CASE WHEN direction IS NOT excluded.direction THEN excluded.signal_id ELSE signal_id END,
@@ -295,7 +298,7 @@ class FeedbackStore:
                 last_interaction_id = excluded.last_interaction_id
             WHERE last_interaction_id < excluded.last_interaction_id
             RETURNING signal_id
-        """, (scope, target, direction, interaction_id, choice)).fetchone()
+        """, (scope, target, direction, interaction_id, choice, interaction_id)).fetchone()
         if row is None:
             row = self.db.execute(
                 "SELECT signal_id FROM jobbie_discord_preferences WHERE scope=? AND target=?", (scope, target)
@@ -303,13 +306,27 @@ class FeedbackStore:
         return row == (interaction_id,)
 
     def undo(self, scope, target, signal_id, interaction_id):
+        # INVARIANT: Undo fences the exact choice and keeps the ordering watermark for other choices. tests/test_discord_feedback.py
         row = self.db.execute("""
-            UPDATE jobbie_discord_preferences
-            SET direction = previous, previous = NULL, signal_id = NULL, last_interaction_id = ?
-            WHERE scope = ? AND target = ? AND signal_id = ? AND last_interaction_id < ?
+            WITH undo(scope, target, signal_id, choice_order, undo_order) AS (VALUES (?, ?, ?, ?, ?))
+            INSERT INTO jobbie_discord_preferences
+                (scope, target, direction, previous, signal_id, last_interaction_id)
+            SELECT undo.scope, undo.target, NULL, NULL, NULL, current.last_interaction_id
+            FROM undo JOIN jobbie_discord_preferences AS current USING (scope, target)
+            WHERE current.signal_id = undo.signal_id AND current.last_interaction_id < undo.undo_order
+            UNION ALL
+            SELECT 'cancelled', signal_id, NULL, NULL, NULL, undo_order FROM undo
+            WHERE NOT EXISTS (
+                SELECT 1 FROM jobbie_discord_preferences AS current
+                WHERE current.scope = undo.scope AND current.target = undo.target
+                    AND current.last_interaction_id >= undo.choice_order
+            )
+            ON CONFLICT(scope, target) DO UPDATE SET direction = previous, previous = NULL,
+                signal_id = NULL
+            WHERE jobbie_discord_preferences.scope <> 'cancelled'
             RETURNING scope
-        """, (interaction_id.zfill(20), scope, target, signal_id, interaction_id.zfill(20))).fetchone()
-        return row == (scope,)
+        """, (scope, target, signal_id, signal_id.zfill(20), interaction_id.zfill(20))).fetchone()
+        return row is not None
 
 
 def load_alert_preferences(db):
@@ -326,11 +343,28 @@ def _object(value):
     return value if isinstance(value, dict) else {}
 
 
-def _private(content, button=None):
-    data = {"content": content, "flags": 64, "allowed_mentions": {"parse": []}}
-    if button:
-        data["components"] = [{"type": 1, "components": [button]}]
-    return 200, {"type": 4, "data": data}
+def _edit_reply(config, token, content, components=(), embeds=(), *, pending_ack=False, confirm_receipt=False):
+    url = f"{API}/webhooks/{config.application_id}/{token}/messages/@original"
+    data = {"content": content, "components": list(components), "embeds": list(embeds),
+            "allowed_mentions": {"parse": []}}
+    # INVARIANT: Retry a 404 only for the first edit, while Discord may still be registering the ACK. tests/test_discord_feedback.py
+    for delay in (0, 0.1, 0.2, 0.4) if pending_ack else (0,):
+        if delay:
+            time.sleep(delay)
+        try:
+            response = requests.patch(url, timeout=3, allow_redirects=False, json=data)
+        except requests.RequestException as error:
+            logger.warning("Discord interaction reply unconfirmed (%s)", type(error).__name__)
+            return False
+        if response.status_code == 200:
+            if not confirm_receipt or _confirmed_receipt(config, response, data):
+                return True
+            logger.warning("Discord interaction reply did not confirm the private receipt")
+            return False
+        if response.status_code != 404:
+            break
+    logger.warning("Discord interaction reply returned HTTP %s", response.status_code)
+    return False
 
 
 def _verified_payload(config, headers, body):
@@ -352,9 +386,24 @@ def _contains_button(message, custom_id):
         return False
     for row in rows:
         buttons = _object(row).get("components")
-        if isinstance(buttons, list) and any(_object(button).get("custom_id") == custom_id for button in buttons):
+        if isinstance(buttons, list) and any(
+            button.get("type") == 2 and button.get("custom_id") == custom_id and not button.get("disabled")
+            for button in map(_object, buttons)
+        ):
             return True
     return False
+
+
+def _confirmed_receipt(config, response, expected):
+    try:
+        message = _object(response.json())
+    except (ValueError, RecursionError):
+        return False
+    flags = message.get("flags")
+    return (config.owns_message(message) and message.get("channel_id") == config.channel_id
+            and type(flags) is int and bool(flags & 64) and message.get("content") == expected["content"]
+            and all(_contains_button(message, button["custom_id"])
+                    for row in expected["components"] for button in row["components"]))
 
 
 def _is_owner(payload, config):
@@ -385,48 +434,58 @@ def _action(payload, config):
         return None
     if action == "miss-more" and flags & 64 and not tail:
         return "more", scope, target, None
-    if action == "undo" and flags & 64 and len(tail) == 1 and _snowflake(tail[0]):
+    if (action == "undo" and flags & 64 and len(tail) == 1 and _snowflake(tail[0])
+            and int(tail[0]) < int(payload["id"])):
         return action, scope, target, tail[0]
     if not tail and not flags & 64 and (action == "more" or (action == "less" and scope == "work")):
         return action, scope, target, None
     return None
 
 
-def _handle_interaction(config, connect, payload):
-    if payload.get("type") == 1 and payload.get("application_id", config.application_id) == config.application_id:
-        return 200, {"type": 1}
+def _finish_feedback(config, token, connect, payload):
     signal = _action(payload, config)
     if signal is None:
-        return _private("This feedback button is unavailable.")
+        return _edit_reply(config, token, "This feedback button is unavailable.", pending_ack=True)
     action, scope, target, prior = signal
     interaction_id = payload["id"]
+    components = []
+    if action == "undo":
+        pending = "Undo requested. You can use Undo on the original receipt again if needed."
+    else:
+        label = "more from this employer" if scope == "employer" else f"{action} {_WORK_TYPES[target][0]}"
+        undo = _button(f"undo:{scope}:{target}:{interaction_id}", "Undo", "↩️")
+        components = [{"type": 1, "components": [undo]}]
+        pending = f"Requested · {label}. Use Undo to cancel this choice."
+    if not _edit_reply(config, token, pending, components, pending_ack=True, confirm_receipt=True):
+        return False
     try:
         with closing(connect()) as db:
             store = FeedbackStore(db)
             if action == "undo":
                 changed = store.undo(scope, target, prior, interaction_id)
-                return _private("Preference undone." if changed else "This choice is already undone or has changed.")
-            if not store.choose(scope, target, action, interaction_id):
-                return _private("This preference is already saved or has changed.")
+            else:
+                changed = store.choose(scope, target, action, interaction_id)
     except Exception as error:
         logger.warning("Discord feedback persistence unconfirmed (%s)", type(error).__name__)
-        return _private("Jobbie couldn't confirm that preference. Tap the original button to try again.")
-    label = "more from this employer" if scope == "employer" else f"{action} {_WORK_TYPES[target][0]}"
-    undo = _button(f"undo:{scope}:{target}:{interaction_id}", "Undo", "↩️")
-    return _private(f"Saved · {label}.", undo)
+        content = ("Jobbie couldn't confirm Undo. You can use Undo on the original receipt again."
+                   if action == "undo" else "Jobbie couldn't confirm the save. Use Undo to cancel this choice.")
+    else:
+        if action == "undo":
+            content = "Preference undone." if changed else "This choice is already undone or has changed."
+        elif changed:
+            content = f"Saved · {label}."
+        else:
+            content = "This preference is already saved or has changed."
+            components = []
+    _edit_reply(config, token, content, components)
+    return True
 
 
-def _command_token(payload, config):
+def _finish_missed_command(config, token, connect, load_snapshot, payload):
     data = _object(payload.get("data"))
-    token = payload.get("token")
-    if (payload.get("type") == 2 and data.get("type") == 1 and data.get("name") == _MISSED_COMMAND
-            and not data.get("options") and _is_owner(payload, config)
-            and isinstance(token, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,512}", token)):
-        return token
-    return None
-
-
-def _finish_missed_command(config, token, connect, load_snapshot):
+    if (data.get("type") != 1 or data.get("name") != _MISSED_COMMAND
+            or data.get("options") or not _is_owner(payload, config)):
+        return _edit_reply(config, token, "This command is unavailable.", pending_ack=True)
     try:
         with closing(connect()) as db:
             state = load_snapshot(db)
@@ -435,19 +494,26 @@ def _finish_missed_command(config, token, connect, load_snapshot):
     except Exception as error:
         logger.warning("Discord missed opportunities unavailable (%s)", type(error).__name__)
         content, embeds, components = "Jobbie couldn't load recent near matches. Try again shortly.", [], []
-    url = f"{API}/webhooks/{config.application_id}/{token}/messages/@original"
-    try:
-        response = requests.patch(url, timeout=3, allow_redirects=False, json={
-            "content": content, "embeds": embeds, "components": components, "allowed_mentions": {"parse": []},
-        })
-        if response.status_code != 200:
-            logger.warning("Discord missed opportunities reply returned HTTP %s", response.status_code)
-    except requests.RequestException as error:
-        logger.warning("Discord missed opportunities reply unconfirmed (%s)", type(error).__name__)
+    return _edit_reply(config, token, content, components, embeds, pending_ack=True)
+
+
+def _handle_interaction(config, connect, load_snapshot, payload):
+    kind = payload.get("type")
+    if kind == 1 and payload.get("application_id", config.application_id) == config.application_id:
+        return 200, {"type": 1}
+    token = payload.get("token")
+    if (kind not in (2, 3) or payload.get("application_id") != config.application_id
+            or not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9._-]{1,512}", token)):
+        return 400, {"error": "Invalid interaction"}
+    if kind == 2:
+        replied = _finish_missed_command(config, token, connect, load_snapshot, payload)
+    else:
+        replied = _finish_feedback(config, token, connect, payload)
+    return (200, {"ok": True}) if replied else (502, {"error": "Discord reply unconfirmed"})
 
 
 def discord_feedback_app(config, connect, load_snapshot):
-    """ASGI entry point for Discord's HTTPS interaction endpoint."""
+    """Receive signed interactions after the Worker defers Discord's reply."""
     async def app(scope, receive, send):
         if scope["type"] == "lifespan":
             while True:
@@ -458,7 +524,6 @@ def discord_feedback_app(config, connect, load_snapshot):
         if scope["type"] != "http":
             return
 
-        token = None
         if scope["method"] != "POST":
             status, response = 405, {"error": "POST required"}
         elif config is None:
@@ -482,20 +547,12 @@ def discord_feedback_app(config, connect, load_snapshot):
                     break
                 if payload is None:
                     status, response = 401, {"error": "Invalid signature"}
-                elif payload.get("type") == 2:
-                    token = _command_token(payload, config)
-                    status, response = ((200, {"type": 5, "data": {"flags": 64}}) if token
-                                        else _private("This command is unavailable."))
                 else:
-                    status, response = await asyncio.to_thread(_handle_interaction, config, connect, payload)
+                    status, response = await asyncio.to_thread(_handle_interaction, config, connect, load_snapshot, payload)
                 break
         await send({"type": "http.response.start", "status": status,
                     "headers": [(b"content-type", b"application/json")]})
         await send({"type": "http.response.body", "body": json.dumps(response).encode()})
-        if token:
-            # Discord requires a prompt ACK and fixes visibility at that ACK.
-            await asyncio.to_thread(_finish_missed_command, config, token, connect, load_snapshot)
-
     return app
 
 

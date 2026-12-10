@@ -372,6 +372,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 if not webhook_url:
                     logger.error("Cannot initialize Discord app delivery and no webhook is configured")
                     return 1
+            else:
+                logger.info("Discord feedback loaded %d saved preferences; screening active: %s",
+                            len(feedback.directions), isinstance(getattr(screening, "profile", None), dict))
     if database is not None and isinstance(getattr(screening, "profile", None), dict):
         from src.discord_feedback import AlertPreferences
 
