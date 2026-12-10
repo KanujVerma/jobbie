@@ -524,8 +524,8 @@ def discord_feedback_app(config, connect, load_snapshot):
         if scope["type"] != "http":
             return
 
-        if scope["method"] != "POST":
-            status, response = 405, {"error": "POST required"}
+        if scope["method"] != "PUT":
+            status, response = 405, {"error": "Worker relay PUT required"}
         elif config is None:
             status, response = 503, {"error": "Feedback unavailable"}
         else:

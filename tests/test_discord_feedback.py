@@ -17,7 +17,7 @@ from tests.test_database_screening_integration import prepare
 from tests.test_screening_providers import Response
 
 
-def send_interaction(app, key, payload, *, timestamp=None, tampered=False):
+def send_interaction(app, key, payload, *, timestamp=None, tampered=False, method="PUT"):
     body = json.dumps(payload).encode()
     timestamp = (timestamp or str(int(time.time()))).encode()
     signed = body + b" " if tampered else body
@@ -33,7 +33,7 @@ def send_interaction(app, key, payload, *, timestamp=None, tampered=False):
     async def send(event):
         events.append(event)
 
-    asyncio.run(app({"type": "http", "method": "POST", "headers": headers}, receive, send))
+    asyncio.run(app({"type": "http", "method": method, "headers": headers}, receive, send))
     return events[0]["status"], json.loads(events[1]["body"])
 
 
@@ -58,20 +58,32 @@ def feedback_callback(tmp_path):
     config = FeedbackConfig("123", "234", "345", key.public_key(), "")
     app = discord_feedback_app(config, connect, Mock())
 
-    def click(interaction_id, custom_id, *, private=False, **fields):
+    def click(interaction_id, custom_id, *, private=False, method="PUT", **fields):
         return send_interaction(app, key, {
             "id": interaction_id, "type": 3, "application_id": "123", "channel_id": "234",
             "token": f"receipt-{interaction_id}", "member": {"user": {"id": "345"}},
             "message": {"id": "501", "author": {"id": "123"}, "flags": 64 if private else 0,
                         "components": [{"components": [{"type": 2, "custom_id": custom_id}]}]},
             "data": {"component_type": 2, "custom_id": custom_id}, **fields,
-        })
+        }, method=method)
 
     def preferences():
         with closing(connect()) as db:
             return FeedbackStore(db).preferences().directions
 
     return click, preferences
+
+
+def test_only_relay_method_can_complete_feedback(feedback_callback, monkeypatch):
+    from src import discord_feedback
+
+    click, preferences = feedback_callback
+    patch = Mock()
+    monkeypatch.setattr(discord_feedback.requests, "patch", patch)
+
+    assert click("601", "jobbie:1:more:work:data", method="POST")[0] == 405
+    patch.assert_not_called()
+    assert preferences() == {}
 
 
 def test_preference_stays_unchanged_when_discord_cannot_publish_undo(feedback_callback, monkeypatch):

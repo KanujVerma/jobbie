@@ -103,13 +103,14 @@ if endpoint_mode in ("only", "true"):
     feedback_secret = modal.Secret.from_name("jobbie-discord-feedback")
 
 if endpoint_mode != "only":
-    scanner_image = _package_source(
+    scanner_image = (
         modal.Image.debian_slim(python_version="3.12")
         .pip_install_from_requirements(str(ROOT / "requirements.txt"))
         .pip_install_from_requirements(str(ROOT / "requirements-turso.txt"))
     )
     if feedback_ready:
         scanner_image = scanner_image.env({"JOBBIE_DISCORD_FEEDBACK_READY": feedback_ready})
+    scanner_image = _package_source(scanner_image)
     runtime_secrets = [runtime_secret]
     if openai_mode == "true":
         runtime_secrets.append(modal.Secret.from_name("jobbie-openai-verified"))
