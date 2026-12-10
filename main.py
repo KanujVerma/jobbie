@@ -360,6 +360,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
 
     webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
     feedback_config, feedback = None, None
+    discord_preferences_loaded = None
     if (database is not None and not getattr(args, "dry_run", False)
             and os.getenv("JOBBIE_DISCORD_FEEDBACK_READY") == "true"):
         from src.discord_feedback import FeedbackConfig, load_alert_preferences
@@ -372,12 +373,11 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 if not webhook_url:
                     logger.error("Cannot initialize Discord app delivery and no webhook is configured")
                     return 1
-            else:
-                logger.info("Discord feedback loaded %d saved preferences; screening active: %s",
-                            len(feedback.directions), isinstance(getattr(screening, "profile", None), dict))
     if database is not None and isinstance(getattr(screening, "profile", None), dict):
         from src.discord_feedback import AlertPreferences
 
+        if feedback is not None:
+            discord_preferences_loaded = len(feedback.directions)
         feedback = (feedback or AlertPreferences({})).with_target_roles(state.get("owner_actions"))
     notifier = Notifier(webhook_url) if webhook_url or feedback_config is not None else None
     if notifier is not None:
@@ -986,6 +986,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     diag = compute_run_diagnostics(
         state, run_start, run_finish, cadence_min, company_stats, alert_count, alert_failure_count=alert_failures
     )
+    if discord_preferences_loaded is not None:
+        diag["discord_preferences_loaded"] = discord_preferences_loaded
     record_run_heartbeat(state, diag)
     if shadow.requested:
         diag["catalogue_shadow"] = shadow_report

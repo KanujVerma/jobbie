@@ -396,11 +396,14 @@ def test_signed_owner_feedback_changes_future_alerts_and_undo(tmp_path, monkeypa
     monkeypatch.setattr(notifier.requests, "post", deliver)
     monkeypatch.setattr(notifier.requests, "patch", patch)
 
-    def scan():
+    def scan(expected_preferences=None):
         assert main.do_run(args, database=store, screening=gate) == 0
+        if expected_preferences is not None:
+            heartbeat = store.load()[0]["last_heartbeat"]
+            assert heartbeat["discord_preferences_loaded"] == expected_preferences
         return {item["embeds"][0]["url"].rsplit("/", 1)[1] for item in calls}
 
-    assert scan() == {"a"}
+    assert scan(0) == {"a"}
     initial_components = calls[0]["components"]
     more, less, company = initial_components[0]["components"]
     assert [button["label"] for button in (more, less, company)] == [
@@ -492,10 +495,10 @@ def test_signed_owner_feedback_changes_future_alerts_and_undo(tmp_path, monkeypa
     assert status == 200 and saved["content"] == "Saved · more software engineering."
     assert click(missed_more, "601", message=private_message)[1] == saved
     assert "already" in click(more, "602")[1]["content"].lower()
-    assert scan() == {"a", "promotable"}
+    assert scan(1) == {"a", "promotable"}
     assert undo(saved, "603") == "Preference undone."
     jobs.append(opening("after-positive-undo", "Other"))
-    assert scan() == {"a", "promotable"}
+    assert scan(0) == {"a", "promotable"}
 
     # A less signal withholds a future borderline alert. Strong fits of the
     # same type still alert, and the independent company signal can offset it.
@@ -518,7 +521,7 @@ def test_signed_owner_feedback_changes_future_alerts_and_undo(tmp_path, monkeypa
     jobs.append(opening("company-offset", "Acme"))
     assert scan() == {"a", "promotable", "strong", "held"}
     click(company, "607")
-    assert scan() == {"a", "promotable", "strong", "held", "company-offset"}
+    assert scan(2) == {"a", "promotable", "strong", "held", "company-offset"}
     assert len(calls) == 5
 
     from src import discord_feedback
