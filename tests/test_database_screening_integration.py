@@ -273,7 +273,6 @@ def test_jev_incompatible_result_is_not_delivered(tmp_path, monkeypatch):
 
 
 def test_fresh_job_detail_is_retrieved_before_jev_screening(tmp_path, monkeypatch):
-    from dataclasses import replace
     main, source, original, item, sender, args, path, store, session, gate = prepare(tmp_path, monkeypatch)
     enriched = []
     class Adapter:
@@ -515,7 +514,6 @@ def test_database_screening_rechecks_freshness_before_delivery(tmp_path, monkeyp
 
 
 def test_lost_database_reply_during_screening_never_sends_or_retries(tmp_path, monkeypatch):
-    import pytest
     from src.database_state import StateBusy
     for phase in ('pending', 'complete'):
         case = tmp_path / phase

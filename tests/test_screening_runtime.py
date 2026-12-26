@@ -55,7 +55,6 @@ def test_current_policy_validation_enables_only_attested_provider(monkeypatch, t
 
 
 def test_runtime_requires_a_jev_threshold_before_constructing_live_gate(monkeypatch):
-    import pytest
     from src.screening_runtime import configured_screening
     monkeypatch.setenv('JEV_API_KEY', 'synthetic')
     monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')

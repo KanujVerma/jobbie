@@ -20,12 +20,43 @@ def test_resume_recognizes_and_completes_exact_empty_prefix(tmp_path, monkeypatc
     store.db.close()
 
 
+def _lost_reply_factory(path, connect_fn, should_fail, message):
+    class _LostReply:
+        def __init__(self): self.db = connect_fn(str(path), isolation_level=None)
+        @property
+        def isolation_level(self): return self.db.isolation_level
+        @property
+        def in_transaction(self): return self.db.in_transaction
+        def execute(self, sql, *args):
+            result = self.db.execute(sql, *args)
+            if should_fail(sql):
+                result.fetchall()
+                raise OSError(message)
+            return result
+        def close(self): self.db.close()
+    return _LostReply
+
+
+def _verify_locked_import_then_recover(main, path, source, before, state, args, capsys):
+    from src.atomic_state_prototype import AtomicState
+    from src.database_state import StateBusy
+    assert source.read_bytes() == before
+    db = sqlite3.connect(path, isolation_level=None); store = AtomicState(db)
+    assert store.load() == (state, 0)
+    with pytest.raises(StateBusy): store.acquire()
+    db.close()
+    assert main.cmd_database_recovery(args) == 0
+    assert 'matches' in capsys.readouterr().out.lower()
+    args.apply = True
+    assert main.cmd_database_recovery(args) == 0
+    db = sqlite3.connect(path, isolation_level=None); store = AtomicState(db)
+    store.acquire(); assert store.load() == (state, 0); store.release(); db.close()
+
+
 def test_explicit_resume_imports_representative_history_and_recovers_lock(tmp_path, monkeypatch, capsys):
     import json
     import main
     from types import SimpleNamespace
-    from src.atomic_state_prototype import AtomicState
-    from src.database_state import StateBusy
 
     state = {'version': 2,
              'companies': {'Acme': {'seen_jobs': {'job-1': {'alerted': True},
@@ -47,17 +78,7 @@ def test_explicit_resume_imports_representative_history_and_recovers_lock(tmp_pa
                            database_token_file=str(token), database_writers_stopped=True,
                            resume_empty_preparation=True, command='database-recovery', apply=False)
     assert main.cmd_database_import(args) == 0
-    assert source.read_bytes() == before
-    db = sqlite3.connect(path, isolation_level=None); store = AtomicState(db)
-    assert store.load() == (state, 0)
-    with pytest.raises(StateBusy): store.acquire()
-    db.close()
-    assert main.cmd_database_recovery(args) == 0
-    assert 'matches' in capsys.readouterr().out.lower()
-    args.apply = True
-    assert main.cmd_database_recovery(args) == 0
-    db = sqlite3.connect(path, isolation_level=None); store = AtomicState(db)
-    store.acquire(); assert store.load() == (state, 0); store.release(); db.close()
+    _verify_locked_import_then_recover(main, path, source, before, state, args, capsys)
 
 
 @pytest.mark.parametrize('stage', range(len(_SCHEMA_DDL)))
@@ -68,17 +89,7 @@ def test_lost_schema_reply_can_be_inspected_and_resumed_without_reset(tmp_path, 
     for statement in _SCHEMA_DDL[:stage]: db.execute(statement)
     db.close()
     native_connect, native_type = libsql.connect, libsql.Connection
-    class LostReply:
-        def __init__(self): self.db = native_connect(str(path), isolation_level=None)
-        @property
-        def isolation_level(self): return self.db.isolation_level
-        @property
-        def in_transaction(self): return self.db.in_transaction
-        def execute(self, sql, *args):
-            result = self.db.execute(sql, *args)
-            if sql == _SCHEMA_DDL[stage]: raise OSError('lost schema response')
-            return result
-        def close(self): self.db.close()
+    LostReply = _lost_reply_factory(path, native_connect, lambda sql: sql == _SCHEMA_DDL[stage], 'lost schema response')
     monkeypatch.setattr(libsql, 'Connection', LostReply)
     monkeypatch.setattr(libsql, 'connect', lambda **_: LostReply())
     with pytest.raises(StateOutcomeUnknown):
@@ -126,8 +137,6 @@ def test_representative_import_lost_reply_is_inspected_before_recovery(tmp_path,
     import json
     import main
     from types import SimpleNamespace
-    from src.atomic_state_prototype import AtomicState
-    from src.database_state import StateBusy
 
     state = {'version': 2, 'companies': {'Acme': {'seen_jobs': {'id': {'alerted': True}}}},
              'alerted_urls': {'https://example.test/id': {'company': 'Acme', 'job_id': 'id'}},
@@ -139,34 +148,15 @@ def test_representative_import_lost_reply_is_inspected_before_recovery(tmp_path,
     token = tmp_path / 'token'; token.write_text('synthetic'); token.chmod(0o600)
     path = tmp_path / 'target.db'; sqlite3.connect(path).close()
     connect, native_type = libsql.connect, libsql.Connection
-    class LostImportReply:
-        def __init__(self): self.db = connect(str(path), isolation_level=None)
-        @property
-        def isolation_level(self): return self.db.isolation_level
-        @property
-        def in_transaction(self): return self.db.in_transaction
-        def execute(self, sql, *args):
-            result = self.db.execute(sql, *args)
-            if sql.startswith('INSERT INTO atomic_state'):
-                result.fetchall(); raise OSError('lost import response')
-            return result
-        def close(self): self.db.close()
+    LostImportReply = _lost_reply_factory(
+        path, connect, lambda sql: sql.startswith('INSERT INTO atomic_state'), 'lost import response'
+    )
     monkeypatch.setattr(libsql, 'Connection', LostImportReply)
     monkeypatch.setattr(libsql, 'connect', lambda **_: LostImportReply())
     args = SimpleNamespace(source=str(source), database_turso_url='libsql://example.turso.io',
                            database_token_file=str(token), database_writers_stopped=True,
                            command='database-recovery', apply=False)
     assert main.cmd_database_import(args) == 1
-    assert source.read_bytes() == before
     monkeypatch.setattr(libsql, 'Connection', native_type)
     monkeypatch.setattr(libsql, 'connect', lambda **_: connect(str(path), isolation_level=None))
-    db = sqlite3.connect(path, isolation_level=None); store = AtomicState(db)
-    assert store.load() == (state, 0)
-    with pytest.raises(StateBusy): store.acquire()
-    db.close()
-    assert main.cmd_database_recovery(args) == 0
-    assert 'matches' in capsys.readouterr().out.lower()
-    args.apply = True
-    assert main.cmd_database_recovery(args) == 0
-    db = sqlite3.connect(path, isolation_level=None); store = AtomicState(db)
-    store.acquire(); assert store.load() == (state, 0); store.release(); db.close()
+    _verify_locked_import_then_recover(main, path, source, before, state, args, capsys)

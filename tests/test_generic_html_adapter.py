@@ -14,12 +14,10 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
 import requests
 
 from src.adapters.generic_html import GenericHTMLAdapter
 from src.http import HTTPClient
-from src.models import Job
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "applied_digital.html"
 
@@ -53,19 +51,24 @@ def _mock_response(text: str = "", status: int = 200) -> MagicMock:
 # With explicit CSS selectors → yields Jobs
 # ---------------------------------------------------------------------------
 
+_EXPLICIT_CONFIG = {
+    "url": "https://www.applieddigital.com/careers",
+    "job_card_selector": ".job-card",
+    "title_selector": ".job-title",
+    "location_selector": ".job-location",
+    "url_selector": "a.job-link",
+}
+
+
+def _fetch_explicit_jobs():
+    adapter = _make_adapter(_EXPLICIT_CONFIG)
+    adapter.http.get.return_value = _mock_response(FIXTURE_PATH.read_text())
+    return list(adapter.fetch())
+
+
 def test_explicit_selectors_yield_jobs():
     """With matching CSS selectors, jobs are extracted correctly."""
-    adapter = _make_adapter({
-        "url": "https://www.applieddigital.com/careers",
-        "job_card_selector": ".job-card",
-        "title_selector": ".job-title",
-        "location_selector": ".job-location",
-        "url_selector": "a.job-link",
-    })
-    html = FIXTURE_PATH.read_text()
-    adapter.http.get.return_value = _mock_response(html)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_explicit_jobs()
 
     assert len(jobs) == 3
     titles = [j.title for j in jobs]
@@ -76,17 +79,7 @@ def test_explicit_selectors_yield_jobs():
 
 def test_explicit_selectors_field_mapping():
     """Fields are mapped correctly from CSS selectors."""
-    adapter = _make_adapter({
-        "url": "https://www.applieddigital.com/careers",
-        "job_card_selector": ".job-card",
-        "title_selector": ".job-title",
-        "location_selector": ".job-location",
-        "url_selector": "a.job-link",
-    })
-    html = FIXTURE_PATH.read_text()
-    adapter.http.get.return_value = _mock_response(html)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_explicit_jobs()
 
     first = jobs[0]
     assert first.company == "applied digital"
@@ -100,36 +93,12 @@ def test_explicit_selectors_field_mapping():
 
 def test_url_made_absolute():
     """Relative href values are made absolute using the base URL."""
-    adapter = _make_adapter({
-        "url": "https://www.applieddigital.com/careers",
-        "job_card_selector": ".job-card",
-        "title_selector": ".job-title",
-        "location_selector": ".job-location",
-        "url_selector": "a.job-link",
-    })
-    html = FIXTURE_PATH.read_text()
-    adapter.http.get.return_value = _mock_response(html)
-
-    jobs = list(adapter.fetch())
-
-    for job in jobs:
+    for job in _fetch_explicit_jobs():
         assert job.url.startswith("https://www.applieddigital.com/")
 
 
 def test_raw_text_lowercased():
-    adapter = _make_adapter({
-        "url": "https://www.applieddigital.com/careers",
-        "job_card_selector": ".job-card",
-        "title_selector": ".job-title",
-        "location_selector": ".job-location",
-        "url_selector": "a.job-link",
-    })
-    html = FIXTURE_PATH.read_text()
-    adapter.http.get.return_value = _mock_response(html)
-
-    jobs = list(adapter.fetch())
-
-    for job in jobs:
+    for job in _fetch_explicit_jobs():
         assert job.raw_text == job.raw_text.lower()
 
 

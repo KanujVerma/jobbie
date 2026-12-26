@@ -208,17 +208,14 @@ class ScreeningGate:
                 key_tag = self._reasoning_key_tag()
                 if key_tag is None:
                     return ScreeningDecision('defer')
-                if record.get('reason') == 'reasoning_credential_blocked':
+                reason = record.get('reason')
+                if reason in {'reasoning_credential_blocked', 'reasoning_credential_unresolved'}:
                     prior_tag = payload.get('reasoning_key_tag')
                     if (payload.get('reasoning_credential_version') == self.config.reasoning_credential_version
                             and (not isinstance(prior_tag, str) or not hmac.compare_digest(prior_tag, key_tag))):
                         return ScreeningDecision('defer')
-                if record.get('reason') == 'reasoning_credential_unresolved':
-                    prior_tag = payload.get('reasoning_key_tag')
-                    if (payload.get('reasoning_credential_version') == self.config.reasoning_credential_version
-                            and (not isinstance(prior_tag, str) or not hmac.compare_digest(prior_tag, key_tag))):
-                        return ScreeningDecision('defer')
-                    if self._authorize_openai(state, persist, self.config.openai_token, identity, record) != 'allowed':
+                    if (reason == 'reasoning_credential_unresolved'
+                            and self._authorize_openai(state, persist, self.config.openai_token, identity, record) != 'allowed'):
                         return ScreeningDecision('defer')
                 if (record.get('reasoning_ready', False) and
                         payload.get('reasoning_key_tag') != key_tag and

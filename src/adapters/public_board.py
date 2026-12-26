@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import html
 import json
-import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,7 +20,6 @@ from src.http import HTTPClient, ProviderHold
 from src.models import CompensationRange
 from src.public_url import _SENSITIVE_QUERY, public_https_url
 
-logger = logging.getLogger(__name__)
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_DESCRIPTION_CHARS = 250_000
 MAX_JOBS = 10_000

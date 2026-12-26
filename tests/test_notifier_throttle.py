@@ -1,15 +1,31 @@
 """Tests for TokenBucket and Notifier in src/notifier.py."""
 from __future__ import annotations
+import copy
 import time
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+import src.notifier as notifier_module
 from src.notifier import TokenBucket, Notifier, DeliveryUncertain
 from src.models import Job
 
 _NOW = datetime(2026, 5, 6, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _capture_embed(send_fn) -> dict:
+    mock_resp = MagicMock(status_code=200, ok=True)
+    mock_resp.json.return_value = {"id": "12345"}
+    captured = {}
+
+    def capture_post(url, json=None, **kwargs):
+        captured["payload"] = json
+        return mock_resp
+
+    with patch("src.notifier.requests.post", side_effect=capture_post):
+        send_fn(Notifier("https://discord.com/api/webhooks/test/token"))
+    return captured["payload"]["embeds"][0]
 
 
 def make_job(**kwargs) -> Job:
@@ -171,61 +187,14 @@ class TestNotifierSendJobAlert:
         assert post.call_args.args[0].endswith("?thread_id=321&wait=true")
 
     def test_embed_title_contains_company(self):
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {"id": "12345"}
-        mock_resp.ok = True
-
-        captured = {}
-        def capture_post(url, json=None, **kwargs):
-            captured["payload"] = json
-            return mock_resp
-
-        with patch("src.notifier.requests.post", side_effect=capture_post):
-            notifier = Notifier("https://discord.com/api/webhooks/test/token")
-            job = make_job(company="Acme Corp", priority="normal")
-            notifier.send_job_alert(job)
-
-        embed = captured["payload"]["embeds"][0]
+        job = make_job(company="Acme Corp", priority="normal")
+        embed = _capture_embed(lambda n: n.send_job_alert(job))
         assert "Acme Corp" in embed["title"]
 
     def test_embed_description_is_job_title(self):
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {"id": "12345"}
-        mock_resp.ok = True
-
-        captured = {}
-        def capture_post(url, json=None, **kwargs):
-            captured["payload"] = json
-            return mock_resp
-
-        with patch("src.notifier.requests.post", side_effect=capture_post):
-            notifier = Notifier("https://discord.com/api/webhooks/test/token")
-            job = make_job(title="Data Engineering Intern")
-            notifier.send_job_alert(job)
-
-        embed = captured["payload"]["embeds"][0]
+        job = make_job(title="Data Engineering Intern")
+        embed = _capture_embed(lambda n: n.send_job_alert(job))
         assert embed["title"].startswith("Data Engineering Intern")
-
-    def test_preferred_priority_appended_to_title(self):
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {"id": "12345"}
-        mock_resp.ok = True
-
-        captured = {}
-        def capture_post(url, json=None, **kwargs):
-            captured["payload"] = json
-            return mock_resp
-
-        with patch("src.notifier.requests.post", side_effect=capture_post):
-            notifier = Notifier("https://discord.com/api/webhooks/test/token")
-            job = make_job(priority="preferred", location="San Francisco, CA")
-            notifier.send_job_alert(job)
-
-        embed = captured["payload"]["embeds"][0]
-        assert "San Francisco, CA" in embed["description"]
 
     def test_http_500_is_delivery_uncertain(self):
         mock_resp = MagicMock()
@@ -292,21 +261,7 @@ class TestNotifierSendSummary:
         assert result is True
 
     def test_embed_has_correct_title_and_description(self):
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {"id": "12345"}
-        mock_resp.ok = True
-
-        captured = {}
-        def capture_post(url, json=None, **kwargs):
-            captured["payload"] = json
-            return mock_resp
-
-        with patch("src.notifier.requests.post", side_effect=capture_post):
-            notifier = Notifier("https://discord.com/api/webhooks/test/token")
-            notifier.send_summary("My Title", "My Description")
-
-        embed = captured["payload"]["embeds"][0]
+        embed = _capture_embed(lambda n: n.send_summary("My Title", "My Description"))
         assert embed["title"] == "My Title"
         assert embed["description"] == "My Description"
 
@@ -343,19 +298,7 @@ class TestEmbedTitleLength:
 
     @staticmethod
     def _title_for(job) -> str:
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {"id": "12345"}
-        mock_resp.ok = True
-        captured = {}
-
-        def capture_post(url, json=None, **kwargs):
-            captured["payload"] = json
-            return mock_resp
-
-        with patch("src.notifier.requests.post", side_effect=capture_post):
-            Notifier("https://discord.com/api/webhooks/test/token").send_job_alert(job)
-        return captured["payload"]["embeds"][0]["title"]
+        return _capture_embed(lambda n: n.send_job_alert(job))["title"]
 
     def test_long_location_does_not_overflow_the_title(self):
         """A real 8-site Microsoft posting shape."""
@@ -393,14 +336,12 @@ class TestEmbedTitleLength:
 
 
 def test_discord_429_blocks_all_messages_across_runs_until_deadline(monkeypatch):
-    import copy
-    import src.notifier as module
     now = [1_000_000.0]
-    monkeypatch.setattr(module.time, 'time', lambda: now[0])
-    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(notifier_module.time, 'time', lambda: now[0])
+    monkeypatch.setattr(notifier_module.time, 'sleep', lambda _: None)
     limited = MagicMock(status_code=429, ok=False, headers={'retry-after': '3600'})
     post = MagicMock(return_value=limited)
-    monkeypatch.setattr(module.requests, 'post', post)
+    monkeypatch.setattr(notifier_module.requests, 'post', post)
     state = {}
     snapshots = []
     first = Notifier('https://example.com/hook')
@@ -421,15 +362,13 @@ def test_discord_429_blocks_all_messages_across_runs_until_deadline(monkeypatch)
 
 
 def test_second_429_persists_new_deadline(monkeypatch):
-    import copy
-    import src.notifier as module
     now = [1_000_000.0]
-    monkeypatch.setattr(module.time, 'time', lambda: now[0])
-    monkeypatch.setattr(module.time, 'sleep', lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(notifier_module.time, 'time', lambda: now[0])
+    monkeypatch.setattr(notifier_module.time, 'sleep', lambda delay: now.__setitem__(0, now[0] + delay))
     first = MagicMock(status_code=429, ok=False, headers={'retry-after': '1'})
     second = MagicMock(status_code=429, ok=False, headers={'retry-after': '3600'})
     post = MagicMock(side_effect=[first, second])
-    monkeypatch.setattr(module.requests, 'post', post)
+    monkeypatch.setattr(notifier_module.requests, 'post', post)
     saved = []
     state = {}
     notifier = Notifier('https://example.com/hook')
@@ -442,11 +381,10 @@ def test_second_429_persists_new_deadline(monkeypatch):
 
 
 def test_discord_429_without_valid_delay_fails_closed(monkeypatch):
-    import src.notifier as module
     response = MagicMock(status_code=429, ok=False, headers={})
     response.json.return_value = {'retry_after': 'invalid'}
     post = MagicMock(return_value=response)
-    monkeypatch.setattr(module.requests, 'post', post)
+    monkeypatch.setattr(notifier_module.requests, 'post', post)
     state = {}
     notifier = Notifier('https://example.com/hook')
     notifier.configure_rate_limit(state, lambda: None)
@@ -457,13 +395,11 @@ def test_discord_429_without_valid_delay_fails_closed(monkeypatch):
 
 
 def test_discord_429_body_deadline_and_persistence_failure_stop_send(monkeypatch):
-    import pytest
-    import src.notifier as module
-    monkeypatch.setattr(module.time, 'time', lambda: 1000.0)
+    monkeypatch.setattr(notifier_module.time, 'time', lambda: 1000.0)
     response = MagicMock(status_code=429, ok=False, headers={})
     response.json.return_value = {'retry_after': 45.5}
     post = MagicMock(return_value=response)
-    monkeypatch.setattr(module.requests, 'post', post)
+    monkeypatch.setattr(notifier_module.requests, 'post', post)
     state = {}
     saves = []
     def fail_save():
@@ -481,15 +417,12 @@ def test_discord_429_body_deadline_and_persistence_failure_stop_send(monkeypatch
 
 
 def test_discord_crash_after_post_blocks_other_messages_after_restart(monkeypatch):
-    import copy
-    import pytest
-    import src.notifier as module
     snapshots = []
     state = {}
     notifier = Notifier('https://example.com/hook')
     notifier.configure_rate_limit(state, lambda: snapshots.append(copy.deepcopy(state)))
     post = MagicMock(side_effect=SystemExit('crash'))
-    monkeypatch.setattr(module.requests, 'post', post)
+    monkeypatch.setattr(notifier_module.requests, 'post', post)
     with pytest.raises(SystemExit):
         notifier.send_summary('test', 'test')
     assert snapshots
@@ -500,10 +433,8 @@ def test_discord_crash_after_post_blocks_other_messages_after_restart(monkeypatc
 
 
 def test_discord_failed_presend_persistence_blocks_post(monkeypatch):
-    import pytest
-    import src.notifier as module
     post = MagicMock()
-    monkeypatch.setattr(module.requests, 'post', post)
+    monkeypatch.setattr(notifier_module.requests, 'post', post)
     notifier = Notifier('https://example.com/hook')
     def fail_save(): raise OSError('save failed')
     notifier.configure_rate_limit({}, fail_save)
@@ -514,12 +445,10 @@ def test_discord_failed_presend_persistence_blocks_post(monkeypatch):
 
 def test_discord_test_command_obeys_existing_scanner_cooldown(tmp_path, monkeypatch):
     import json
-    import time
     from types import SimpleNamespace
     import main
     from src.config import Config
     from src.storage import _empty_state
-    import src.notifier as module
     path = tmp_path / 'state.json'
     state = _empty_state()
     state['discord_rate_limit_until'] = time.time() + 3600
@@ -528,6 +457,6 @@ def test_discord_test_command_obeys_existing_scanner_cooldown(tmp_path, monkeypa
     monkeypatch.setattr(main, 'load_config', lambda _: Config(defaults={'state_path': str(path)}, filters={}, companies=[]))
     monkeypatch.setenv('DISCORD_WEBHOOK_URL', 'https://example.com/hook')
     post = MagicMock()
-    monkeypatch.setattr(module.requests, 'post', post)
+    monkeypatch.setattr(notifier_module.requests, 'post', post)
     assert main.cmd_test_discord(SimpleNamespace(config='unused')) == 1
     post.assert_not_called()

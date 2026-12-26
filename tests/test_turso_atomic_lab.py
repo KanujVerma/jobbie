@@ -58,20 +58,25 @@ def test_mocked_scanner_uses_native_adapter_and_preserves_legacy(tmp_path, monke
     native.close()
 
 
-@pytest.mark.parametrize('method', ['save_safety', 'save'])
-def test_native_adapter_lost_safety_reply_poisoned_and_lock_retained(tmp_path, monkeypatch, method):
-    path, state = prepare(tmp_path)
-    native = libsql.connect(str(path), isolation_level=None); native_type = libsql.Connection
-    class LostReply:
+def _lost_reply_factory(native, should_fail):
+    class _LostReply:
         isolation_level = None
         in_transaction = False
         lose = False
         def execute(self, sql, parameters=()):
             cursor = native.execute(sql, parameters)
-            if self.lose and sql.startswith('UPDATE atomic_state SET revision=revision+1,safety='):
+            if self.lose and should_fail(sql):
                 cursor.fetchall(); raise OSError('synthetic lost reply')
             return cursor
         def close(self): native.close()
+    return _LostReply
+
+
+@pytest.mark.parametrize('method', ['save_safety', 'save'])
+def test_native_adapter_lost_safety_reply_poisoned_and_lock_retained(tmp_path, monkeypatch, method):
+    path, _ = prepare(tmp_path)
+    native = libsql.connect(str(path), isolation_level=None); native_type = libsql.Connection
+    LostReply = _lost_reply_factory(native, lambda sql: sql.startswith('UPDATE atomic_state SET revision=revision+1,safety='))
     monkeypatch.setattr(libsql, 'Connection', LostReply)
     wrapper = LostReply(); writer = TursoLabState(wrapper); writer.acquire()
     saved, revision = writer.load(); saved['provider_requests_pending'] = {'example.test': True}
@@ -89,16 +94,7 @@ def test_native_adapter_lost_safety_reply_poisoned_and_lock_retained(tmp_path, m
 def test_native_adapter_lost_incremental_reply_retains_state_and_lock(tmp_path, monkeypatch, kind):
     path, _ = prepare(tmp_path)
     native = libsql.connect(str(path), isolation_level=None); native_type = libsql.Connection
-    class LostReply:
-        isolation_level = None
-        in_transaction = False
-        lose = False
-        def execute(self, sql, parameters=()):
-            cursor = native.execute(sql, parameters)
-            if self.lose and 'delivery_delta=?' in sql:
-                cursor.fetchall(); raise OSError('synthetic lost reply')
-            return cursor
-        def close(self): native.close()
+    LostReply = _lost_reply_factory(native, lambda sql: 'delivery_delta=?' in sql)
     monkeypatch.setattr(libsql, 'Connection', LostReply)
     wrapper = LostReply(); writer = TursoLabState(wrapper); writer.acquire()
     saved, revision = writer.load()

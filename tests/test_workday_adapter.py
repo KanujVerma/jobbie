@@ -106,15 +106,10 @@ def test_unknown_persistence_stops_workday_without_logging_details(failure_at, c
     assert 'synthetic-private-marker' not in caplog.text
 
 
-# ---------------------------------------------------------------------------
-# Test: yields at least one Job from live fixture
-# ---------------------------------------------------------------------------
-
 @resp_lib.activate
 def test_yields_at_least_one_job_from_fixture():
     """Adapter yields ≥1 Job when given the real Micron fixture (single page)."""
     data = json.loads(FIXTURE_PATH.read_text())
-    # Return only first page; cap total to 20 so pagination stops after page 1
     page_data = {"total": len(data["jobPostings"]), "jobPostings": data["jobPostings"]}
 
     resp_lib.add(
@@ -128,10 +123,6 @@ def test_yields_at_least_one_job_from_fixture():
     jobs = list(adapter.fetch())
     assert len(jobs) >= 1
 
-
-# ---------------------------------------------------------------------------
-# Test: field mapping is correct
-# ---------------------------------------------------------------------------
 
 @resp_lib.activate
 def test_field_mapping():
@@ -164,10 +155,6 @@ def test_field_mapping():
     assert job.source_posted_text == "Posting Date 01/06/2025"
 
 
-# ---------------------------------------------------------------------------
-# Test: make_job_id is called — id is non-empty string
-# ---------------------------------------------------------------------------
-
 @resp_lib.activate
 def test_job_id_is_non_empty():
     """Each yielded job has a non-empty string id."""
@@ -180,10 +167,6 @@ def test_job_id_is_non_empty():
     assert isinstance(jobs[0].id, str)
     assert len(jobs[0].id) > 0
 
-
-# ---------------------------------------------------------------------------
-# Test: all jobs have source_platform="workday"
-# ---------------------------------------------------------------------------
 
 @resp_lib.activate
 def test_all_jobs_source_platform_workday():
@@ -198,10 +181,6 @@ def test_all_jobs_source_platform_workday():
     assert len(jobs) > 0
     assert all(j.source_platform == "workday" for j in jobs)
 
-
-# ---------------------------------------------------------------------------
-# Test: pagination — total=25, two pages (20+5)
-# ---------------------------------------------------------------------------
 
 @resp_lib.activate
 def test_pagination_yields_all_25():
@@ -232,7 +211,6 @@ def test_missing_total_is_not_reported_as_complete():
 
 @resp_lib.activate
 def test_single_page_workday_response_proves_absence_for_later_appearance():
-    from datetime import timedelta
     from src.freshness import observe_scan, assess_freshness
 
     now = datetime.now(timezone.utc)
@@ -323,7 +301,6 @@ def test_reused_workday_adapter_clears_prior_complete_evidence_on_failure():
 
 @resp_lib.activate
 def test_old_absolute_workday_date_vetoes_new_observed_appearance():
-    from datetime import timedelta
     from src.freshness import observe_scan, assess_freshness
 
     now = datetime.now(timezone.utc)
@@ -376,10 +353,6 @@ def test_changed_total_across_pages_marks_scan_incomplete():
     assert adapter.fetch_errors
 
 
-# ---------------------------------------------------------------------------
-# Test: HTTP error on first page → yields nothing, no exception
-# ---------------------------------------------------------------------------
-
 @resp_lib.activate
 def test_http_error_first_page_yields_nothing():
     """If first page returns 500, fetch() yields nothing and does not raise."""
@@ -389,10 +362,6 @@ def test_http_error_first_page_yields_nothing():
     jobs = list(adapter.fetch())
     assert jobs == []
 
-
-# ---------------------------------------------------------------------------
-# Test: HTTP error on second page → yields first 20, then stops
-# ---------------------------------------------------------------------------
 
 @resp_lib.activate
 def test_http_error_second_page_yields_first_20():
@@ -593,8 +562,6 @@ def test_adapter_posted_today_sets_posted_at():
         "postedOn": "Posted Today",
         "bulletFields": ["JR99999"],
     }
-    resp_lib.add(resp_lib.POST, _ENDPOINT, json=_page([posting], 1), status=200)
-
     # decorate manually since not using decorator
     with resp_lib.RequestsMock() as rsps:
         rsps.add(resp_lib.POST, _ENDPOINT, json=_page([posting], 1), status=200)

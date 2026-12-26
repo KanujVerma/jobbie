@@ -10,18 +10,31 @@ from src.turso_atomic_lab import TursoLabState
 from tests.test_delivery_uncertainty import setup_run
 
 
-@pytest.mark.parametrize('command', ['scan', 'discord'])
-@pytest.mark.parametrize('signal_type', [KeyboardInterrupt, asyncio.CancelledError])
-def test_cancellation_survives_unknown_release(tmp_path, monkeypatch, caplog, command, signal_type):
-    main, source, _, sender, args = setup_run(tmp_path, monkeypatch)
-    class LostRelease(sqlite3.Connection):
+def _lost_release_factory(message='synthetic lost release reply', *, fail_close=False):
+    class _LostRelease(sqlite3.Connection):
+        close_calls = 0
+
         def execute(self, sql, params=()):
             cursor = super().execute(sql, params)
             if sql.startswith('UPDATE atomic_state SET owner=NULL'):
                 cursor.fetchall()
-                raise OSError('synthetic lost release reply')
+                raise OSError(message)
             return cursor
-    db = sqlite3.connect(tmp_path / 'state.db', isolation_level=None, factory=LostRelease)
+
+        def close(self):
+            self.close_calls += 1
+            super().close()
+            if fail_close:
+                raise OSError('synthetic close detail')
+
+    return _LostRelease
+
+
+@pytest.mark.parametrize('command', ['scan', 'discord'])
+@pytest.mark.parametrize('signal_type', [KeyboardInterrupt, asyncio.CancelledError])
+def test_cancellation_survives_unknown_release(tmp_path, monkeypatch, caplog, command, signal_type):
+    main, source, _, sender, args = setup_run(tmp_path, monkeypatch)
+    db = sqlite3.connect(tmp_path / 'state.db', isolation_level=None, factory=_lost_release_factory())
     AtomicState.initialize_from_legacy(db, source)
     monkeypatch.setattr(libsql, 'Connection', sqlite3.Connection)
     store = TursoLabState(db)
@@ -50,14 +63,7 @@ def test_cancellation_survives_unknown_release(tmp_path, monkeypatch, caplog, co
 @pytest.mark.parametrize('command', ['scan', 'discord'])
 def test_unknown_release_does_not_report_success(tmp_path, monkeypatch, capsys, command):
     main, source, _, sender, args = setup_run(tmp_path, monkeypatch)
-    class LostRelease(sqlite3.Connection):
-        def execute(self, sql, params=()):
-            cursor = super().execute(sql, params)
-            if sql.startswith('UPDATE atomic_state SET owner=NULL'):
-                cursor.fetchall()
-                raise OSError('synthetic lost release reply')
-            return cursor
-    db = sqlite3.connect(tmp_path / 'state.db', isolation_level=None, factory=LostRelease)
+    db = sqlite3.connect(tmp_path / 'state.db', isolation_level=None, factory=_lost_release_factory())
     AtomicState.initialize_from_legacy(db, source)
     monkeypatch.setattr(libsql, 'Connection', sqlite3.Connection)
     store = TursoLabState(db)
@@ -76,20 +82,8 @@ def test_unknown_release_does_not_report_success(tmp_path, monkeypatch, capsys, 
 def test_scanner_cancellation_survives_both_release_and_close_failure(tmp_path, monkeypatch, caplog):
     import src.turso_runtime as runtime
     main, source, _, _, args = setup_run(tmp_path, monkeypatch)
-    class LostReleaseAndClose(sqlite3.Connection):
-        close_calls = 0
-        def execute(self, sql, params=()):
-            cursor = super().execute(sql, params)
-            if sql.startswith('UPDATE atomic_state SET owner=NULL'):
-                cursor.fetchall()
-                raise OSError('synthetic release detail')
-            return cursor
-        def close(self):
-            self.close_calls += 1
-            super().close()
-            raise OSError('synthetic close detail')
     path = tmp_path / 'state.db'
-    db = sqlite3.connect(path, isolation_level=None, factory=LostReleaseAndClose)
+    db = sqlite3.connect(path, isolation_level=None, factory=_lost_release_factory('synthetic release detail', fail_close=True))
     AtomicState.initialize_from_legacy(db, source)
     monkeypatch.setattr(libsql, 'Connection', sqlite3.Connection)
     store = TursoLabState(db)

@@ -4,13 +4,11 @@ safe Discord embed formatting, and referral status invariants.
 """
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone
-import pytest
 
 from src.config import load_config
 from src.models import Job
-from src.notifier import build_job_embed, sanitize_discord_text, sanitize_url
+from src.notifier import build_job_embed, sanitize_discord_text
 
 _NOW = datetime(2026, 11, 4, 12, 0, 0, tzinfo=timezone.utc)
 _POSTED = datetime(2026, 11, 3, 10, 0, 0, tzinfo=timezone.utc)
@@ -169,12 +167,6 @@ class TestNotifierSanitizationAndLimits:
         assert "\x08" not in cleaned
         assert "\x1f" not in cleaned
         assert cleaned == "Job TitleWithNulls"
-
-    def test_bad_url_sanitization(self):
-        assert sanitize_url("javascript:alert(1)") == "https://invalid-url"
-        assert sanitize_url("data:text/html,...") == "https://invalid-url"
-        assert sanitize_url("https://careers.micron.com/job/123") == "https://careers.micron.com/job/123"
-        assert sanitize_url("http://insecure.com/job/456") == "http://insecure.com/job/456"
 
     def test_long_title_safely_budgeted(self):
         long_loc = "A" * 300

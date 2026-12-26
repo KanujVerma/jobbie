@@ -21,14 +21,6 @@ _YEAR = re.compile(
     r"(?P<unit>years?|yrs?|months?|mos?)\b",
     re.IGNORECASE,
 )
-_MIN_HEADER = re.compile(
-    r"\b(?:minimum|basic|required)\s+(?:qualifications?|requirements?)\s*:?\s*",
-    re.IGNORECASE,
-)
-_PREFERRED_HEADER = re.compile(
-    r"\b(?:preferred|desired)\s+(?:qualifications?|requirements?)\s*:?\s*",
-    re.IGNORECASE,
-)
 @dataclass(frozen=True)
 class ExperienceAssessment:
     minimum_years: float | None
@@ -131,10 +123,10 @@ def _mentions(span: str, *, degree_context: bool) -> list[tuple[float, str, bool
         if (not has_work_evidence and not compact_degree_path) or duration_only:
             continue
         quantity = float(match.group("low"))
-        if quantity > 40:
-            continue
         if match.group("unit").lower().startswith(("month", "mo")):
             quantity /= 12
+        if quantity > 40:
+            continue
         evidence = span[max(clause_start, match.start() - 90):min(clause_end, match.end() + 95)].strip()
 
         # Interpret the nearest "experience" phrase, not an unrelated one

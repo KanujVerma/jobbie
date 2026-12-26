@@ -6,34 +6,23 @@ from pathlib import Path
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Load fixtures (written by Task 2)
-# ---------------------------------------------------------------------------
 _FIXTURE_DIR = Path(__file__).parent / "fixtures"
 _RAW_RESPONSE = json.loads((_FIXTURE_DIR / "phenom_snowflake_response.json").read_text())
-_RAW_REQUEST = json.loads((_FIXTURE_DIR / "phenom_snowflake_request.json").read_text())
 
 
 def _find_jobs_in_fixture(data: dict) -> list:
-    for key in ("jobs", "positions", "results"):
-        val = data.get(key)
-        if isinstance(val, list):
-            return val
-    sub = data.get("data") or {}
+    candidates = [data]
+    sub = data.get("data")
     if isinstance(sub, dict):
+        candidates.append(sub)
+    search = data.get("searchJobs")
+    if isinstance(search, dict) and isinstance(search.get("data"), dict):
+        candidates.append(search["data"])
+    for container in candidates:
         for key in ("jobs", "positions", "results"):
-            val = sub.get(key)
+            val = container.get(key)
             if isinstance(val, list):
                 return val
-    # Handle Phenom People's actual nested structure: searchJobs.data.jobs
-    search = data.get("searchJobs") or {}
-    if isinstance(search, dict):
-        inner = search.get("data") or {}
-        if isinstance(inner, dict):
-            for key in ("jobs", "positions", "results"):
-                val = inner.get(key)
-                if isinstance(val, list):
-                    return val
     return []
 
 
@@ -48,8 +37,7 @@ class TestPhenomPeopleParser:
     _DETECTED = datetime(2026, 5, 10, 12, 0, 0, tzinfo=timezone.utc)
 
     def test_parse_valid_job(self):
-        if not _SAMPLE_JOB:
-            pytest.skip("No job records in fixture")
+        assert _SAMPLE_JOB, "Expected job record in phenom_snowflake_response.json"
         from src.adapters.phenom_people import _parse_phenom_job
         job = _parse_phenom_job(_SAMPLE_JOB, "Snowflake", "phenom_people", self._DETECTED)
         assert job is not None
@@ -67,24 +55,23 @@ class TestPhenomPeopleParser:
         assert _parse_phenom_job(record, "Snowflake", "phenom_people", self._DETECTED) is None
 
     def test_parse_location_is_non_empty_string(self):
-        if not _SAMPLE_JOB:
-            pytest.skip("No job records in fixture")
+        assert _SAMPLE_JOB, "Expected job record in phenom_snowflake_response.json"
         from src.adapters.phenom_people import _parse_phenom_job
         job = _parse_phenom_job(_SAMPLE_JOB, "Snowflake", "phenom_people", self._DETECTED)
         assert job is not None
         assert isinstance(job.location, str) and job.location
 
-    def test_parse_posted_at_is_datetime_or_none(self):
-        if not _SAMPLE_JOB:
-            pytest.skip("No job records in fixture")
-        from src.adapters.phenom_people import _parse_phenom_job
+    def test_parse_posted_at_is_tz_aware_when_present(self):
+        assert _SAMPLE_JOB, "Expected job record in phenom_snowflake_response.json"
+        from src.adapters.phenom_people import _parse_phenom_job, _POSTED_KEY
         job = _parse_phenom_job(_SAMPLE_JOB, "Snowflake", "phenom_people", self._DETECTED)
         assert job is not None
-        assert job.posted_at is None or isinstance(job.posted_at, datetime)
+        if _SAMPLE_JOB.get(_POSTED_KEY):
+            assert isinstance(job.posted_at, datetime)
+            assert job.posted_at.tzinfo is not None
 
     def test_parse_url_present(self):
-        if not _SAMPLE_JOB:
-            pytest.skip("No job records in fixture")
+        assert _SAMPLE_JOB, "Expected job record in phenom_snowflake_response.json"
         from src.adapters.phenom_people import _parse_phenom_job
         job = _parse_phenom_job(_SAMPLE_JOB, "Snowflake", "phenom_people", self._DETECTED)
         assert job is not None
@@ -99,8 +86,8 @@ class TestPhenomPeopleParser:
         if not record.get("title") and not record.get("name"):
             record["title"] = "Test Job"
         job = _parse_phenom_job(record, "Snowflake", "phenom_people", self._DETECTED)
-        if job is not None:
-            assert job.location == "Not specified"
+        assert job is not None
+        assert job.location == "Not specified"
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +262,7 @@ class TestPhenomPeopleAdapter:
         mock_browser.evaluate_fetch.return_value = {"searchJobs": {"status": "failure"}}
         assert list(adapter.fetch()) == []
         mock_browser.capture_debug_artifacts.assert_called_once()
+        assert adapter.fetch_errors
 
     def test_evaluate_fetch_exception_stops_and_captures_artifacts(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -283,6 +271,43 @@ class TestPhenomPeopleAdapter:
         mock_browser.evaluate_fetch.side_effect = RuntimeError("CORS error")
         assert list(adapter.fetch()) == []
         mock_browser.capture_debug_artifacts.assert_called_once()
+        assert adapter.fetch_errors
+
+    def test_first_int_and_extract_total_ignore_booleans(self):
+        from src.adapters.phenom_people import _extract_total, _first_int
+        assert _first_int({"a": True, "b": False, "c": 7}, ("a", "b", "c")) == 7
+        assert _first_int({"a": True, "b": False}, ("a", "b")) is None
+        assert _extract_total({"searchJobs": {"data": {_TOTAL_KEY: True, "total": 12}}}) == 12
+        assert _extract_total({_TOTAL_KEY: False}) is None
+
+    def test_parse_posted_at_edge_cases(self):
+        from src.adapters.phenom_people import _parse_posted_at
+        naive = _parse_posted_at({"postedDate": "2025-01-15T00:00:00"})
+        assert naive == datetime(2025, 1, 15, 0, 0, 0, tzinfo=timezone.utc)
+        assert _parse_posted_at({"postedDate": True}) is None
+        assert _parse_posted_at({"postedDate": False}) is None
+        assert _parse_posted_at({"postedDate": 0}) is None
+        assert _parse_posted_at({"postedDate": 10**30}) is None
+        assert _parse_posted_at({"postedDate": float("inf")}) is None
+
+    def test_non_dict_record_does_not_crash(self):
+        payload = {
+            "searchJobs": {
+                "status": "success",
+                "data": {
+                    _JOBS_KEY: [
+                        "bad",
+                        {_ID_KEY: "1", _TITLE_KEY: "Valid Intern", _LOCATION_KEY: "San Mateo, CA", _URL_KEY: "https://example.com/1"},
+                    ],
+                    _TOTAL_KEY: 2,
+                },
+            }
+        }
+        session = _make_session(captured_response=json.dumps(payload))
+        adapter, _ = _make_adapter(session)
+        jobs = list(adapter.fetch())
+        assert len(jobs) == 1
+        assert jobs[0].title == "Valid Intern"
 
     def test_get_pagination_sends_updated_params(self):
         page1 = _one_page(0, total=_PAGE_SIZE * 2, size=_PAGE_SIZE)

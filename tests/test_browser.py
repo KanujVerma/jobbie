@@ -1,30 +1,14 @@
 from __future__ import annotations
-from src.browser import BrowserSessionContext
-
-
-def test_session_context_is_frozen():
-    ctx = BrowserSessionContext(
-        cookies={"sid": "abc"},
-        headers={"Origin": "https://careers.snowflake.com"},
-        final_url="https://careers.snowflake.com/us/en/jobs",
-        captured_urls=("https://careers.snowflake.com/api/apply/v2/jobs?limit=20",),
-    )
-    assert ctx.cookies == {"sid": "abc"}
-    assert ctx.final_url == "https://careers.snowflake.com/us/en/jobs"
-    assert len(ctx.captured_urls) == 1
+from unittest.mock import MagicMock, patch
+import pytest
+from src.browser import BrowserClient, BrowserSessionContext
 
 
 def test_session_context_frozen_raises_on_mutate():
-    import pytest
     ctx = BrowserSessionContext(cookies={}, headers={}, final_url="", captured_urls=())
     assert isinstance(ctx.captured_urls, tuple)
     with pytest.raises((AttributeError, TypeError)):
         ctx.cookies = {}  # type: ignore
-
-
-from unittest.mock import MagicMock, patch, call
-import pytest
-from src.browser import BrowserClient, BrowserSessionContext
 
 
 def _make_mock_pw():
@@ -62,7 +46,6 @@ def test_bootstrap_session_returns_context():
     assert ctx.headers["Origin"] == "https://careers.snowflake.com"
     assert "careers.snowflake.com" in ctx.headers["Referer"]
     assert ctx.headers["User-Agent"] == "Mozilla/5.0 Chrome/120"
-    # Page stays open after bootstrap (Task 6 v3 change); close is called lazily via client.close()
     mock_page.close.assert_not_called()
 
 
@@ -158,95 +141,64 @@ def test_capture_debug_artifacts_no_page(tmp_path, monkeypatch):
     assert not (artifact_dirs[0] / "page.html").exists()
 
 
-# ---------------------------------------------------------------------------
-# Task 6 (v3): XHR interception + evaluate_fetch
-# ---------------------------------------------------------------------------
-
-from unittest.mock import call
-
-
-class TestBrowserSessionContextV3:
-    def test_new_fields_have_defaults(self):
-        """Existing 4-arg construction still works — new fields are optional."""
-        ctx = BrowserSessionContext(
-            cookies={"sid": "abc"},
-            headers={"Origin": "https://example.com"},
-            final_url="https://example.com/jobs",
-            captured_urls=(),
-        )
-        assert ctx.captured_request_headers == {}
-        assert ctx.captured_first_response is None
-
-    def test_new_fields_can_be_set(self):
-        ctx = BrowserSessionContext(
-            cookies={},
-            headers={},
-            final_url="https://example.com",
-            captured_urls=(),
-            captured_request_headers={"Authorization": "Bearer token"},
-            captured_first_response='{"data": {"positions": []}}',
-        )
-        assert ctx.captured_request_headers == {"Authorization": "Bearer token"}
-        assert ctx.captured_first_response == '{"data": {"positions": []}}'
+def test_session_context_optional_field_defaults():
+    """Optional interception fields keep backward-compatible defaults."""
+    ctx = BrowserSessionContext(
+        cookies={"sid": "abc"},
+        headers={"Origin": "https://example.com"},
+        final_url="https://example.com/jobs",
+        captured_urls=(),
+    )
+    assert ctx.captured_request_headers == {}
+    assert ctx.captured_first_response is None
+    assert ctx.captured_request_method == "GET"
+    assert ctx.captured_request_url == ""
+    assert ctx.captured_request_body is None
 
 
 def _make_mock_browser_for_intercept():
-    """Build a BrowserClient with a mocked Playwright stack for intercept tests."""
-    mock_page = MagicMock()
-    mock_page.url = "https://careers.snowflake.com/us/en/jobs"
-    mock_page.evaluate.return_value = "Mozilla/5.0 Test"
-
-    mock_context = MagicMock()
-    mock_context.new_page.return_value = mock_page
-    mock_context.cookies.return_value = [{"name": "PHPSESSID", "value": "sess123"}]
-
-    mock_browser_obj = MagicMock()
-    mock_pw = MagicMock()
-    mock_pw.chromium.launch.return_value = mock_browser_obj
-    mock_browser_obj.new_context.return_value = mock_context
-
-    with patch("src.browser._sync_playwright") as mock_sync_pw:
-        mock_sync_pw.return_value.__enter__ = MagicMock(return_value=mock_pw)
-        mock_sync_pw.return_value.__exit__ = MagicMock(return_value=False)
-        mock_sync_pw.return_value.start.return_value = mock_pw
-
-        client = BrowserClient()
-        client._pw = mock_pw
-        client._browser = mock_browser_obj
-        client._context = mock_context
-
+    """Build a BrowserClient with a pre-started mocked Playwright stack."""
+    _, mock_pw, mock_browser_obj, mock_context, mock_page = _make_mock_pw()
+    client = BrowserClient()
+    client._pw = mock_pw
+    client._browser = mock_browser_obj
+    client._context = mock_context
     return client, mock_page
+
+
+def _wire_response_listener(mock_page, build_response):
+    captured_handler = None
+
+    def fake_on(event, handler):
+        nonlocal captured_handler
+        if event == "response":
+            captured_handler = handler
+
+    def fake_goto(*args, **kwargs):
+        if captured_handler:
+            captured_handler(build_response())
+
+    mock_page.on.side_effect = fake_on
+    mock_page.goto.side_effect = fake_goto
+    mock_page.wait_for_load_state = MagicMock()
 
 
 class TestBootstrapSessionXHRInterception:
     def test_captures_request_headers_on_matching_response(self):
         client, mock_page = _make_mock_browser_for_intercept()
 
-        # Simulate a response event for the matching URL
-        captured_handler = None
+        def make_resp():
+            mock_resp = MagicMock()
+            mock_resp.url = "https://careers.snowflake.com/api/apply/v2/jobs?limit=20"
+            mock_resp.request.headers = {
+                "Authorization": "Bearer tok",
+                "sec-fetch-site": "same-origin",
+                ":method": "GET",
+            }
+            mock_resp.text.return_value = '{"data": {"positions": [], "count": 0}}'
+            return mock_resp
 
-        def fake_on(event, handler):
-            nonlocal captured_handler
-            if event == "response":
-                captured_handler = handler
-
-        mock_page.on.side_effect = fake_on
-
-        # After goto, fire a fake matching response
-        def fake_goto(*args, **kwargs):
-            if captured_handler:
-                mock_resp = MagicMock()
-                mock_resp.url = "https://careers.snowflake.com/api/apply/v2/jobs?limit=20"
-                mock_resp.request.headers = {
-                    "Authorization": "Bearer tok",
-                    "sec-fetch-site": "same-origin",  # should be filtered
-                    ":method": "GET",                  # should be filtered
-                }
-                mock_resp.text.return_value = '{"data": {"positions": [], "count": 0}}'
-                captured_handler(mock_resp)
-
-        mock_page.goto.side_effect = fake_goto
-        mock_page.wait_for_load_state = MagicMock()
+        _wire_response_listener(mock_page, make_resp)
 
         session = client.bootstrap_session(
             "https://careers.snowflake.com",
@@ -290,28 +242,18 @@ class TestBootstrapSessionXHRInterception:
 
     def test_captures_request_method_url_body(self):
         client, mock_page = _make_mock_browser_for_intercept()
-        captured_handler = None
 
-        def fake_on(event, handler):
-            nonlocal captured_handler
-            if event == "response":
-                captured_handler = handler
+        def make_resp():
+            mock_resp = MagicMock()
+            mock_resp.url = "https://content-us.phenompeople.com/api/SNCOUS/searchJobs"
+            mock_resp.status = 200
+            mock_resp.request.method = "POST"
+            mock_resp.request.headers = {"Content-Type": "application/json"}
+            mock_resp.request.post_data = '{"from":0,"size":20}'
+            mock_resp.text.return_value = '{"jobs":[],"total":0}'
+            return mock_resp
 
-        mock_page.on.side_effect = fake_on
-
-        def fake_goto(*args, **kwargs):
-            if captured_handler:
-                mock_resp = MagicMock()
-                mock_resp.url = "https://content-us.phenompeople.com/api/SNCOUS/searchJobs"
-                mock_resp.status = 200
-                mock_resp.request.method = "POST"
-                mock_resp.request.headers = {"Content-Type": "application/json"}
-                mock_resp.request.post_data = '{"from":0,"size":20}'
-                mock_resp.text.return_value = '{"jobs":[],"total":0}'
-                captured_handler(mock_resp)
-
-        mock_page.goto.side_effect = fake_goto
-        mock_page.wait_for_load_state = MagicMock()
+        _wire_response_listener(mock_page, make_resp)
 
         session = client.bootstrap_session(
             "https://careers.snowflake.com/us/en/search",
@@ -321,33 +263,6 @@ class TestBootstrapSessionXHRInterception:
         assert session.captured_request_method == "POST"
         assert session.captured_request_url == "https://content-us.phenompeople.com/api/SNCOUS/searchJobs"
         assert session.captured_request_body == '{"from":0,"size":20}'
-
-
-class TestBrowserSessionContextPhenom:
-    def test_new_fields_have_defaults(self):
-        ctx = BrowserSessionContext(
-            cookies={},
-            headers={},
-            final_url="https://example.com",
-            captured_urls=(),
-        )
-        assert ctx.captured_request_method == "GET"
-        assert ctx.captured_request_url == ""
-        assert ctx.captured_request_body is None
-
-    def test_new_fields_can_be_set(self):
-        ctx = BrowserSessionContext(
-            cookies={},
-            headers={},
-            final_url="https://example.com",
-            captured_urls=(),
-            captured_request_method="POST",
-            captured_request_url="https://content-us.phenompeople.com/api/SNCOUS/searchJobs",
-            captured_request_body='{"from":0,"size":20}',
-        )
-        assert ctx.captured_request_method == "POST"
-        assert ctx.captured_request_url == "https://content-us.phenompeople.com/api/SNCOUS/searchJobs"
-        assert ctx.captured_request_body == '{"from":0,"size":20}'
 
 
 class TestEvaluateFetch:
@@ -441,3 +356,61 @@ class TestHeaderFiltering:
         assert "sec-fetch-site" not in result
         assert "Authorization" in result
         assert "Accept" in result
+
+
+def test_bootstrap_closes_prior_page_and_guards_close_failure(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    client, page1 = _make_mock_browser_for_intercept()
+    page2 = MagicMock()
+    page2.url = "https://example.com/2"
+    page2.evaluate.return_value = "UA"
+    page2.wait_for_load_state = MagicMock()
+    page2.goto.side_effect = RuntimeError("nav boom")
+    page2.close.side_effect = RuntimeError("close boom")
+    client._context.new_page.side_effect = [page1, page2]
+
+    client.bootstrap_session("https://example.com/1", company="One")
+    with pytest.raises(RuntimeError, match="nav boom"):
+        client.bootstrap_session("https://example.com/2", company="Two")
+
+    page1.close.assert_called_once()
+    page2.close.assert_called_once()
+    assert client._page is None
+
+
+def test_handle_response_locks_first_match_even_with_all_headers_filtered():
+    client, mock_page = _make_mock_browser_for_intercept()
+    captured_handler = None
+
+    def fake_on(event, handler):
+        nonlocal captured_handler
+        if event == "response":
+            captured_handler = handler
+
+    mock_page.on.side_effect = fake_on
+
+    def fake_goto(*args, **kwargs):
+        first = MagicMock()
+        first.url = "https://example.com/api/jobs?first=1"
+        first.status = 200
+        first.request.method = "POST"
+        first.request.headers = {":method": "POST", "sec-fetch-site": "same-origin"}
+        first.request.post_data = '{"page":1}'
+        first.text.return_value = '{"first":true}'
+        second = MagicMock()
+        second.url = "https://example.com/api/jobs?second=2"
+        second.status = 200
+        second.request.method = "GET"
+        second.request.headers = {"Accept": "application/json"}
+        second.request.post_data = None
+        second.text.return_value = '{"second":true}'
+        captured_handler(first)
+        captured_handler(second)
+
+    mock_page.goto.side_effect = fake_goto
+    mock_page.wait_for_load_state = MagicMock()
+
+    session = client.bootstrap_session("https://example.com", wait_for_response_url="**/api/jobs**")
+    assert session.captured_request_url == "https://example.com/api/jobs?first=1"
+    assert session.captured_request_method == "POST"
+    assert session.captured_first_response == '{"first":true}'

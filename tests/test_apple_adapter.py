@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import pytest
 import requests
 
 from src.adapters.apple_jobs import AppleJobsAdapter
@@ -417,7 +416,6 @@ class TestErrorHandling:
             _mock_get(_empty_page()),               # general page 1
         ]
         jobs = list(_make_adapter(http).fetch())
-        assert isinstance(jobs, list)
         assert len(jobs) == 0
 
     def test_second_source_still_runs_after_first_source_error(self):
@@ -431,3 +429,24 @@ class TestErrorHandling:
         jobs = list(_make_adapter(http).fetch())
         assert len(jobs) == 1
         assert jobs[0].role_type == "unknown"
+
+    def test_multiple_locations_queried_and_error_continues(self):
+        page = _page_html(_job_card_html("400", "Software Engineer"))
+        http = _make_http()
+        http.get.side_effect = [
+            requests.RequestException("boom"),
+            _mock_get(page),
+            _mock_get(_empty_page()),
+        ]
+        config = {
+            "search_url": "https://jobs.apple.com/en-us/search",
+            "locations": ["united-states-USA", "canada-CAN"],
+            "max_pages": 5,
+            "sources": [{"kind": "general"}],
+        }
+        adapter = AppleJobsAdapter(company="Apple", config=config, http=http)
+        jobs = list(adapter.fetch())
+        assert len(jobs) == 1
+        assert http.get.call_args_list[0].kwargs["params"]["location"] == "united-states-USA"
+        assert http.get.call_args_list[1].kwargs["params"]["location"] == "canada-CAN"
+        assert adapter.fetch_errors

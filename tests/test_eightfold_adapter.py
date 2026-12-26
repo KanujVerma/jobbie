@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 import requests
@@ -42,18 +42,21 @@ def _make_adapter(config: dict | None = None) -> EightfoldAdapter:
     )
 
 
-def _mock_response(data: dict | str | None = None, status: int = 200) -> MagicMock:
+def _mock_response(data: dict | None = None, status: int = 200) -> MagicMock:
     resp = MagicMock()
     resp.ok = (status < 400)
     resp.status_code = status
     if data is not None:
-        if isinstance(data, str):
-            resp.json.return_value = json.loads(data)
-        else:
-            resp.json.return_value = data
+        resp.json.return_value = data
     else:
         resp.json.side_effect = ValueError("no content")
     return resp
+
+
+def _fetch_fixture_jobs() -> list[Job]:
+    adapter = _make_adapter()
+    adapter.http.get.return_value = _mock_response(json.loads(FIXTURE_PATH.read_text()))
+    return list(adapter.fetch())
 
 
 # ---------------------------------------------------------------------------
@@ -61,11 +64,7 @@ def _mock_response(data: dict | str | None = None, status: int = 200) -> MagicMo
 # ---------------------------------------------------------------------------
 
 def test_field_mapping():
-    adapter = _make_adapter()
-    payload = json.loads(FIXTURE_PATH.read_text())
-    adapter.http.get.return_value = _mock_response(payload)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_fixture_jobs()
 
     assert len(jobs) == 2
     first: Job = jobs[0]
@@ -79,33 +78,21 @@ def test_field_mapping():
 
 
 def test_official_id_in_job_id():
-    adapter = _make_adapter()
-    payload = json.loads(FIXTURE_PATH.read_text())
-    adapter.http.get.return_value = _mock_response(payload)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_fixture_jobs()
 
     assert jobs[0].id == "snowflake::eightfold::12345"
     assert jobs[1].id == "snowflake::eightfold::67890"
 
 
 def test_posted_at_parsed_from_t_create():
-    adapter = _make_adapter()
-    payload = json.loads(FIXTURE_PATH.read_text())
-    adapter.http.get.return_value = _mock_response(payload)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_fixture_jobs()
 
     assert isinstance(jobs[0].posted_at, datetime)
     assert jobs[0].posted_at == datetime(2025, 1, 15, 0, 0, 0, tzinfo=timezone.utc)
 
 
 def test_raw_text_lowercased_contains_fields():
-    adapter = _make_adapter()
-    payload = json.loads(FIXTURE_PATH.read_text())
-    adapter.http.get.return_value = _mock_response(payload)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_fixture_jobs()
     raw = jobs[0].raw_text
 
     assert "software engineer intern" in raw
@@ -114,23 +101,14 @@ def test_raw_text_lowercased_contains_fields():
 
 
 def test_description_html_stripped():
-    adapter = _make_adapter()
-    payload = json.loads(FIXTURE_PATH.read_text())
-    adapter.http.get.return_value = _mock_response(payload)
+    jobs = _fetch_fixture_jobs()
 
-    jobs = list(adapter.fetch())
-
-    # raw_text should not contain HTML tags
     assert "<p>" not in jobs[0].raw_text
     assert "<br" not in jobs[0].raw_text
 
 
 def test_role_type_defaults_to_unknown():
-    adapter = _make_adapter()
-    payload = json.loads(FIXTURE_PATH.read_text())
-    adapter.http.get.return_value = _mock_response(payload)
-
-    for job in adapter.fetch():
+    for job in _fetch_fixture_jobs():
         assert job.role_type == "unknown"
 
 
@@ -156,7 +134,6 @@ def test_pagination_multiple_pages():
     """When count > limit, adapter fetches additional pages."""
     adapter = _make_adapter()
 
-    # First page: 1 job, count=21 (signals more pages exist)
     page1 = {
         "status": "success",
         "data": {
@@ -171,7 +148,7 @@ def test_pagination_multiple_pages():
                     "t_create": "2025-01-01T00:00:00Z",
                     "description": "Work on backend systems.",
                 }
-            ] * 20,  # 20 positions on first page
+            ] * 20,
         }
     }
     page2 = {
@@ -312,3 +289,68 @@ def test_missing_title_skips_position():
 
 def test_source_platform_constant():
     assert EightfoldAdapter.source_platform == "eightfold"
+
+
+def test_naive_t_create_normalized_to_utc():
+    from src.adapters.eightfold import _parse_iso
+    parsed = _parse_iso("2025-01-15T00:00:00")
+    assert parsed == datetime(2025, 1, 15, 0, 0, 0, tzinfo=timezone.utc)
+    assert _parse_iso(True) is None
+    assert _parse_iso(1736899200000) is None
+
+
+def test_fetch_errors_recorded_on_failures():
+    for setup in (
+        lambda a: setattr(a.http.get, "side_effect", requests.RequestException("boom")),
+        lambda a: setattr(a.http.get, "return_value", _mock_response(status=500)),
+        lambda a: setattr(a.http.get, "return_value", _mock_response(None, status=200)),
+        lambda a: setattr(a.http.get, "return_value", _mock_response({"status": "failure", "errorMsg": "bad"})),
+    ):
+        adapter = _make_adapter()
+        setup(adapter)
+        assert list(adapter.fetch()) == []
+        assert adapter.fetch_errors
+
+
+def test_missing_count_on_full_page_paginates():
+    from src.adapters.eightfold import _LIMIT
+    adapter = _make_adapter()
+    full_page = {
+        "status": "success",
+        "data": {
+            "positions": [
+                {"id": str(i), "name": f"Role {i}", "location": "Austin, TX", "canonicalPositionUrl": f"https://x.com/{i}"}
+                for i in range(_LIMIT)
+            ],
+        },
+    }
+    page2 = {
+        "status": "success",
+        "data": {
+            "positions": [
+                {"id": "last", "name": "Last Role", "location": "Austin, TX", "canonicalPositionUrl": "https://x.com/last"},
+            ],
+        },
+    }
+    adapter.http.get.side_effect = [_mock_response(full_page), _mock_response(page2)]
+    jobs = list(adapter.fetch())
+    assert adapter.http.get.call_count == 2
+    assert len(jobs) == _LIMIT + 1
+
+
+def test_non_dict_position_does_not_crash():
+    adapter = _make_adapter()
+    payload = {
+        "status": "success",
+        "data": {
+            "count": 2,
+            "positions": [
+                "not-a-dict",
+                {"id": "2", "name": "Valid Role", "location": "Austin, TX", "canonicalPositionUrl": "https://x.com/2"},
+            ],
+        },
+    }
+    adapter.http.get.return_value = _mock_response(payload)
+    jobs = list(adapter.fetch())
+    assert len(jobs) == 1
+    assert jobs[0].title == "Valid Role"

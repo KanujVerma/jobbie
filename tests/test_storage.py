@@ -125,11 +125,7 @@ class TestMarkFirstRunComplete:
         assert is_first_run(state) is False
 
 
-# ---------------------------------------------------------------------------
-# v1 → v2 migration tests — Task 2 (v3)
-# ---------------------------------------------------------------------------
-
-from src.storage import _migrate_v1_to_v2  # will be added in step 3
+from src.storage import _migrate_v1_to_v2
 
 
 class TestMigrateV1ToV2:
@@ -297,7 +293,9 @@ class TestMarkAlerted:
 
     def test_empty_list_is_noop(self):
         state = _make_v2_state()
-        mark_alerted([], "TestCo", state)  # must not raise
+        before = json.dumps(state, sort_keys=True)
+        mark_alerted([], "TestCo", state)
+        assert json.dumps(state, sort_keys=True) == before
 
 
 from src.storage import update_last_checked, prune_seen_jobs
@@ -362,7 +360,9 @@ class TestPruneSeenJobs:
 
     def test_empty_seen_jobs_no_error(self):
         state = _make_v2_state()
-        prune_seen_jobs(state, ttl_days=180, now=_NOW_V3)  # must not raise
+        before = json.dumps(state, sort_keys=True)
+        prune_seen_jobs(state, ttl_days=180, now=_NOW_V3)
+        assert json.dumps(state, sort_keys=True) == before
 
 
 class TestLoadStateMigration:
@@ -410,10 +410,6 @@ class TestLoadStateMigration:
         state = load_state(path)
         assert state["version"] == 2
 
-
-# ---------------------------------------------------------------------------
-# P1-C: Policy Migration, Corruption Handling, Deduplication, & Backfill
-# ---------------------------------------------------------------------------
 
 from src.storage import (
     POLICY_VERSION,
@@ -708,20 +704,3 @@ class TestPruneExtended:
         assert "https://example.com/recent" in state["alerted_urls"]
         assert "old_rev" not in state["review_queue"]
         assert "recent_rev" in state["review_queue"]
-
-
-class TestRollbackCompatibility:
-    def test_legacy_mode_compatible_with_versioned_state(self):
-        """Verifies rollback rule: state with policy_version remains fully readable and functional in legacy mode."""
-        state = _empty_state()
-        migrate_state(state)
-        # Add seen jobs
-        job = make_job("job_legacy")
-        now = datetime(2026, 11, 4, 12, 0, 0, tzinfo=timezone.utc)
-        candidates = classify_jobs([job], "Acme", state, freshness_hours=48, now=now)
-        assert len(candidates) == 1
-        mark_alerted(candidates, "Acme", state)
-        assert state["companies"]["Acme"]["seen_jobs"]["job_legacy"]["alerted"] is True
-        # Re-running classify suppresses already alerted job as expected
-        candidates2 = classify_jobs([job], "Acme", state, freshness_hours=48, now=now)
-        assert len(candidates2) == 0

@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from src.adapters.base import BaseAdapter
+from src.adapters.base import BaseAdapter, parse_timestamp_utc
 from src.filtering import make_job_id
 from src.models import Job
 
@@ -61,15 +61,15 @@ def _extract_location(record: dict) -> str:
 
 
 def _parse_posted_at(record: dict) -> datetime | None:
-    raw = record.get(_POSTED_KEY)
-    if not raw:
-        return None
-    try:
-        if isinstance(raw, (int, float)):
-            return datetime.fromtimestamp(raw / 1000, tz=timezone.utc)
-        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    except (ValueError, OSError):
-        return None
+    return parse_timestamp_utc(record.get(_POSTED_KEY), numeric_divisor=1000.0)
+
+
+def _first_int(mapping: dict, keys: tuple[str, ...]) -> int | None:
+    for key in keys:
+        val = mapping.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+    return None
 
 
 def _extract_jobs_list(payload: dict) -> list:
@@ -87,7 +87,7 @@ def _extract_jobs_list(payload: dict) -> list:
         return val
     data = payload.get("data")
     if isinstance(data, dict):
-        for key in (_JOBS_KEY, "positions", "jobs"):
+        for key in (_JOBS_KEY, "positions"):
             sub = data.get(key)
             if isinstance(sub, list):
                 return sub
@@ -95,25 +95,22 @@ def _extract_jobs_list(payload: dict) -> list:
 
 
 def _extract_total(payload: dict) -> int | None:
+    total_keys = (_TOTAL_KEY, "total", "count", "totalCount")
     # Real Phenom structure: payload["searchJobs"]["data"]["totalHits"]
     search = payload.get("searchJobs")
     if isinstance(search, dict):
         data = search.get("data")
         if isinstance(data, dict):
-            for key in (_TOTAL_KEY, "total", "count", "totalCount"):
-                val = data.get(key)
-                if isinstance(val, int):
-                    return val
+            found = _first_int(data, total_keys)
+            if found is not None:
+                return found
     # Fallback
     val = payload.get(_TOTAL_KEY)
-    if isinstance(val, int):
+    if isinstance(val, int) and not isinstance(val, bool):
         return val
     data = payload.get("data")
     if isinstance(data, dict):
-        for key in (_TOTAL_KEY, "total", "count", "totalCount"):
-            sub = data.get(key)
-            if isinstance(sub, int):
-                return sub
+        return _first_int(data, total_keys)
     return None
 
 
@@ -268,6 +265,7 @@ class PhenomPeopleAdapter(BaseAdapter):
                         "PhenomPeopleAdapter[%s]: evaluate_fetch failed at offset=%d: %s",
                         self.company, offset, exc,
                     )
+                    self.record_fetch_error(exc)
                     self.browser.capture_debug_artifacts(self.company, exc)
                     return
 
@@ -276,6 +274,7 @@ class PhenomPeopleAdapter(BaseAdapter):
                         "PhenomPeopleAdapter[%s]: evaluate_fetch auth failure at offset=%d",
                         self.company, offset,
                     )
+                    self.record_fetch_error("AUTH_FAILURE")
                     self.browser.capture_debug_artifacts(
                         self.company,
                         RuntimeError(f"evaluate_fetch auth failure: {payload}"),
@@ -300,7 +299,7 @@ class PhenomPeopleAdapter(BaseAdapter):
                 except Exception as exc:
                     logger.warning(
                         "PhenomPeopleAdapter[%s]: skipping record %s: %s",
-                        self.company, record.get(_ID_KEY, "?"), exc,
+                        self.company, record.get(_ID_KEY, "?") if isinstance(record, dict) else "?", exc,
                     )
 
             offset += len(jobs_list)

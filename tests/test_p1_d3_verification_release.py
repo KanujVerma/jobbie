@@ -3,8 +3,7 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
-import pytest
+from unittest.mock import patch
 import yaml
 
 from src.health import (
@@ -13,6 +12,7 @@ from src.health import (
 )
 from src.storage import _empty_state
 from main import do_run
+from tests.test_p1_d2_state_delivery import _write_salesforce_harness
 
 
 class TestCIWorkflowVerification:
@@ -114,42 +114,10 @@ class TestDryRunZeroMutationVerification:
     """Requirement: Dry-run execution must produce zero mutations to state or external transports."""
 
     def test_dry_run_leaves_state_unmutated(self, tmp_path):
-        import json
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
+        now, state_file, args = _write_salesforce_harness(
+            tmp_path, first_run_days_ago=2.0, dry_run=True
         )
-        now = datetime.now(timezone.utc)
-        state = _empty_state()
-        state["first_run_completed_at"] = (now - timedelta(days=2)).isoformat()
-        initial_json = json.dumps(state)
-        state_file.write_text(initial_json)
-
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=True,  # Dry run!
-            verbose=False,
-            company="Salesforce",
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=False,
-        )
+        initial_json = state_file.read_text()
 
         from src.models import Job
         dummy_job = Job(

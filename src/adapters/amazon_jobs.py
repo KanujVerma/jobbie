@@ -147,8 +147,8 @@ class AmazonJobsAdapter(BaseAdapter):
                 "result_limit": result_limit,
                 "offset": offset,
             }
-            for code in country_codes:
-                params["normalized_country_code[]"] = code
+            if country_codes:
+                params["normalized_country_code[]"] = list(country_codes)
             params.update(extra_params)
 
             try:
@@ -200,7 +200,8 @@ class AmazonJobsAdapter(BaseAdapter):
                 job = self._parse_job(raw_job)
                 if job is None:
                     continue
-                icims_id = str(raw_job.get("id_icims", ""))
+                raw_id = raw_job.get("id_icims")
+                icims_id = "" if raw_id is None else str(raw_id).strip()
                 if icims_id and icims_id in seen_ids:
                     continue
                 if icims_id:
@@ -229,7 +230,8 @@ class AmazonJobsAdapter(BaseAdapter):
         if not title:
             return None
 
-        official_id = str(raw.get("id_icims", "")).strip()
+        raw_id = raw.get("id_icims")
+        official_id = "" if raw_id is None else str(raw_id).strip()
         location = (
             raw.get("normalized_location") or raw.get("location") or ""
         ).strip()

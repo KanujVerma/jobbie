@@ -52,6 +52,12 @@ def _known_names(companies):
     return result
 
 
+def _board_keys(companies):
+    return {(c.get('adapter'), str(c.get('config', {}).get(SOURCE_SLUG_FIELD[c['adapter']], '')).casefold())
+            for c in companies if isinstance(c, dict) and c.get('adapter') in SOURCE_SLUG_FIELD
+            and isinstance(c.get('config'), dict)}
+
+
 def choose_candidate(leads, companies, state, now, *, directory=()):
     """Prefer job-backed leads and consider an employer at most once a day."""
     if not isinstance(state, dict) or not isinstance(leads, list):
@@ -62,9 +68,7 @@ def choose_candidate(leads, companies, state, now, *, directory=()):
     known = list(companies) + registered_monitors(state, companies)
     names = _known_names(known)
     names.update(_name_key(name) for name in state.get('companies', {}) if isinstance(name, str))
-    boards = {(c.get('adapter'), str(c.get('config', {}).get(SOURCE_SLUG_FIELD[c['adapter']], '')).casefold())
-              for c in known if isinstance(c, dict) and c.get('adapter') in SOURCE_SLUG_FIELD
-              and isinstance(c.get('config'), dict)}
+    boards = _board_keys(known)
     relevant = [row for row in leads if isinstance(row, dict)
                 and isinstance(row.get('title'), str) and ROLE.search(row['title'])]
     interesting = {(group['provider'], group['board_id'].casefold()) for group in candidate_boards(relevant)}
@@ -245,25 +249,48 @@ def _revision(name, slug, employer_url, provider='ashby'):
     return 'auto-' + provider + '-' + hashlib.sha256(key.encode()).hexdigest()[:20]
 
 
+def _fetch_verified_board(candidate, provider, board_origin, api_origin, api_path, fetch):
+    slug, names = candidate.get('board_id'), candidate.get('employers')
+    board_url = f'{board_origin}/{slug}' if isinstance(slug, str) else None
+    if (candidate.get('provider') != provider or not isinstance(slug, str)
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug)
+            or not isinstance(names, list) or len(names) != 1 or not _safe_name(names[0])
+            or candidate.get('board_url') != board_url):
+        return None
+    if (not _robot_allows(fetch, board_origin, ['/' + slug]) or
+            not _robot_allows(fetch, api_origin, [api_path])):
+        return None
+    status, board = fetch(board_url)
+    if not _target_ok(status):
+        return None
+    return slug, names[0], board_url, board
+
+
+def _build_monitor(provider, employer_name, slug, board_url, employer_careers_url, *, validate=False):
+    name = employer_name.strip()
+    config = {SOURCE_SLUG_FIELD[provider]: slug, 'board_url': board_url,
+              'employer_careers_url': employer_careers_url}
+    if validate:
+        validate_public_board_config(provider, config)
+    return {'name': name, 'adapter': provider, 'enabled': True, 'network_priority': False,
+            'cohort': 'discovered', 'referral_status': 'unavailable',
+            'source_revision': _revision(name, slug, employer_careers_url, provider), 'config': config}
+
+
 def verify_lever_candidate(candidate, fetch=get_public_page):
     """Verify an employer's reciprocal link to a globally hosted Lever board."""
     try:
-        slug, names = candidate.get('board_id'), candidate.get('employers')
-        if (candidate.get('provider') != 'lever' or not isinstance(slug, str)
-                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug)
-                or not isinstance(names, list) or len(names) != 1 or not _safe_name(names[0])
-                or candidate.get('board_url') != 'https://jobs.lever.co/' + slug):
+        slug = candidate.get('board_id')
+        prepared = _fetch_verified_board(
+            candidate, 'lever', 'https://jobs.lever.co', 'https://api.lever.co',
+            f'/v0/postings/{slug}', fetch,
+        )
+        if prepared is None:
             return None
-        board_origin = 'https://jobs.lever.co'
-        if (not _robot_allows(fetch, board_origin, ['/' + slug]) or
-                not _robot_allows(fetch, 'https://api.lever.co', ['/v0/postings/' + slug])):
-            return None
-        status, board = fetch(board_origin + '/' + slug)
-        if not _target_ok(status):
-            return None
+        slug, employer_name, board_url, board = prepared
         anchors = BeautifulSoup(board, 'html.parser').find_all('a', href=True)
         origins = {_employer_origin(a['href']) for a in anchors
-                   if _name_key(a.get_text(' ', strip=True)) == _name_key(names[0] + ' Home Page')}
+                   if _name_key(a.get_text(' ', strip=True)) == _name_key(employer_name + ' Home Page')}
         origins.discard(None)
         if len(origins) != 1:
             return None
@@ -274,12 +301,7 @@ def verify_lever_candidate(candidate, fetch=get_public_page):
         if not _target_ok(status) or not any(_board_link(a['href'], slug, 'jobs.lever.co')
                                     for a in BeautifulSoup(page, 'html.parser').find_all('a', href=True)):
             return None
-        name = names[0].strip()
-        config = {'slug': slug, 'board_url': board_origin + '/' + slug,
-                  'employer_careers_url': origin + '/careers'}
-        return {'name': name, 'adapter': 'lever', 'enabled': True, 'network_priority': False,
-                'cohort': 'discovered', 'referral_status': 'unavailable',
-                'source_revision': _revision(name, slug, config['employer_careers_url'], 'lever'), 'config': config}
+        return _build_monitor('lever', employer_name, slug, board_url, origin + '/careers')
     except (SourceRateLimited, SourceAccessUnresolved):
         raise
     except (ValueError, TypeError, KeyError, OSError, http.client.HTTPException):
@@ -289,22 +311,17 @@ def verify_lever_candidate(candidate, fetch=get_public_page):
 def verify_greenhouse_candidate(candidate, fetch=get_public_page):
     """Match a public board's employer logo to the employer's own board link."""
     try:
-        slug, names = candidate.get('board_id'), candidate.get('employers')
-        if (candidate.get('provider') != 'greenhouse' or not isinstance(slug, str)
-                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug)
-                or not isinstance(names, list) or len(names) != 1 or not _safe_name(names[0])
-                or candidate.get('board_url') != 'https://job-boards.greenhouse.io/' + slug):
+        slug = candidate.get('board_id')
+        prepared = _fetch_verified_board(
+            candidate, 'greenhouse', 'https://job-boards.greenhouse.io',
+            'https://boards-api.greenhouse.io', f'/v1/boards/{slug}/jobs', fetch,
+        )
+        if prepared is None:
             return None
-        board_origin = 'https://job-boards.greenhouse.io'
-        if (not _robot_allows(fetch, board_origin, ['/' + slug]) or
-                not _robot_allows(fetch, 'https://boards-api.greenhouse.io', ['/v1/boards/' + slug + '/jobs'])):
-            return None
-        status, board = fetch(board_origin + '/' + slug)
-        if not _target_ok(status):
-            return None
+        slug, employer_name, board_url, board = prepared
         anchors = BeautifulSoup(board, 'html.parser').select('a.logo[href]')
         origins = {_employer_origin(a['href']) for a in anchors if a.find('img')
-                   and _name_key(a.find('img').get('alt', '')) == _name_key(names[0] + ' Logo')}
+                   and _name_key(a.find('img').get('alt', '')) == _name_key(employer_name + ' Logo')}
         origins.discard(None)
         if len(origins) != 1:
             return None
@@ -322,13 +339,7 @@ def verify_greenhouse_candidate(candidate, fetch=get_public_page):
                           for attr in ('href', 'src', 'data-rocket-src') if node.get(attr)]
             if not any(_greenhouse_reference(value, slug) for value in references):
                 continue
-            name = names[0].strip()
-            config = {'board_token': slug, 'board_url': board_origin + '/' + slug,
-                      'employer_careers_url': origin + path}
-            validate_public_board_config('greenhouse', config)
-            return {'name': name, 'adapter': 'greenhouse', 'enabled': True, 'network_priority': False,
-                    'cohort': 'discovered', 'referral_status': 'unavailable',
-                    'source_revision': _revision(name, slug, config['employer_careers_url'], 'greenhouse'), 'config': config}
+            return _build_monitor('greenhouse', employer_name, slug, board_url, origin + path, validate=True)
         return None
     except (SourceRateLimited, SourceAccessUnresolved):
         raise
@@ -340,21 +351,13 @@ def verify_ashby_candidate(candidate, fetch=get_public_page):
     """Return a monitor only for an indexable exact board linked by its employer."""
     try:
         slug = candidate.get('board_id')
-        names = candidate.get('employers')
-        if (candidate.get('provider') != 'ashby' or not isinstance(slug, str)
-                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', slug)
-                or not isinstance(names, list) or len(names) != 1
-                or not _safe_name(names[0])
-                or candidate.get('board_url') != 'https://jobs.ashbyhq.com/' + slug):
+        prepared = _fetch_verified_board(
+            candidate, 'ashby', 'https://jobs.ashbyhq.com', 'https://api.ashbyhq.com',
+            f'/posting-api/job-board/{slug}', fetch,
+        )
+        if prepared is None:
             return None
-        board_origin = 'https://jobs.ashbyhq.com'
-        board_path = '/' + slug
-        if (not _robot_allows(fetch, board_origin, [board_path]) or
-                not _robot_allows(fetch, 'https://api.ashbyhq.com', ['/posting-api/job-board/' + slug])):
-            return None
-        status, body = fetch(board_origin + board_path)
-        if not _target_ok(status):
-            return None
+        slug, employer_name, board_url, body = prepared
         soup = BeautifulSoup(body, 'html.parser')
         scripts = [script.get_text() for script in soup.find_all('script') if 'window.__appData' in script.get_text()]
         if len(scripts) != 1:
@@ -365,7 +368,7 @@ def verify_ashby_candidate(candidate, fetch=get_public_page):
         app, _ = json.JSONDecoder().raw_decode(scripts[0][match.end():])
         org = app.get('organization', {})
         if (not isinstance(org, dict) or org.get('allowJobPostIndexing') is not True
-                or not isinstance(org.get('name'), str) or _name_key(org['name']) != _name_key(names[0])
+                or not isinstance(org.get('name'), str) or _name_key(org['name']) != _name_key(employer_name)
                 or not isinstance(org.get('hostedJobsPageSlug'), str)
                 or org['hostedJobsPageSlug'].casefold() != slug.casefold()):
             return None
@@ -389,13 +392,7 @@ def verify_ashby_candidate(candidate, fetch=get_public_page):
                 break
         else:
             return None
-        config = {'board_name': slug, 'board_url': board_origin + board_path,
-                  'employer_careers_url': employer_url}
-        validate_public_board_config('ashby', config)
-        name = names[0].strip()
-        return {'name': name, 'adapter': 'ashby', 'enabled': True, 'network_priority': False,
-                'cohort': 'discovered', 'referral_status': 'unavailable',
-                'source_revision': _revision(name, slug, config['employer_careers_url']), 'config': config}
+        return _build_monitor('ashby', employer_name, slug, board_url, employer_url, validate=True)
     except (SourceRateLimited, SourceAccessUnresolved):
         raise
     except (ValueError, TypeError, KeyError, OSError, http.client.HTTPException, json.JSONDecodeError):
@@ -435,9 +432,7 @@ def registered_monitors(state, static_companies, *, pending=False):
     if not isinstance(registry, dict) or len(registry) > 100:
         return []
     seen_names = _known_names(static_companies)
-    seen_boards = {(c.get('adapter'), str(c.get('config', {}).get(SOURCE_SLUG_FIELD[c['adapter']], '')).casefold())
-                   for c in static_companies if isinstance(c, dict) and c.get('adapter') in SOURCE_SLUG_FIELD
-                   and isinstance(c.get('config'), dict)}
+    seen_boards = _board_keys(static_companies)
     result = []
     for key, source in sorted(registry.items()):
         if not _valid_monitor(source):
@@ -463,9 +458,7 @@ def register_completed_baseline(state, source, *, complete):
     registry = state.setdefault('auto_sources', {})
     if not isinstance(registry, dict) or len(registry) >= 100:
         return False
-    provider = source['adapter']
-    slug = source['config'][SOURCE_SLUG_FIELD[provider]]
-    registry[provider + ':' + slug.casefold()] = source
+    registry[monitor_key(source)] = source
     return True
 
 

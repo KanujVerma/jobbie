@@ -19,6 +19,7 @@ from pathlib import Path
 
 from src.job_identity import canonical_job_url
 from src.models import Job, CompensationRange
+from src.turso_migration import _wire as compact
 
 from src.catalogue_history import ObservationHistory, HISTORY_SCHEMA, HISTORY_COLUMNS, pack_members
 
@@ -41,10 +42,6 @@ def stamp(value):
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise CatalogueError('an aware evidence timestamp is required')
     return value.astimezone(timezone.utc).isoformat()
-
-
-def compact(value):
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
 
 
 def text(value, maximum=8192, *, nullable=True):
@@ -177,11 +174,7 @@ class Catalogue(ObservationHistory):
                 page_size=self.db.execute('PRAGMA page_size').fetchone()[0]
                 self.db.execute(f'PRAGMA max_page_count={MAX_DB_BYTES//page_size}')
             if new:
-                self.db.executescript(_SCHEMA)
-                self.db.execute('INSERT INTO meta VALUES(?,?)',('catalogue_uuid',str(uuid.uuid4())))
-                self.db.execute('INSERT INTO meta VALUES(?,?)',('identity_version','1'))
-                self.db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
-                self.db.commit()
+                self._init_schema(self.db)
             version=self.db.execute('PRAGMA user_version').fetchone()[0]
             if version==1 and migrate and not readonly:
                 base_tables={'meta','runs','jobs','claims','snapshots','observations','scans','source_state',
@@ -229,6 +222,14 @@ class Catalogue(ObservationHistory):
     def __exit__(self,*_):self.close()
     def close(self):
         if self.db is not None:self.db.close()
+    @staticmethod
+    def _init_schema(db):
+        db.executescript(_SCHEMA)
+        db.execute('INSERT INTO meta VALUES(?,?)',('catalogue_uuid',str(uuid.uuid4())))
+        db.execute('INSERT INTO meta VALUES(?,?)',('identity_version','1'))
+        db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
+        db.commit()
+
     @classmethod
     def memory(cls,source=None):
         """A dry-run copy owns no persistent file and cannot mutate its source."""
@@ -236,11 +237,7 @@ class Catalogue(ObservationHistory):
         result.db=sqlite3.connect(':memory:');result.db.row_factory=sqlite3.Row
         result.db.execute('PRAGMA foreign_keys=ON')
         if source is not None:source.db.backup(result.db)
-        else:
-            result.db.executescript(_SCHEMA)
-            result.db.execute('INSERT INTO meta VALUES(?,?)',('catalogue_uuid',str(uuid.uuid4())))
-            result.db.execute('INSERT INTO meta VALUES(?,?)',('identity_version','1'))
-            result.db.execute(f'PRAGMA user_version={SCHEMA_VERSION}');result.db.commit()
+        else:cls._init_schema(result.db)
         return result
     def _write(self):
         if self.readonly:raise CatalogueError('read-only catalogue')

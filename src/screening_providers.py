@@ -360,24 +360,34 @@ class Screeners:
         content = json.dumps(evidence, ensure_ascii=False)
         if len(content.encode('utf-8')) > 32768:
             return 'unavailable', None
-        schema = {'type': 'object', 'additionalProperties': False,
-                  'properties': {q.name: {'type': 'string', 'enum': list(q.options)} for q in QUESTIONS},
-                  'required': [q.name for q in QUESTIONS]}
-        instructions = _UNTRUSTED + ' Resolve ambiguous eligibility using only stated evidence; follow each question’s definitions for missing or ambiguous evidence. ' + '\n'.join(
-            q.name + ': ' + q.instructions + ' ' + '; '.join(k + ': ' + v for k, v in q.options.items())
-            for q in QUESTIONS)
-        payload = {'model': REASONING_MODEL, 'store': False, 'max_output_tokens': 1024,
-                   'reasoning': {'effort': 'low'},
-                   'input': [{'role': 'developer', 'content': instructions},
-                             {'role': 'user', 'content': content}],
-                   'text': {'format': {'type': 'json_schema', 'name': 'jobbie_reasoning',
-                                       'strict': True, 'schema': schema}}}
+        payload = self._responses_payload(
+            REASONING_MODEL,
+            ' Resolve ambiguous eligibility using only stated evidence; follow each question’s definitions for missing or ambiguous evidence. ',
+            content,
+            'jobbie_reasoning',
+            max_output_tokens=1024,
+            reasoning={'effort': 'low'},
+        )
         status, body = self._post(_RESPONSES_URL, config.openai_token, payload,
                                   attempts=1, require_retry_after=True)
         if status != 'ok':
             return status, None
         parsed = _parse_responses(body, model=REASONING_MODEL)
         return ('ok', parsed) if parsed else ('invalid', None)
+
+    @staticmethod
+    def _responses_payload(model, prefix, content, schema_name, **extra):
+        schema = {'type': 'object', 'additionalProperties': False,
+                  'properties': {q.name: {'type': 'string', 'enum': list(q.options)} for q in QUESTIONS},
+                  'required': [q.name for q in QUESTIONS]}
+        instructions = _UNTRUSTED + prefix + '\n'.join(
+            q.name + ': ' + q.instructions + ' ' + '; '.join(k + ': ' + v for k, v in q.options.items())
+            for q in QUESTIONS)
+        return {'model': model, 'store': False, **extra,
+                'input': [{'role': 'developer', 'content': instructions},
+                          {'role': 'user', 'content': content}],
+                'text': {'format': {'type': 'json_schema', 'name': schema_name,
+                                    'strict': True, 'schema': schema}}}
 
     def _resolve(self, parsed, provider, requested_model, evidence, config, usage=None, uncertain=False,
                  network_priority=False, uncertain_fit=False):
@@ -526,17 +536,9 @@ class Screeners:
             if status in {'uncertain', 'invalid'}:
                 return ScreeningResult('deferred', reason=status)
         if config.openai_token and config.openai_budget_verified and config.responses_validated:
-            schema = {'type': 'object', 'additionalProperties': False,
-                      'properties': {q.name: {'type': 'string', 'enum': list(q.options)} for q in QUESTIONS},
-                      'required': [q.name for q in QUESTIONS]}
-            instructions = _UNTRUSTED + '\n'.join(
-                q.name + ': ' + q.instructions + ' ' + '; '.join(k + ': ' + v for k, v in q.options.items())
-                for q in QUESTIONS)
-            payload = {'model': LUNA_MODEL, 'store': False,
-                       'input': [{'role': 'developer', 'content': instructions},
-                                 {'role': 'user', 'content': json.dumps(evidence, ensure_ascii=False)}],
-                       'text': {'format': {'type': 'json_schema', 'name': 'jobbie_screening',
-                                           'strict': True, 'schema': schema}}}
+            payload = self._responses_payload(
+                LUNA_MODEL, '', json.dumps(evidence, ensure_ascii=False), 'jobbie_screening',
+            )
             status, body = self._post(_RESPONSES_URL, config.openai_token, payload)
             if status == 'ok':
                 parsed = _parse_responses(body)

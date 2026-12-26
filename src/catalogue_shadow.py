@@ -172,7 +172,7 @@ class Shadow:
             result.add(identity)
         if digest(snapshot)!=before:raise CatalogueError('shadow mutated its private legacy copy')
         self._retain_legacy(snapshot,now);return result
-    def compare(self,config,matched,legacy_candidates,projection,*,state=None):
+    def compare(self,config,legacy_candidates,projection,*,state=None):
         # Legacy raw candidate counts and final canonical groups are both visible.
         effective=[j for j in legacy_candidates if state is None or normalize_url(j.url) not in state.get('alerted_urls',{})]
         actual=set();unmapped=0
@@ -339,8 +339,8 @@ class ShadowBridge:
     def project(self,config,fetched,matched,state,freshness_hours,now):
         self._call('replay_filter',config,fetched,matched)
         return self._call('project',config,matched,legacy_snapshot(state),freshness_hours=freshness_hours,now=now)
-    def compare(self,config,matched,candidates,projection,state):
-        if projection is not None:self._call('compare',config,matched,candidates,projection,state=legacy_snapshot(state))
+    def compare(self,config,candidates,projection,state):
+        if projection is not None:self._call('compare',config,candidates,projection,state=legacy_snapshot(state))
     def delivery(self,config,job,outcome,when):return self._call('delivery',config,job,outcome,when)
     def finish(self,state,when,summary_acks=0):
         if self.monitor is not None:

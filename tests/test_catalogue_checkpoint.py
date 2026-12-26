@@ -198,6 +198,7 @@ def test_stage_catalogue_and_legacy_preserves_both_and_retains_lock(bundle, tmp_
 def test_owner_commands_find_archive_only_posting_and_recheck_employer(
     bundle, tmp_path, monkeypatch, capsys,
 ):
+    pytest.importorskip("libsql")
     import sys
     import responses
     from main import main

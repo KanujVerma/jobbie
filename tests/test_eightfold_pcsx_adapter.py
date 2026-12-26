@@ -230,7 +230,6 @@ def test_query_is_empty_so_the_result_is_the_whole_company():
     adapter = _make_adapter()
     adapter.http.get.return_value = _mock_response(_envelope(_positions(), 4))
 
-    params = None
     list(adapter.fetch())
     params = adapter.http.get.call_args.kwargs["params"]
 
@@ -398,6 +397,7 @@ def test_hitting_the_page_cap_is_logged_not_silent(caplog):
 
     assert "cap" in caplog.text.lower()
     assert str(MAX_PAGES) in caplog.text
+    assert "PAGE_CAP_REACHED" in adapter.fetch_errors
 
 
 # ---------------------------------------------------------------------------
@@ -617,6 +617,7 @@ def test_a_page_with_no_usable_timestamp_stops_and_says_so(caplog):
     assert len(jobs) == PAGE_SIZE
     assert adapter.http.get.call_count == 1
     assert "postedts" in caplog.text.lower()
+    assert "INCOMPLETE_TIMESTAMPS" in adapter.fetch_errors
 
 
 def test_a_junk_window_config_falls_back_to_the_default(caplog):
@@ -722,5 +723,4 @@ def test_absurd_stop_after_hours_does_not_raise():
     for absurd in (1.0e12, 1.0e308, float("inf"), float("nan"), "1e400", -1):
         adapter = _make_adapter({**_CONFIG, "stop_after_hours": absurd})
         adapter.http.get.return_value = _mock_response(_fixture())
-        jobs = list(adapter.fetch())  # must not raise
-        assert isinstance(jobs, list), f"stop_after_hours={absurd!r}"
+        list(adapter.fetch())

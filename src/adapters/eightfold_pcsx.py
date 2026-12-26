@@ -244,6 +244,7 @@ class EightfoldPCSXAdapter(BaseAdapter):
                 # No usable timestamp anywhere on the page, so the window cannot
                 # be evaluated. Stop rather than page the whole corpus — but say
                 # so, because this is a partial read.
+                self.record_fetch_error("INCOMPLETE_TIMESTAMPS")
                 logger.warning(
                     "EightfoldPCSXAdapter[%s]: no usable postedTs on the page at "
                     "start=%d; stopping with a partial read.",
@@ -262,6 +263,7 @@ class EightfoldPCSXAdapter(BaseAdapter):
             if pages_read >= MAX_PAGES:
                 # Never truncate quietly: a short result that looks complete is
                 # worse than a loud partial one.
+                self.record_fetch_error("PAGE_CAP_REACHED")
                 logger.warning(
                     "EightfoldPCSXAdapter[%s]: stopped at the %d page cap with "
                     "postings still inside the window; some were not read.",

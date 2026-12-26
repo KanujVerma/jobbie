@@ -6,6 +6,7 @@ import pytest
 
 from src.models import Job
 from src.filtering import (
+    _check_single_location,
     filter_location,
     filter_exclude,
     filter_early_career,
@@ -221,7 +222,6 @@ class TestFilterLocation:
     def test_workday_usa_redmond_wa_passes(self):
         job = make_job(location="USA---Redmond-WA", raw_text="software engineer")
         result = filter_location(job, _FILTERS)
-        assert result.passes
         assert result.passes
 
     def test_workday_canada_remote_ab_fails(self):
@@ -596,34 +596,23 @@ class TestApplyFilterPipeline:
         assert result_job is not None
         assert result_job.role_type == "internship"
 
-    def test_per_company_override_drops_non_intern(self):
-        """
-        A job with early-career keyword but per_company requires it — passes early_career
-        then hits per_company override. Use a case where early-career passes (intern keyword
-        present) but then per_company require_early_career recheck is satisfied, vs a case
-        where the job has an early-career keyword and passes.
-        Actually, the simpler test: job without any early-career keyword fails at
-        filter_early_career before reaching per_company. So let's test per_company by
-        giving it an early-career keyword but require_early_career=True should pass —
-        meaning we need a source_config that fails in per_company only.
-        Per spec: per_company checks same condition. Since filter_early_career already passed,
-        per_company will also pass for the same job. So the override is redundant unless
-        adapter has require_early_career=True for a non-intern source path.
-        The real use: apply_filter_pipeline with require_early_career=True should be tested
-        by verifying a job WITH early-career keyword passes all 5 steps.
-        """
-        # Job with intern keyword + tech keyword passes all steps even with override
-        job = make_job(
+    def test_per_company_override_drops_non_early_career(self):
+        """Per-company require_early_career=True drops non-early-career roles and keeps interns."""
+        non_intern = make_job(
+            title="Software Engineer",
+            location="Seattle, WA",
+            raw_text="software engineer seattle wa",
+        )
+        dropped = filter_per_company_override(non_intern, _FILTERS, {"require_early_career": True})
+        assert not dropped.passes
+
+        intern = make_job(
             title="Software Engineering Intern",
             location="Seattle, WA",
             raw_text="software engineering intern seattle wa",
         )
-        result_job, reasons = apply_filter_pipeline(
-            job, _FILTERS, source_config={"require_early_career": True}
-        )
-        assert result_job is not None
-        assert any("per_company" in r for r in reasons)
-        assert "no override" in reasons[-2]  # per_company passes
+        kept = filter_per_company_override(intern, _FILTERS, {"require_early_career": True})
+        assert kept.passes
 
 
 # ---------------------------------------------------------------------------
@@ -1066,7 +1055,6 @@ class TestLocationFilterNewBugs:
 
     def test_lowercase_us_state_code_ny_passes(self):
         """Case-insensitive state code 'ny' must confirm US location."""
-        from src.filtering import _check_single_location
         job = make_job(
             location="Rochester, ny",
             raw_text="software engineer entry-level rochester ny",
@@ -1079,63 +1067,36 @@ class TestLocationFilterNewBugs:
 
     def test_tbilisi_georgia_fails_non_us(self):
         """Tbilisi, Georgia must be rejected as non-US."""
-        from src.filtering import _check_single_location
         job = make_job(
             location="Tbilisi, Georgia",
             raw_text="software engineer tbilisi georgia",
         )
         result = filter_location(job, _FILTERS)
         assert not result.passes
-        is_us, reason = _check_single_location("Tbilisi, Georgia")
+        is_us, _ = _check_single_location("Tbilisi, Georgia")
         assert is_us is False
 
-    def test_tbilisi_ge_country_code_fails(self):
-        """Country code GE must be rejected as non-US country code."""
-        from src.filtering import _check_single_location
-        is_us, reason = _check_single_location("Tbilisi, Didube, GE")
-        assert is_us is False
-        assert "non-US country code: GE" in reason
+    @pytest.mark.parametrize("location,expected_us,expected_reason", [
+        ("Tbilisi, Didube, GE", False, "non-US country code: GE"),
+        ("Georgia", None, "ambiguous"),
+        ("Atlanta, Georgia", True, "US state name: georgia"),
+    ])
+    def test_georgia_and_ge_classification(self, location, expected_us, expected_reason):
+        is_us, reason = _check_single_location(location)
+        assert is_us is expected_us
+        assert expected_reason in reason
 
-    def test_unresolved_georgia_alone_is_ambiguous(self):
-        """Unresolved 'Georgia' alone without US context must be ambiguous, not confirmed US."""
-        from src.filtering import _check_single_location
-        is_us, reason = _check_single_location("Georgia")
-        assert is_us is None
-        assert "ambiguous" in reason
-
-    def test_atlanta_georgia_passes_us(self):
-        """Georgia with US context (Atlanta) must be confirmed US."""
-        from src.filtering import _check_single_location
-        is_us, reason = _check_single_location("Atlanta, Georgia")
-        assert is_us is True
-        assert "US state name: georgia" in reason
-
-    def test_paris_tx_passes_us(self):
-        """Paris, TX must be confirmed US via state code TX despite Paris."""
-        from src.filtering import _check_single_location
-        job = make_job(location="Paris, TX", raw_text="software engineer entry-level")
+    @pytest.mark.parametrize("location,expected_reason", [
+        ("Paris, TX", "US state code: TX"),
+        ("London, OH", "US state code: OH"),
+        ("Dublin, CA", "US state code: CA"),
+    ])
+    def test_us_cities_sharing_foreign_names_pass(self, location, expected_reason):
+        job = make_job(location=location, raw_text="software engineer entry-level")
         assert filter_location(job, _FILTERS).passes
-        is_us, reason = _check_single_location("Paris, TX")
+        is_us, reason = _check_single_location(location)
         assert is_us is True
-        assert "US state code: TX" in reason
-
-    def test_london_oh_passes_us(self):
-        """London, OH must be confirmed US via state code OH despite London."""
-        from src.filtering import _check_single_location
-        job = make_job(location="London, OH", raw_text="software engineer entry-level")
-        assert filter_location(job, _FILTERS).passes
-        is_us, reason = _check_single_location("London, OH")
-        assert is_us is True
-        assert "US state code: OH" in reason
-
-    def test_dublin_ca_passes_us(self):
-        """Dublin, CA must be confirmed US via state code CA despite Dublin."""
-        from src.filtering import _check_single_location
-        job = make_job(location="Dublin, CA", raw_text="software engineer entry-level")
-        assert filter_location(job, _FILTERS).passes
-        is_us, reason = _check_single_location("Dublin, CA")
-        assert is_us is True
-        assert "US state code: CA" in reason
+        assert expected_reason in reason
 
 
 # ---------------------------------------------------------------------------
@@ -1167,12 +1128,8 @@ class TestPreferredLocationWordBoundary:
     def test_il_does_not_match_illinois_substring(self):
         """Preferred 'IL' must NOT match inside 'Illinois' (word boundary)."""
         job = make_job(location="Chicago, Illinois", raw_text="software engineer intern")
-        labelled = label_job(job, _FILTERS, location_ambiguous=False)
-        # 'Illinois' is not a standalone 'IL' token — preferred 'IL' won't match,
-        # but 'Illinois' preferred entry will if present, and 'Chicago' matches.
-        # Main assertion: 'il' inside 'illinois' is not the reason for a match.
-        # Chicago is a preferred city (in preferred_locations via 'Chicago').
-        assert labelled.priority == "preferred"
+        labelled = label_job(job, {"preferred_locations": ["IL"]}, location_ambiguous=False)
+        assert labelled.priority == "normal"
 
     def test_tx_does_not_match_text(self):
         """Preferred 'TX' must NOT match inside words containing 'tx'."""
@@ -1235,3 +1192,94 @@ class TestAmbiguousStateCountryCodes:
         job = make_job(title="Software Engineer Intern",
                        location="Paris, Ile-de-France, FR")
         assert not filter_location(job, _FILTERS).passes
+
+
+class TestLocationAndPipelineRegressions:
+    @pytest.mark.parametrize("location", [
+        "Busan, South Korea",
+        "Jerusalem, Israel",
+        "Lausanne, Switzerland",
+    ])
+    def test_foreign_cities_containing_usa_substring_rejected(self, location):
+        from src.filtering import _check_single_location
+        is_us, _ = _check_single_location(location)
+        assert is_us is False
+        assert not filter_location(make_job(location=location, raw_text=location.lower()), _FILTERS).passes
+
+    @pytest.mark.parametrize("word", ["usage", "usable", "thousand", "thousands", "causal"])
+    def test_remote_with_usa_substring_word_stays_ambiguous(self, word):
+        job = make_job(location="Remote", raw_text=f"software engineer remote analyze {word} metrics")
+        result = filter_location(job, _FILTERS)
+        assert result.passes
+        assert result.reason == "location ambiguous"
+
+    @pytest.mark.parametrize("location,raw_text,expected_signal", [
+        ("Remote (U.S.A.)", "software engineer", "u.s.a."),
+        ("Remote", "software engineer u.s.a. only", "u.s.a."),
+        ("Remote (U.S.A)", "software engineer", "u.s.a"),
+    ])
+    def test_dotted_usa_signal_confirms_us(self, location, raw_text, expected_signal):
+        result = filter_location(make_job(location=location, raw_text=raw_text), _FILTERS)
+        assert result.passes
+        assert result.reason == f"US confirmed: {expected_signal}"
+
+    @pytest.mark.parametrize("location,raw_text", [
+        ("Opt-in", "software engineer"),
+        ("Remote - me", "software engineer"),
+        ("Remote", "software engineer working on BUILT-IN analytics"),
+    ])
+    def test_hyphenated_or_lowercase_dash_ambiguous_codes_stay_ambiguous(self, location, raw_text):
+        result = filter_location(make_job(location=location, raw_text=raw_text), _FILTERS)
+        assert result.passes
+        assert result.reason == "location ambiguous"
+
+    @pytest.mark.parametrize("location,raw_text,expected_code", [
+        ("Indianapolis, in", "software engineer", "IN"),
+        ("Remote", "Role in Portland - OR", "OR"),
+    ])
+    def test_comma_and_spaced_dash_state_codes_still_confirm_us(self, location, raw_text, expected_code):
+        result = filter_location(make_job(location=location, raw_text=raw_text), _FILTERS)
+        assert result.passes
+        assert result.reason == f"US state code: {expected_code}"
+
+    def test_remote_with_english_in_or_and_london_uk_rejected(self):
+        job = make_job(location="Remote", raw_text="software engineer based in london uk, python, or go")
+        result = filter_location(job, _FILTERS)
+        assert not result.passes
+        assert "non-US" in result.reason
+
+    @pytest.mark.parametrize("location", [
+        "London, UK; Portland OR",
+        "London, UK; FremontCA",
+    ])
+    def test_multi_location_preserves_case_and_camelcase_split(self, location):
+        job = make_job(location=location, raw_text="software engineer")
+        assert filter_location(job, _FILTERS).passes
+
+    def test_new_grad_pipeline_overrides_incidental_internship_role_type(self):
+        job = make_job(
+            title="Software Engineer",
+            location="San Jose, CA",
+            raw_text="Software Engineer. Full-time. Prior internship experience preferred. 0-2 years experience. San Jose, CA.",
+            role_type="unknown",
+        )
+        result, _ = apply_filter_pipeline(job, {"mode": "new_grad_full_time"}, {})
+        assert result is not None
+        assert result.verdict is not None and result.verdict.career_level == "unknown"
+        assert result.role_type == "new-grad"
+
+    def test_freshness_handles_naive_timestamps_from_shared_parser(self):
+        from dataclasses import replace
+        from src.adapters.eightfold import _parse_iso as eightfold_parse_iso
+        from src.adapters.microsoft_research import _parse_iso as msr_parse_iso
+        from src.adapters.phenom_people import _parse_posted_at as phenom_parse_posted_at
+        from src.filtering import filter_freshness
+
+        for parsed in (
+            eightfold_parse_iso("2025-01-15T00:00:00"),
+            msr_parse_iso("2025-01-15T00:00:00"),
+            phenom_parse_posted_at({"postedDate": "2025-01-15T00:00:00"}),
+        ):
+            assert parsed is not None
+            assert parsed.tzinfo == timezone.utc
+            filter_freshness(replace(make_job(), posted_at=parsed), {"freshness_hours": 24})

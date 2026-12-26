@@ -1,6 +1,8 @@
 from __future__ import annotations
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from src.models import Job
@@ -8,6 +10,33 @@ from src.http import HTTPClient, ProviderHold
 
 if TYPE_CHECKING:
     from src.browser import BrowserClient
+
+
+def parse_timestamp_utc(value: object, *, numeric_divisor: float | None = 1000.0) -> datetime | None:
+    """Parse an ISO-8601 string or numeric epoch into a UTC-aware datetime."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if numeric_divisor is None or not value or not math.isfinite(value):
+            return None
+        try:
+            return datetime.fromtimestamp(value / numeric_divisor, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            return None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except (ValueError, TypeError):
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 class BaseAdapter(ABC):

@@ -69,10 +69,6 @@ class BrowserClient:
     def __exit__(self, *_) -> None:
         self.close()
 
-    # ------------------------------------------------------------------
-    # Core API
-    # ------------------------------------------------------------------
-
     def _ensure_started(self) -> None:
         if self._pw is not None:
             return
@@ -109,8 +105,15 @@ class BrowserClient:
         On any exception: saves debug artifacts then re-raises.
         """
         self._ensure_started()
+        if self._page is not None:
+            try:
+                self._page.close()
+            except Exception:
+                pass
+            self._page = None
         timeout_ms = timeout_seconds * 1000
         captured_urls: list[str] = []
+        captured_first_match = False
         captured_request_headers: dict[str, str] = {}
         captured_first_response: str | None = None
         captured_request_method: str = "GET"
@@ -127,7 +130,7 @@ class BrowserClient:
                 _ASSET_EXTS = (".js", ".css", ".png", ".jpg", ".jpeg", ".woff", ".woff2", ".ico", ".svg", ".gif", ".map", ".ttf")
 
                 def handle_response(resp) -> None:
-                    nonlocal captured_request_headers, captured_first_response
+                    nonlocal captured_first_match, captured_request_headers, captured_first_response
                     nonlocal captured_request_method, captured_request_url, captured_request_body
                     # Log all non-asset responses at DEBUG for adapter development
                     if not resp.url.lower().split("?")[0].endswith(_ASSET_EXTS):
@@ -137,7 +140,8 @@ class BrowserClient:
                         )
                     if needle in resp.url:
                         captured_urls.append(resp.url)
-                        if not captured_request_headers:  # first match only
+                        if not captured_first_match:
+                            captured_first_match = True
                             captured_request_headers = _filter_request_headers(
                                 dict(resp.request.headers)
                             )
@@ -195,7 +199,10 @@ class BrowserClient:
 
         except Exception as exc:
             self._save_artifacts(page, company, exc)
-            page.close()  # close only on failure
+            try:
+                page.close()
+            except Exception:
+                pass
             self._page = None
             raise
         # No finally: page.close() — success path keeps the page alive
@@ -273,10 +280,6 @@ class BrowserClient:
                 except Exception:
                     pass
                 setattr(self, attr, None)
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
 
     def _save_artifacts(self, page, company: str, error: Exception) -> None:
         sanitized = re.sub(r"[^A-Za-z0-9_-]", "_", company)

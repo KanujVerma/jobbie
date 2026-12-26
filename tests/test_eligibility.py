@@ -14,22 +14,13 @@ from src.models import Job
 from src.eligibility import (
     POLICY_VERSION,
     classify_eligibility,
-    EligibilityVerdict,
     REASON_INTERNSHIP_ROLE,
-    REASON_CO_OP_ROLE,
     REASON_SENIOR_LEVEL,
-    REASON_NON_TECH_ROLE,
     REASON_PHD_REQUIRED,
-    REASON_MASTERS_REQUIRED,
     REASON_US_CITIZEN_REQUIRED,
     REASON_SECURITY_CLEARANCE_REQUIRED,
     REASON_NON_US_ONLY,
-    REASON_CONFIRMED_NEW_GRAD,
     REASON_ENTRY_LEVEL_TITLE,
-    REASON_ZERO_TO_TWO_YEARS,
-    REASON_COHORT_2027_UNSPECIFIED,
-    REASON_AMBIGUOUS_LEVEL,
-    REASON_EXPERIENCE_UNSPECIFIED,
     REASON_LOCATION_UNKNOWN,
 )
 from src.filtering import apply_filter_pipeline, filter_location
@@ -441,3 +432,72 @@ class TestPipelineNewGradMode:
         # Needs review must NOT be returned for individual alerting
         assert result_job is None
         assert any("needs_review" in r for r in reasons)
+
+    @pytest.mark.parametrize("word", ["usage", "usable", "thousand", "causal"])
+    def test_remote_with_usa_substring_word_needs_review(self, word):
+        job = Job(
+            id=f"test-usa-substr-{word}",
+            company="Acme",
+            title="Software Engineer, New Grad",
+            location="Remote",
+            department="Engineering",
+            category="Software",
+            url="https://example.com/job/usa-substr",
+            source_platform="workday",
+            posted_at=None,
+            detected_at=_NOW,
+            raw_text=f"Software Engineer, New Grad. Remote. Improve {word} across systems. December 2026.",
+            role_type="unknown",
+            priority="normal",
+            matched_keywords=(),
+        )
+        verdict = classify_eligibility(job)
+        assert verdict.status == "needs_review"
+        assert REASON_LOCATION_UNKNOWN in verdict.reasons
+
+    @pytest.mark.parametrize("location,raw_text", [
+        ("Remote (U.S.A.)", "Software Engineer, New Grad. December 2026."),
+        ("Remote", "Software Engineer, New Grad. U.S.A. only. December 2026."),
+    ])
+    def test_remote_dotted_usa_is_eligible(self, location, raw_text):
+        job = Job(
+            id="test-dotted-usa",
+            company="Acme",
+            title="Software Engineer, New Grad",
+            location=location,
+            department="Engineering",
+            category="Software",
+            url="https://example.com/job/dotted-usa",
+            source_platform="workday",
+            posted_at=None,
+            detected_at=_NOW,
+            raw_text=raw_text,
+            role_type="unknown",
+            priority="normal",
+            matched_keywords=(),
+        )
+        verdict = classify_eligibility(job)
+        assert verdict.status == "eligible"
+        assert REASON_LOCATION_UNKNOWN not in verdict.reasons
+
+    @pytest.mark.parametrize("location", ["", "Hybrid"])
+    def test_unclear_location_with_non_us_raw_text_excludes(self, location):
+        job = Job(
+            id=f"test-raw-non-us-{location or 'empty'}",
+            company="Acme",
+            title="Software Engineer, New Grad",
+            location=location,
+            department="Engineering",
+            category="Software",
+            url="https://example.com/job/non-us-raw",
+            source_platform="workday",
+            posted_at=None,
+            detected_at=_NOW,
+            raw_text="Software Engineer, New Grad. Based in London, UK. December 2026.",
+            role_type="unknown",
+            priority="normal",
+            matched_keywords=(),
+        )
+        verdict = classify_eligibility(job)
+        assert verdict.status == "excluded"
+        assert REASON_NON_US_ONLY in verdict.reasons

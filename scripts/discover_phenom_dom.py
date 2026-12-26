@@ -10,7 +10,6 @@ Usage: python scripts/discover_phenom_dom.py
 from __future__ import annotations
 
 import json
-import sys
 import time
 from pathlib import Path
 
@@ -86,31 +85,23 @@ NEXT_PAGE_CANDIDATES = [
 ]
 
 
-def wait_for_jobs(page: Page, timeout: int = 30_000) -> str | None:
-    """Try each card candidate; return first selector that yields results."""
-    for sel in JOB_CARD_CANDIDATES:
-        try:
-            page.wait_for_selector(sel, timeout=3_000)
-            count = page.locator(sel).count()
-            if count > 0:
-                return sel
-        except Exception:
-            pass
-    return None
-
-
 def extract_field(card: ElementHandle, candidates: list[str]) -> str:
     """Try each sub-selector within a card; return first non-empty text."""
+    return _match_field(card, candidates)[1]
+
+
+def _match_field(card: ElementHandle, candidates: list[str]) -> tuple[str, str]:
+    """Try each sub-selector within a card; return (selector, text) or ('', '')."""
     for sel in candidates:
         try:
             el = card.query_selector(sel)
             if el:
                 text = (el.inner_text() or "").strip()
                 if text:
-                    return text
+                    return sel, text
         except Exception:
             pass
-    return ""
+    return "", ""
 
 
 def extract_url(card: ElementHandle) -> str:
@@ -150,7 +141,7 @@ def extract_cards(page: Page, card_selector: str) -> list[dict]:
     return jobs
 
 
-def probe_selectors(page: Page, card_selector: str, label: str) -> dict:
+def probe_selectors(page: Page, card_selector: str) -> dict:
     """For each field type, report which sub-selector works."""
     sample_card = page.query_selector(card_selector)
     if not sample_card:
@@ -162,16 +153,9 @@ def probe_selectors(page: Page, card_selector: str, label: str) -> dict:
         ("department", DEPT_CANDIDATES),
         ("date", DATE_CANDIDATES),
     ]:
-        for sel in candidates:
-            try:
-                el = sample_card.query_selector(sel)
-                if el:
-                    text = (el.inner_text() or "").strip()
-                    if text:
-                        result[field_name] = {"selector": sel, "sample_text": text}
-                        break
-            except Exception:
-                pass
+        sel, text = _match_field(sample_card, candidates)
+        if sel:
+            result[field_name] = {"selector": sel, "sample_text": text}
     # URL
     url = extract_url(sample_card)
     if url:
@@ -279,8 +263,6 @@ def main() -> None:
         html_path.write_text(html[:_DEBUG_HTML_MAX], encoding="utf-8")
         print(f"      Saved HTML snapshot: {html_path} ({len(html):,} bytes)")
 
-        _DEBUG_HTML_MAX_LOCAL = 1_048_576
-
         # Probe card selectors
         print("[3/5] Probing job card selectors ...")
         working_selector = None
@@ -311,10 +293,10 @@ def main() -> None:
 
         # Field selector probing
         print("\n[4/5] Probing field selectors within job card ...")
-        field_map = probe_selectors(page, working_selector, "field probe")
+        field_map = probe_selectors(page, working_selector)
         print("      Field selector results:")
         for field_name, info in field_map.items():
-            print(f"        {field_name}: selector='{info.get('selector', info.get('selector', ''))}', sample='{info.get('sample_text', info.get('sample_value', ''))[:80]}'")
+            print(f"        {field_name}: selector='{info.get('selector', '')}', sample='{info.get('sample_text', info.get('sample_value', ''))[:80]}'")
 
         # Extract jobs from current page
         jobs_page1 = extract_cards(page, working_selector)

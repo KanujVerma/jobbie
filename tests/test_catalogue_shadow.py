@@ -3,7 +3,6 @@ import copy
 import json
 from dataclasses import replace
 from datetime import datetime,timedelta,timezone
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -56,14 +55,14 @@ def test_independent_candidate_projection_matches_legacy_without_mutating_state(
     expected=shadow.project(CFG,rows,current,freshness_hours=48,now=NOW)
     assert current==before
     legacy=classify_jobs(rows,CFG['name'],copy.deepcopy(current),48,NOW)
-    result=shadow.compare(CFG,rows,legacy,expected)
+    result=shadow.compare(CFG,legacy,expected)
     assert result['candidate_mismatches']==0 and result['canonical_candidates']==1
 
 
 def test_injected_different_legacy_candidate_is_a_real_parity_failure(shadow):
     capture(shadow,[job()])
     projection=shadow.project(CFG,[job()],state(),freshness_hours=48,now=NOW)
-    result=shadow.compare(CFG,[job()],[],projection)
+    result=shadow.compare(CFG,[],projection)
     assert result['candidate_mismatches']==1
     assert 'BLOCKED_PARITY' in shadow.report()['gates']
 
@@ -108,7 +107,7 @@ def test_stale_first_seen_and_old_ack_history_retained(shadow):
     capture(shadow,[a]);assert not shadow.project(CFG,[a],current,freshness_hours=48,now=NOW)
 
 
-def test_off_and_unsupported_cutover_never_create_or_reset(tmp_path,monkeypatch):
+def test_off_and_unsupported_cutover_never_create_or_reset(tmp_path):
     path=tmp_path/'missing.sqlite'
     assert open_shadow(path,'off','r1',NOW,state(),filters={}) is None
     assert not path.exists()
@@ -287,7 +286,7 @@ def test_retained_snapshot_lookup_is_indexed_once_per_source(shadow):
     assert len(lookups)<=5
 
 
-def test_legacy_cli_starts_without_optional_crypto_package(tmp_path):
+def test_legacy_cli_starts_without_optional_crypto_package():
     import subprocess,sys,os
     program='''import builtins,runpy,sys
 original=builtins.__import__
@@ -356,7 +355,7 @@ def test_rejected_candidate_keeps_legacy_delivery_receipt_without_fabricated_job
     invalid=job('invalid',url='http://example.com/unsafe')
     capture(shadow,[invalid])
     projected=shadow.project(CFG,[invalid],state(),freshness_hours=48,now=NOW)
-    compared=shadow.compare(CFG,[invalid],[invalid],projected)
+    compared=shadow.compare(CFG,[invalid],projected)
     assert compared['candidate_mismatches']==1
     shadow.delivery(CFG,invalid,'ack',NOW)
     final=state();final['companies'][CFG['name']]={'seen_jobs':{invalid.id:{'first_seen':NOW.isoformat(),'last_seen':NOW.isoformat(),'alerted':True}}}

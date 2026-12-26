@@ -24,59 +24,74 @@ def _validate_url(url):
         raise ValueError('invalid Turso URL')
 
 
-def open_turso_state(url, token):
-    """Open and validate an existing remote ledger, never create or reset it."""
+def _validate_runtime_access(url, token, *, require_stopped=False, writers_stopped=True):
     _validate_url(url)
-    if not isinstance(token, str) or not token or metadata.version('libsql') != '0.1.11':
-        raise ValueError('credential and supported driver required')
+    if ((require_stopped and writers_stopped is not True)
+            or not isinstance(token, str) or not token or metadata.version('libsql') != '0.1.11'):
+        raise ValueError(
+            'stopped writers, credential and supported driver required'
+            if require_stopped
+            else 'credential and supported driver required'
+        )
+
+
+def _with_turso_store(url, token, operation, *, conflict_message, unknown_message):
     import libsql
-    from src.remote_atomic_import import _require_schema
     from src.turso_atomic_lab import TursoLabState
     db = None
+    started = [False]
+    def mark_started():
+        started[0] = True
     try:
         db = libsql.connect(database=url, auth_token=token, isolation_level=None)
         store = TursoLabState(db)
-        _require_schema(db)
-        store.load()
+        operation(db, store, mark_started)
         return store
     except BaseException as error:
         if db is not None:
             _close_unknown(db)
         if _is_control_signal(error):
             raise
-        if isinstance(error, StateConflict):
-            raise StateConflict('remote ledger failed validation') from None
-        raise StateOutcomeUnknown('remote ledger unavailable or unverified') from None
+        if not started[0] and isinstance(error, StateConflict):
+            raise StateConflict(conflict_message) from None
+        raise StateOutcomeUnknown(unknown_message) from None
+
+
+def open_turso_state(url, token):
+    """Open and validate an existing remote ledger, never create or reset it."""
+    _validate_runtime_access(url, token)
+    from src.remote_atomic_import import _require_schema
+
+    def _open(db, store, _mark_started):
+        _require_schema(db)
+        store.load()
+
+    return _with_turso_store(
+        url, token, _open,
+        conflict_message='remote ledger failed validation',
+        unknown_message='remote ledger unavailable or unverified',
+    )
 
 
 def prepare_empty_turso_state(url, token):
     """Create a schema only on an empty target; preserve any partial outcome."""
-    _validate_url(url)
-    if not isinstance(token, str) or not token or metadata.version('libsql') != '0.1.11':
-        raise ValueError('credential and supported driver required')
-    import libsql
+    _validate_runtime_access(url, token)
     from src.atomic_state_prototype import _SCHEMA_DDL
     from src.remote_atomic_import import _require_empty_schema
-    from src.turso_atomic_lab import TursoLabState
-    db, started = None, False
-    try:
-        db = libsql.connect(database=url, auth_token=token, isolation_level=None)
-        store = TursoLabState(db)
+
+    def _prepare(db, _store, mark_started):
         if db.execute("SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").fetchone():
             raise StateConflict('remote destination is not empty')
-        started = True
+        mark_started()
         for statement in _SCHEMA_DDL:
             db.execute(statement)
         _require_empty_schema(db)
-        return store
-    except BaseException as error:
-        if db is not None:
-            _close_unknown(db)
-        if _is_control_signal(error):
-            raise
-        if not started and isinstance(error, StateConflict):
-            raise StateConflict('remote destination is not empty') from None
-        raise StateOutcomeUnknown('remote preparation outcome unknown; preserve destination') from None
+
+    return _with_turso_store(
+        url, token, _prepare,
+        conflict_message='remote destination is not empty',
+        unknown_message='remote preparation outcome unknown; preserve destination',
+    )
 
 
 def _empty_preparation_prefix(db):
@@ -108,34 +123,24 @@ def resume_empty_turso_preparation(url, token, *, writers_stopped=False):
     failure after a schema statement begins is uncertain; close and inspect
     again with a new connection. This does not migrate an existing ledger.
     """
-    _validate_url(url)
-    if (writers_stopped is not True or not isinstance(token, str) or not token
-            or metadata.version('libsql') != '0.1.11'):
-        raise ValueError('stopped writers, credential and supported driver required')
-    import libsql
+    _validate_runtime_access(url, token, require_stopped=True, writers_stopped=writers_stopped)
     from src.atomic_state_prototype import _SCHEMA_DDL
     from src.remote_atomic_import import _require_empty_schema
-    from src.turso_atomic_lab import TursoLabState
-    db, started = None, False
-    try:
-        db = libsql.connect(database=url, auth_token=token, isolation_level=None)
-        store = TursoLabState(db)
+
+    def _resume(db, _store, mark_started):
         index = _empty_preparation_prefix(db)
         while index < len(_SCHEMA_DDL):
             if _empty_preparation_prefix(db) != index:
                 raise StateConflict('preparation schema changed')
-            started = True
+            mark_started()
             db.execute(_SCHEMA_DDL[index])
             index += 1
         _require_empty_schema(db)
         if _empty_preparation_prefix(db) != len(_SCHEMA_DDL):
             raise StateConflict('preparation schema changed')
-        return store
-    except BaseException as error:
-        if db is not None:
-            _close_unknown(db)
-        if _is_control_signal(error):
-            raise
-        if not started and isinstance(error, StateConflict):
-            raise StateConflict('destination is not a verified empty preparation') from None
-        raise StateOutcomeUnknown('preparation outcome unknown; preserve destination') from None
+
+    return _with_turso_store(
+        url, token, _resume,
+        conflict_message='destination is not a verified empty preparation',
+        unknown_message='preparation outcome unknown; preserve destination',
+    )

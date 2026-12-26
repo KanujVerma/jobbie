@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 
 from src.config import load_config, validate_config
 from src.storage import (
-    StateCorruptionError,
     load_state,
     save_state,
     is_first_run,
@@ -983,7 +982,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 matched, cname, state, freshness_hours, now,
                 verbose=getattr(args, "verbose", False),
             )
-            shadow.compare(company_cfg, matched, alert_candidates, projection, state)
+            shadow.compare(company_cfg, alert_candidates, projection, state)
 
             for job in matched:
                 if job.id in pending_detail_review:
@@ -1165,16 +1164,13 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
         if browser is not None:
             browser.close()
 
-    # Summary mode: send one embed (legacy first run)
     # Historical jobs are retained for manual discovery, never sent as a backfill.
-    summary_ack_count = set()
-
     if first_run and any_company_succeeded:
         mark_first_run_complete(state)
 
     # Compute diagnostics and record heartbeat
     run_finish = datetime.now(timezone.utc)
-    shadow_report = shadow.finish(state, run_finish, summary_ack_count)
+    shadow_report = shadow.finish(state, run_finish)
     cadence_min = int(config.defaults.get("schedule_minutes", 15))
     diag = compute_run_diagnostics(
         state, run_start, run_finish, cadence_min, company_stats, alert_count, alert_failure_count=alert_failures

@@ -9,13 +9,11 @@ Known companies:
 
 from __future__ import annotations
 
-import html
 import logging
 import re
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import requests
@@ -24,6 +22,7 @@ from src.adapters.base import BaseAdapter
 from src.database_state import StateOutcomeUnknown
 from src.eligibility import _check_tech_role, _SENIOR_TITLE_PATTERN, _INTERN_TITLE_PATTERN
 from src.filtering import make_job_id, _check_single_location
+from src.http import HTTPClient
 from src.models import Job
 from src.adapters.public_board import MAX_DESCRIPTION_CHARS, description
 
@@ -50,7 +49,6 @@ def _parse_posted_on(raw: str, reference_dt: datetime | None = None) -> datetime
     if not raw:
         return None
 
-    # Absolute: "Posting Date 01/06/2025"
     m = _POSTING_DATE_RE.search(raw)
     if m:
         try:
@@ -61,11 +59,9 @@ def _parse_posted_on(raw: str, reference_dt: datetime | None = None) -> datetime
     if reference_dt is not None:
         ref = reference_dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
-        # "Posted Today"
         if _POSTED_TODAY_RE.search(raw):
             return ref
 
-        # "Posted X Days Ago" or "Posted 30+ Days Ago"
         m = _POSTED_DAYS_AGO_RE.search(raw)
         if m:
             return ref - timedelta(days=int(m.group(1)))
@@ -92,17 +88,22 @@ def _parse_workday_location(locations_text: str, external_path: str) -> str:
     return loc
 
 
-def _clean_workday_description(html_text: str) -> str:
-    """Unescape HTML entities and strip markup into clean text."""
-    if not html_text:
-        return ""
-    text = html.unescape(html_text)
-    text = re.sub(r"<[^>]+>", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+def _parse_workday_detail(detail: dict, base_raw_text: str, base_location: str) -> tuple[str, str, bool, bool, str | None]:
+    """Extract normalized description, location, completeness, and timeType from jobPostingInfo."""
+    body, complete = description(detail.get("jobDescription"), is_html=True)
+    time_type = detail.get("timeType")
+    time_type_str = time_type if isinstance(time_type, str) else None
+    raw_text = "\n".join(part for part in (body, base_raw_text, time_type_str or "") if part).lower()
+    locations = [detail.get("location")]
+    extra = detail.get("additionalLocations")
+    if isinstance(extra, list):
+        locations.extend(extra)
+    location = "; ".join(dict.fromkeys(v.strip() for v in locations if isinstance(v, str) and v.strip()))
+    return raw_text, location or base_location, bool(body), complete, time_type_str
 
 
 def _fetch_workday_detail(
-    http: Any,
+    http: HTTPClient,
     base_url: str,
     tenant: str,
     site: str,
@@ -161,20 +162,12 @@ class WorkdayAdapter(BaseAdapter):
             return None
         if not isinstance(detail, dict):
             return None
-        body, complete = description(detail.get('jobDescription'), is_html=True)
-        if not complete:
+        raw, location, _has_body, complete, _time_type = _parse_workday_detail(
+            detail, job.raw_text, job.location
+        )
+        if not complete or len(raw) > MAX_DESCRIPTION_CHARS:
             return None
-        time_type = detail.get('timeType')
-        raw = '\n'.join(part for part in (body, job.raw_text,
-                        time_type if isinstance(time_type, str) else '') if part).lower()
-        if len(raw) > MAX_DESCRIPTION_CHARS:
-            return None
-        locations = [detail.get('location')]
-        extra = detail.get('additionalLocations')
-        if isinstance(extra, list):
-            locations.extend(extra)
-        location = '; '.join(dict.fromkeys(v.strip() for v in locations if isinstance(v, str) and v.strip()))
-        return replace(job, raw_text=raw, location=location or job.location, description_complete=True)
+        return replace(job, raw_text=raw, location=location, description_complete=True)
 
     def fetch(self) -> Iterator[Job]:
         from src.job_identity import canonical_job_url
@@ -317,26 +310,14 @@ class WorkdayAdapter(BaseAdapter):
                         self.record_fetch_error(exc)
                         detail_rate_limited = True
                         detail = None
-                    if detail:
-                        clean_desc = _clean_workday_description(detail.get("jobDescription", ""))
-                        time_type = detail.get("timeType")
-                        if clean_desc:
-                            raw_text = f"{clean_desc} {raw_text}"
+                    if isinstance(detail, dict):
+                        raw_text, location, has_body, complete, time_type_str = _parse_workday_detail(
+                            detail, raw_text, location
+                        )
+                        if has_body and complete and len(raw_text) <= MAX_DESCRIPTION_CHARS:
                             description_complete = True
-                        if time_type:
-                            raw_text = f"{raw_text} {str(time_type).lower()}"
-                            if "intern" in str(time_type).lower():
-                                role_type = "internship"
-                        detail_loc = detail.get("location")
-                        add_locs = detail.get("additionalLocations") or []
-                        loc_parts = []
-                        if detail_loc:
-                            loc_parts.append(str(detail_loc))
-                        for l in add_locs:
-                            if l and str(l) not in loc_parts:
-                                loc_parts.append(str(l))
-                        if loc_parts:
-                            location = "; ".join(loc_parts)
+                        if time_type_str and "intern" in time_type_str.lower():
+                            role_type = "internship"
 
                 job_id = make_job_id(
                     company=self.company,

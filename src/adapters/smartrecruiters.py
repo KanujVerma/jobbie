@@ -12,7 +12,7 @@ import requests
 from src.adapters.base import BaseAdapter
 from src.filtering import make_job_id
 from src.models import Job
-from src.adapters.public_board import MAX_DESCRIPTION_CHARS, description, timestamp
+from src.adapters.public_board import MAX_DESCRIPTION_CHARS, description, text, timestamp, unique_parts
 from src.database_state import StateOutcomeUnknown
 
 logger = logging.getLogger(__name__)
@@ -22,8 +22,7 @@ _LIMIT = 100
 
 def _build_location(loc: dict) -> str:
     """Combine city, region, country — skip None/empty parts."""
-    parts = [loc.get("city"), loc.get("region"), loc.get("country")]
-    return ", ".join(p for p in parts if p)
+    return unique_parts([text(loc.get(k)) for k in ("city", "region", "country")], ", ")
 
 
 class SmartRecruitersAdapter(BaseAdapter):

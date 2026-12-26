@@ -366,17 +366,20 @@ def test_prototype_refuses_non_sqlite_and_non_autocommit_connections(tmp_path, s
     db.close()
 
 
+class _FaultyAtomicUpdate(sqlite3.Connection):
+    lose = False
+
+    def execute(self, sql, parameters=()):
+        cursor = super().execute(sql, parameters)
+        if self.lose and sql.startswith('UPDATE atomic_state'):
+            cursor.fetchall()
+            raise OSError('lost response after local execution')
+        return cursor
+
+
 def test_lost_reply_poisoning_does_not_unlock_or_repeat(tmp_path, state):
-    class Faulty(sqlite3.Connection):
-        lose = False
-        def execute(self, sql, parameters=()):
-            cursor = super().execute(sql, parameters)
-            if self.lose and sql.startswith('UPDATE atomic_state'):
-                cursor.fetchall()
-                raise OSError('lost response after local execution')
-            return cursor
     path = tmp_path / 'db'
-    db = sqlite3.connect(path, isolation_level=None, factory=Faulty)
+    db = sqlite3.connect(path, isolation_level=None, factory=_FaultyAtomicUpdate)
     AtomicState.initialize(db, state); writer = AtomicState(db); writer.acquire()
     loaded, rev = writer.load(); loaded['provider_requests_pending'] = {'example.test': True}
     db.lose = True
@@ -430,21 +433,13 @@ def test_unknown_initial_begin_closes_connection_and_preserves_empty_destination
 
 @pytest.mark.parametrize('stage', ['acquire', 'release', 'recover'])
 def test_lost_statement_response_poisoned_across_ownership_changes(tmp_path, state, stage):
-    class Faulty(sqlite3.Connection):
-        lose = False
-        def execute(self, sql, parameters=()):
-            cursor = super().execute(sql, parameters)
-            if self.lose and sql.startswith('UPDATE atomic_state'):
-                cursor.fetchall()
-                raise OSError('lost response after local execution')
-            return cursor
     path = tmp_path / 'db'
-    db = sqlite3.connect(path, isolation_level=None, factory=Faulty)
+    db = sqlite3.connect(path, isolation_level=None, factory=_FaultyAtomicUpdate)
     AtomicState.initialize(db, state)
     store = AtomicState(db)
     if stage != 'acquire': store.acquire()
     if stage == 'recover':
-        db.close(); db = sqlite3.connect(path, isolation_level=None, factory=Faulty)
+        db.close(); db = sqlite3.connect(path, isolation_level=None, factory=_FaultyAtomicUpdate)
         store = AtomicState(db); checkpoint = store.recovery_checkpoint()
     db.lose = True
     with pytest.raises(StateOutcomeUnknown):
@@ -507,7 +502,7 @@ def test_legacy_import_rejects_duplicate_keys_without_creating_schema(tmp_path):
 
 def test_injected_scanner_preserves_screening_intent_and_legacy_file(tmp_path, monkeypatch):
     from tests.test_database_screening_integration import prepare
-    main, source, original, item, sender, args, _, legacy_store, session, gate = prepare(tmp_path, monkeypatch)
+    main, source, original, _, sender, args, _, legacy_store, session, gate = prepare(tmp_path, monkeypatch)
     legacy_store.db.close()
     db = connection(tmp_path / 'atomic.db')
     AtomicState.initialize_from_legacy(db, source)
