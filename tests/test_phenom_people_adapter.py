@@ -15,7 +15,6 @@ def _find_jobs_in_fixture(data: dict) -> list:
     sub = data.get("data")
     if isinstance(sub, dict):
         candidates.append(sub)
-    # Phenom People's actual nested structure: searchJobs.data.jobs
     search = data.get("searchJobs")
     if isinstance(search, dict) and isinstance(search.get("data"), dict):
         candidates.append(search["data"])

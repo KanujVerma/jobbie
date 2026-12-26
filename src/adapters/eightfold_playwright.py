@@ -83,7 +83,6 @@ class EightfoldPlaywrightAdapter(BaseAdapter):
             sorted(session.captured_request_headers.keys()), domain,
         )
 
-        # Step 2: Paginate (reusing captured_first_response for page 1 when valid)
         captured = session.captured_first_response
         while True:
             if captured:
@@ -172,7 +171,7 @@ class EightfoldPlaywrightAdapter(BaseAdapter):
                             self.company, resp.status_code,
                         )
                         use_fallback = True
-                        continue  # retry this offset with fallback
+                        continue
 
                     if not resp.ok:
                         logger.error(
@@ -198,7 +197,7 @@ class EightfoldPlaywrightAdapter(BaseAdapter):
                             self.company, payload.get("errorMsg", "unknown"),
                         )
                         use_fallback = True
-                        continue  # retry this offset with fallback
+                        continue
 
                 data = payload.get("data") or payload
 

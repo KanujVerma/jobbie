@@ -192,8 +192,8 @@ class TestBootstrapSessionXHRInterception:
             mock_resp.url = "https://careers.snowflake.com/api/apply/v2/jobs?limit=20"
             mock_resp.request.headers = {
                 "Authorization": "Bearer tok",
-                "sec-fetch-site": "same-origin",  # should be filtered
-                ":method": "GET",                  # should be filtered
+                "sec-fetch-site": "same-origin",
+                ":method": "GET",
             }
             mock_resp.text.return_value = '{"data": {"positions": [], "count": 0}}'
             return mock_resp

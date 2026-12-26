@@ -723,4 +723,4 @@ def test_absurd_stop_after_hours_does_not_raise():
     for absurd in (1.0e12, 1.0e308, float("inf"), float("nan"), "1e400", -1):
         adapter = _make_adapter({**_CONFIG, "stop_after_hours": absurd})
         adapter.http.get.return_value = _mock_response(_fixture())
-        list(adapter.fetch())  # must not raise
+        list(adapter.fetch())
