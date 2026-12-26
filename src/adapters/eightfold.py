@@ -59,7 +59,6 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 
 import requests
-from bs4 import BeautifulSoup
 
 from src.adapters.base import BaseAdapter
 from src.filtering import make_job_id
@@ -73,6 +72,7 @@ _LIMIT = 20
 
 def _strip_html(html: str) -> str:
     """Strip HTML tags; return plain text."""
+    from bs4 import BeautifulSoup
     return BeautifulSoup(html, "html.parser").get_text(separator=" ").strip()
 
 

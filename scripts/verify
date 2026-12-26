@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,6 @@ def cli_environment() -> dict[str, str]:
 
 
 def main():
-    results = []
     expected_features = {feature["id"] for feature in json.loads((ROOT / ".verification/feature-map.json").read_text())["features"]}
     if expected_features != {"config", "review-search", "health", "catalogue", "owner-actions"}:
         raise RuntimeError("feature map and verification journeys differ")
@@ -41,48 +41,105 @@ def main():
         def run(name, args, expected=0):
             process = subprocess.run([sys.executable, str(ROOT / 'main.py'), *args],
                                      cwd=work, env=env, text=True, capture_output=True, timeout=60)
-            results.append({'step': name, 'exit_code': process.returncode,
-                            'expected_exit_code': expected, 'stderr': process.stderr})
+            entry = {'step': name, 'exit_code': process.returncode,
+                     'expected_exit_code': expected, 'stderr': process.stderr}
             if process.returncode != expected:
                 raise RuntimeError(name + ' returned an unexpected exit code')
-            return process.stdout
+            return process.stdout, entry
 
-        run('validate-config', ['--config', str(ROOT / 'companies.yaml'), 'validate-config'])
-        run('missing-config', ['--config', str(work / 'missing.yaml'), 'validate-config'], 1)
         before = state.read_bytes()
-        rows = json.loads(run('review-search', ['--config', str(config), 'review-search', '--text', 'engineer']))
-        if len(rows) != 1 or rows[0]['id'] != 'example' or 'PRIVATE_MARKER' in json.dumps(rows):
-            raise RuntimeError('review-search returned unexpected or private data')
-        json.loads(run('health', ['--config', str(config), 'health']))
-        if state.read_bytes() != before:
-            raise RuntimeError('read-only commands changed state')
-        ledger = work / 'owner.sqlite'
-        with sqlite3.connect(ledger) as db:
-            migrate(db, state)
-            DatabaseState.initialize(db)
-        options = ['--database-sqlite', str(ledger), '--database-writers-stopped']
-        search = ['--config', str(config), 'search', 'engineer', *options]
-        if [row['id'] for row in json.loads(run('search', search))] != ['example']:
-            raise RuntimeError('search did not find the retained opportunity')
-        run('feedback', ['--config', str(config), 'feedback', 'example', 'Interesting work', *options])
-        rows = json.loads(run('search-feedback', search))
-        if rows[0]['feedback'] != ['Interesting work']:
-            raise RuntimeError('feedback was not retained')
-        json.loads(run('research', ['--config', str(config), 'research', 'example', *options]))
-        run('skip', ['--config', str(config), 'skip', 'example', *options])
-        if json.loads(run('search-skipped', search)):
-            raise RuntimeError('skipped opportunity remained visible')
-        rows = json.loads(run('search-include-skipped', [*search, '--include-skipped']))
-        if len(rows) != 1 or not rows[0]['skipped']:
-            raise RuntimeError('skipped opportunity could not be recovered')
-        run('apply-conflicting-options', ['apply', 'example', '--confirm-submitted', '--resume', 'unused.pdf'], 2)
-        database = work / 'catalogue.sqlite'
-        run('catalogue-init', ['catalogue', 'init', '--db', str(database)])
-        json.loads(run('catalogue-stats', ['catalogue', 'stats', '--db', str(database)]))
-        missing = work / 'missing.sqlite'
-        run('catalogue-missing', ['catalogue', 'stats', '--db', str(missing)], 1)
-        if missing.exists():
-            raise RuntimeError('read created a catalogue')
+
+        def group_validate():
+            _, entry = run('validate-config', ['--config', str(ROOT / 'companies.yaml'), 'validate-config'])
+            return [entry]
+
+        def group_missing():
+            _, entry = run('missing-config', ['--config', str(work / 'missing.yaml'), 'validate-config'], 1)
+            return [entry]
+
+        def group_readonly():
+            def run_review_search():
+                stdout, entry = run('review-search', ['--config', str(config), 'review-search', '--text', 'engineer'])
+                rows = json.loads(stdout)
+                if len(rows) != 1 or rows[0]['id'] != 'example' or 'PRIVATE_MARKER' in json.dumps(rows):
+                    raise RuntimeError('review-search returned unexpected or private data')
+                return entry
+
+            def run_health():
+                stdout, entry = run('health', ['--config', str(config), 'health'])
+                json.loads(stdout)
+                return entry
+
+            with ThreadPoolExecutor(max_workers=2) as sub:
+                f_review = sub.submit(run_review_search)
+                f_health = sub.submit(run_health)
+                review_entry = f_review.result()
+                health_entry = f_health.result()
+            if state.read_bytes() != before:
+                raise RuntimeError('read-only commands changed state')
+            return [review_entry, health_entry]
+
+        def group_owner():
+            steps = []
+            ledger = work / 'owner.sqlite'
+            with sqlite3.connect(ledger) as db:
+                migrate(db, state)
+                DatabaseState.initialize(db)
+            options = ['--database-sqlite', str(ledger), '--database-writers-stopped']
+            search = ['--config', str(config), 'search', 'engineer', *options]
+            stdout, entry = run('search', search)
+            steps.append(entry)
+            if [row['id'] for row in json.loads(stdout)] != ['example']:
+                raise RuntimeError('search did not find the retained opportunity')
+            _, entry = run('feedback', ['--config', str(config), 'feedback', 'example', 'Interesting work', *options])
+            steps.append(entry)
+            stdout, entry = run('search-feedback', search)
+            steps.append(entry)
+            rows = json.loads(stdout)
+            if rows[0]['feedback'] != ['Interesting work']:
+                raise RuntimeError('feedback was not retained')
+            stdout, entry = run('research', ['--config', str(config), 'research', 'example', *options])
+            steps.append(entry)
+            json.loads(stdout)
+            _, entry = run('skip', ['--config', str(config), 'skip', 'example', *options])
+            steps.append(entry)
+            stdout, entry = run('search-skipped', search)
+            steps.append(entry)
+            if json.loads(stdout):
+                raise RuntimeError('skipped opportunity remained visible')
+            stdout, entry = run('search-include-skipped', [*search, '--include-skipped'])
+            steps.append(entry)
+            rows = json.loads(stdout)
+            if len(rows) != 1 or not rows[0]['skipped']:
+                raise RuntimeError('skipped opportunity could not be recovered')
+            return steps
+
+        def group_catalogue():
+            steps = []
+            _, entry = run('apply-conflicting-options', ['apply', 'example', '--confirm-submitted', '--resume', 'unused.pdf'], 2)
+            steps.append(entry)
+            database = work / 'catalogue.sqlite'
+            _, entry = run('catalogue-init', ['catalogue', 'init', '--db', str(database)])
+            steps.append(entry)
+            stdout, entry = run('catalogue-stats', ['catalogue', 'stats', '--db', str(database)])
+            steps.append(entry)
+            json.loads(stdout)
+            missing = work / 'missing.sqlite'
+            _, entry = run('catalogue-missing', ['catalogue', 'stats', '--db', str(missing)], 1)
+            steps.append(entry)
+            if missing.exists():
+                raise RuntimeError('read created a catalogue')
+            return steps
+
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            futures = [
+                executor.submit(group_validate),
+                executor.submit(group_missing),
+                executor.submit(group_readonly),
+                executor.submit(group_owner),
+                executor.submit(group_catalogue),
+            ]
+            results = [entry for future in futures for entry in future.result()]
     return results
 
 
