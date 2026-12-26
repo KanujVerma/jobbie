@@ -143,7 +143,7 @@ def test_redirect_does_not_forward_alert_or_acknowledge_it(tmp_path, monkeypatch
             pass
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    thread = Thread(target=server.serve_forever, daemon=True)
+    thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     thread.start()
     try:
         main, path, item, _, args = setup_run(tmp_path, monkeypatch)
