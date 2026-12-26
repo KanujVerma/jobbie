@@ -599,3 +599,113 @@ def test_public_listing_mode_keeps_legacy_host_markers_and_unrelated_routes():
     assert transport.request.call_count == 0
     assert client.post("https://other.example/private").status_code == 200
     assert len(writes) == 2
+
+
+def test_inter_company_pacing_skips_distinct_hosts_and_last_company(tmp_path, monkeypatch):
+    import main
+    from src.config import Config
+    from tests.test_delivery_uncertainty import setup_run
+
+    main, source, item, sender, args = setup_run(tmp_path, monkeypatch)
+    client, _ = make_client([make_resp(200), make_resp(200), make_resp(200)])
+    monkeypatch.setattr(main, "HTTPClient", lambda **_: client)
+    sleeps = []
+    monkeypatch.setattr(client, "polite_delay", lambda lo, hi: sleeps.append((lo, hi)))
+
+    class FakeAdapter:
+        complete_scan_evidence = True
+
+        def __init__(self, name, config, http, **kwargs):
+            self.name = name
+            self.http = http
+
+        def fetch(self):
+            self.http.requests_started += 1
+            if self.name == "A":
+                self.http._request_hosts.add("a.example")
+            elif self.name in ("B", "C"):
+                self.http._request_hosts.add("api.ashbyhq.com")
+            return iter(())
+
+    cfg = Config(
+        defaults={"state_path": str(source), "request_delay_seconds": [2, 4]},
+        filters={},
+        companies=[
+            {"name": "A", "adapter": "greenhouse", "config": {"board_token": "a"}},
+            {"name": "B", "adapter": "ashby", "config": {"board_name": "b"}},
+            {"name": "C", "adapter": "ashby", "config": {"board_name": "c"}},
+        ],
+    )
+    monkeypatch.setattr(main, "load_config", lambda _: cfg)
+    monkeypatch.setattr(
+        main,
+        "ADAPTER_REGISTRY",
+        {"greenhouse": FakeAdapter, "ashby": FakeAdapter},
+    )
+    assert main.do_run(args) == 0
+    assert len(sleeps) == 1
+
+
+def test_known_alerted_url_short_circuits_database_identity_lookup(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from tests.test_database_screening_integration import prepare
+
+    main, source, _, item, sender, args, _, legacy_store, _, gate = prepare(tmp_path, monkeypatch)
+    legacy_store.db.close()
+    from src.atomic_state_prototype import AtomicState
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "atomic.db", isolation_level=None)
+    AtomicState.initialize_from_legacy(db, source)
+    store = AtomicState(db)
+    sender.send_job_alert.return_value = True
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert sender.send_job_alert.call_count == 1
+
+    duplicate_id_item = replace(item, id="b")
+
+    class DuplicateUrlAdapter:
+        complete_scan_evidence = True
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def fetch(self):
+            return iter([duplicate_id_item])
+
+    monkeypatch.setitem(main.ADAPTER_REGISTRY, "stub", DuplicateUrlAdapter)
+    candidate_counts = []
+    real_classify = main.classify_jobs
+
+    def spy_classify(*a, **kw):
+        result = real_classify(*a, **kw)
+        candidate_counts.append(len(result))
+        return result
+
+    monkeypatch.setattr(main, "classify_jobs", spy_classify)
+    calls = []
+    real_identity = store.identity
+
+    def spy(url):
+        calls.append(url)
+        return real_identity(url)
+
+    monkeypatch.setattr(store, "identity", spy)
+    assert main.do_run(args, database=store, screening=gate()) == 0
+    assert candidate_counts == [1]
+    assert calls == []
+    assert sender.send_job_alert.call_count == 1
+    db.close()
+
+
+def test_host_pacing_tracks_elapsed_time_and_resets():
+    client, _ = make_client([make_resp(200)])
+    with patch("src.http.time.monotonic", return_value=10.0):
+        client.get("https://api.ashbyhq.com/posting-api/job-board/acme")
+    assert client.drain_request_hosts() == {"api.ashbyhq.com"}
+    assert client.drain_request_hosts() == set()
+    with patch("src.http.time.monotonic", return_value=11.0), patch("src.http.random.uniform", return_value=3.0):
+        assert client.delay_needed_for_host("api.ashbyhq.com", 2.0, 4.0) == pytest.approx(2.0)
+        assert client.delay_needed_for_host("boards-api.greenhouse.io", 2.0, 4.0) == 0.0
+    client.reset_host_pacing()
+    assert client.delay_needed_for_host("api.ashbyhq.com", 2.0, 4.0) == 0.0

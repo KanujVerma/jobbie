@@ -120,6 +120,7 @@ class HTTPClient:
         self._public_listing_reads = False
         self._listing_stopped = set()
         self.requests_started = 0
+        self._request_hosts: set[str] = set()
 
     @property
     def session(self) -> requests.Session:
@@ -373,7 +374,29 @@ class HTTPClient:
             if host:
                 now = time.monotonic()
                 with self._host_locks_guard:
+                    self._request_hosts.add(host)
                     self._host_last_request[host] = now
+
+    def drain_request_hosts(self) -> set[str]:
+        with self._host_locks_guard:
+            hosts = self._request_hosts
+            self._request_hosts = set()
+            return hosts
+
+    def reset_host_pacing(self) -> None:
+        with self._host_locks_guard:
+            self._request_hosts.clear()
+            self._host_last_request.clear()
+
+    def delay_needed_for_host(self, host: str | None, min_s: float, max_s: float) -> float:
+        if not host:
+            return 0.0
+        with self._host_locks_guard:
+            last = self._host_last_request.get(host.lower())
+        if last is None:
+            return 0.0
+        target = random.uniform(min_s, max_s)
+        return max(0.0, target - (time.monotonic() - last))
 
     def _stop_listing_host(self, host, delay):
         with self._state_lock:

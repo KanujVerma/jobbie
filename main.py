@@ -46,6 +46,7 @@ _LAZY_IMPORTS = {
     "canonical_job_url": ("src.job_identity", "canonical_job_url"),
     "load_dotenv": ("dotenv", "load_dotenv"),
     "ADAPTER_REGISTRY": ("src.adapters", "ADAPTER_REGISTRY"),
+    "AtomicState": ("src.atomic_state_prototype", "AtomicState"),
     "browser_required": ("src.adapters", "browser_required"),
     "HTTPClient": ("src.http", "HTTPClient"),
     "recover_workday_probe_deadlines": ("src.http", "recover_workday_probe_deadlines"),
@@ -267,8 +268,7 @@ def _local_database(args, resources):
     db = sqlite3.connect(uri, uri=True, isolation_level=None if atomic_path is not None else '')
     _register_database_close(resources, db)
     if atomic_path is not None:
-        from src.atomic_state_prototype import AtomicState
-        store = AtomicState(db)
+        store = _resolve("AtomicState")(db)
     else:
         from src.database_state import DatabaseState
         store = DatabaseState(db)
@@ -408,6 +408,40 @@ def _run_with_resources(args, *, database=None, screening=None) -> int:
             logging.getLogger(__name__).error('Database outcome unknown; stopping run')
             return 1
         return result
+
+
+def _company_request_host(company_cfg: dict) -> str | None:
+    cfg = company_cfg.get("config") or {}
+    adapter = company_cfg.get("adapter")
+    if adapter == "recruitee":
+        slug = str(cfg.get("board_slug") or "").strip().lower()
+        return f"{slug}.recruitee.com" if slug else None
+    if adapter == "oracle_careers":
+        return _safe_url_host(cfg.get("base_url")) or "eeho.fa.us2.oraclecloud.com"
+    if adapter == "amazon_jobs":
+        return _safe_url_host(cfg.get("base_url")) or _FIXED_ADAPTER_HOSTS["amazon_jobs"]
+    if adapter == "apple_jobs":
+        return _safe_url_host(cfg.get("search_url")) or _FIXED_ADAPTER_HOSTS["apple_jobs"]
+    if adapter in _FIXED_ADAPTER_HOSTS:
+        return _FIXED_ADAPTER_HOSTS[adapter]
+    for field in ("base_url", "api_base_url", "url", "board_url", "feed_url", "careers_url"):
+        host = _safe_url_host(cfg.get(field))
+        if host:
+            return host
+    return None
+
+
+def _next_enabled_company(
+    companies: list[dict], index: int, adapter_registry: dict | None = None
+) -> dict | None:
+    registry = _resolve("ADAPTER_REGISTRY") if adapter_registry is None else adapter_registry
+    for candidate in companies[index + 1:]:
+        if not candidate.get("enabled", True):
+            continue
+        if candidate.get("adapter") not in registry:
+            continue
+        return candidate
+    return None
 
 
 def _do_run(args, resources, *, database=None, screening=None) -> int:
@@ -684,6 +718,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     browser = _resolve("BrowserClient")() if browser_needed(companies, adapter_registry) else None
     prefetched: dict[int, dict] = {}
     eligible_groups: dict[str, list[tuple[int, dict]]] = {}
+
+    if hasattr(http, "reset_host_pacing"):
+        http.reset_host_pacing()
 
     try:
         for index, company_cfg in enumerate(companies):
@@ -1000,8 +1037,15 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 evidence = _resolve("assess_freshness")(state, job, datetime.now(timezone.utc))
                 if notify and adapter_succeeded and not getattr(args, "dry_run", False) and evidence.fresh:
                     url_key = _resolve("canonical_job_url")(job.url)
-                    indexed_alert = database.identity(normalize_url(job.url)) if database and url_key else None
-                    if url_key and (indexed_alert is not None or url_key in alerted_urls or is_url_alerted(job.url, state)):
+                    already_alerted = bool(
+                        url_key and (url_key in alerted_urls or is_url_alerted(job.url, state))
+                    )
+                    indexed_alert = (
+                        database.identity(normalize_url(job.url))
+                        if database and url_key and not (already_alerted and isinstance(database, _resolve("AtomicState")))
+                        else None
+                    )
+                    if url_key and (indexed_alert is not None or already_alerted):
                         actually_alerted.append(job)
                         delivery_outcome = "dedup"
                     elif url_key in state.get("delivery_attempts", {}):
@@ -1155,8 +1199,27 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                         f"candidates={len(alert_candidates)} alerted={alerted}"
                     )
 
-            if not was_prefetched and (http.requests_started != requests_before or browser_needed([company_cfg], adapter_registry)):
-                http.polite_delay(min_delay, max_delay)
+            touched_hosts = http.drain_request_hosts() if hasattr(http, "drain_request_hosts") else set()
+            if not was_prefetched:
+                next_company = _next_enabled_company(companies, index, adapter_registry)
+                if next_company is not None:
+                    next_host = _company_request_host(next_company)
+                    if browser_needed([company_cfg], adapter_registry) and browser_needed([next_company], adapter_registry):
+                        http.polite_delay(min_delay, max_delay)
+                    elif next_host is not None:
+                        delay_fn = getattr(http, "delay_needed_for_host", None)
+                        remaining = delay_fn(next_host, min_delay, max_delay) if callable(delay_fn) else None
+                        if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+                            if remaining > 0:
+                                http.polite_delay(remaining, remaining)
+                            elif (
+                                http.requests_started != requests_before
+                                and next_host in touched_hosts
+                                and next_host not in getattr(http, "_host_last_request", {})
+                            ):
+                                http.polite_delay(min_delay, max_delay)
+                        elif http.requests_started != requests_before and next_host in touched_hosts:
+                            http.polite_delay(min_delay, max_delay)
 
     finally:
         if hasattr(http, "close_worker_sessions"):
