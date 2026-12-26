@@ -23,10 +23,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
 import requests
-from bs4 import BeautifulSoup, Tag
+
+if TYPE_CHECKING:
+    from bs4 import BeautifulSoup, Tag
 
 from src.adapters.base import BaseAdapter
 from src.filtering import make_job_id
@@ -94,6 +97,7 @@ class GenericHTMLAdapter(BaseAdapter):
             )
             return
 
+        from bs4 import BeautifulSoup
         soup = BeautifulSoup(resp.text, "html.parser")
         detected_at = datetime.now(tz=timezone.utc)
 

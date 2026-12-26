@@ -150,7 +150,7 @@ class HTTPClient:
             self._session_local.session = value
             if hasattr(value, "close"):
                 with self._state_lock:
-                    if value not in self._worker_sessions:
+                    if not any(existing is value for existing in self._worker_sessions):
                         self._worker_sessions.append(value)
 
     @property
@@ -376,9 +376,8 @@ class HTTPClient:
         try:
             return self.session.request(method, url, **kwargs)
         finally:
-            now = time.monotonic()
-            self._session_local.last_request_at = now
             if host:
+                now = time.monotonic()
                 with self._host_locks_guard:
                     self._host_last_request[host] = now
 

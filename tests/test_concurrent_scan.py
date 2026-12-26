@@ -316,3 +316,52 @@ def test_concurrent_host_skips_delay_when_provider_is_held(tmp_path, monkeypatch
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
     assert main.do_run(_make_args(cfg_path, workers=4)) == 0
     assert "boards-api.greenhouse.io" not in delays
+
+
+def test_omitted_workers_defaults_to_sequential(tmp_path, monkeypatch):
+    companies = [
+        {"name": f"Co{i}", "adapter": "generic_html", "enabled": True, "config": {"url": f"https://host{i}.example.test/jobs"}}
+        for i in range(3)
+    ]
+    cfg_path, _ = _write_config(tmp_path, companies)
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    class SequentialAdapter:
+        def __init__(self, company, config, http, browser=None):
+            self.company = company
+            self.complete_scan_evidence = True
+
+        def fetch(self):
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.05)
+            with lock:
+                active -= 1
+            return []
+
+    args = SimpleNamespace(
+        config=str(cfg_path),
+        company=None,
+        dry_run=True,
+        verbose=False,
+        firehose_first_run=False,
+        summary_first_run=False,
+        rerun_backfill=False,
+    )
+    monkeypatch.setattr(main, "ADAPTER_REGISTRY", {"generic_html": SequentialAdapter})
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
+    assert main.do_run(args) == 0
+    assert max_active == 1
+
+
+def test_cmd_daemon_rejects_invalid_workers_before_loop(tmp_path, monkeypatch):
+    cfg_path, _ = _write_config(tmp_path, [])
+    entered_loop = []
+    monkeypatch.setattr(main, "run_loop", lambda *a, **kw: entered_loop.append(True))
+    with pytest.raises(ValueError, match="workers must be a positive integer"):
+        main.cmd_daemon(_make_args(cfg_path, workers=0))
+    assert entered_loop == []

@@ -7,21 +7,19 @@ truncation instead of quietly presenting a partial board as healthy/complete.
 from __future__ import annotations
 
 import html
-import ipaddress
 import json
 import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import requests
-from bs4 import BeautifulSoup
-from bs4.element import Comment, Declaration, Doctype, ProcessingInstruction
 
 from src.http import HTTPClient, ProviderHold
 from src.models import CompensationRange
+from src.public_url import _SENSITIVE_QUERY, public_https_url
 
 logger = logging.getLogger(__name__)
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -33,7 +31,6 @@ HOSTED = {
     "ashby": frozenset({"jobs.ashbyhq.com"}),
 }
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}\Z")
-_SENSITIVE_QUERY = {"token", "access_token", "api_key", "apikey", "authorization", "password"}
 
 
 class PublicBoardError(RuntimeError):
@@ -48,35 +45,6 @@ class PublicBoardConfig:
     employer_careers_url: str
     allowed_job_hosts: frozenset[str]
     detail_limit: int = 0
-
-
-def public_https_url(value: object, allowed_hosts: frozenset[str] | None = None) -> str | None:
-    """Validate display/provenance URLs; no requests are made to these links."""
-    if not isinstance(value, str) or not value or len(value) > 2048:
-        return None
-    if any(ord(c) < 33 or c in "<>\\" for c in value):
-        return None
-    try:
-        p = urlsplit(value)
-        host = (p.hostname or "").lower()
-        if p.scheme != "https" or not host or p.username or p.password or p.port not in (None, 443):
-            return None
-        if host in {"localhost", "metadata.google.internal"} or host.endswith((".localhost", ".local", ".internal")):
-            return None
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            if "." not in host:
-                return None
-        else:
-            return None  # no IP literals, including public ones, for job links
-        if allowed_hosts is not None and host not in allowed_hosts:
-            return None
-        if any(k.lower() in _SENSITIVE_QUERY for k, _ in parse_qsl(p.query)):
-            return None
-        return urlunsplit((p.scheme, p.netloc, p.path, p.query, ""))
-    except (TypeError, ValueError):
-        return None
 
 
 def validate_public_board_config(platform: str, config: dict) -> PublicBoardConfig:
@@ -190,6 +158,8 @@ def description(value: object, *, is_html: bool) -> tuple[str, bool]:
             if decoded == value:
                 break
             value = decoded
+        from bs4 import BeautifulSoup
+        from bs4.element import Comment, Declaration, Doctype, ProcessingInstruction
         soup = BeautifulSoup(value, "html.parser")
         for node in soup(["script", "style", "iframe", "template", "noscript"]):
             node.decompose()

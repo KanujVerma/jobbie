@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+import importlib
 import logging
 import os
 import sys
@@ -9,10 +10,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from dotenv import load_dotenv
-
 from src.config import load_config, validate_config
-from src.adapters import ADAPTER_REGISTRY, browser_required
 from src.storage import (
     StateCorruptionError,
     load_state,
@@ -39,20 +37,52 @@ from src.health import (
     render_health_markdown,
     publish_operations,
 )
-from src.http import HTTPClient, recover_workday_probe_deadlines
-from src.browser import BrowserClient
-from src.notifier import AlertRefreshUnavailable, Notifier
-from src.filtering import apply_filter_pipeline, apply_screening_prefilter
-from src.eligibility import source_review_reason
-from src.scheduler import run_loop
-from src.source_migration import apply_source_baseline, validate_source_revision
-from src.freshness import observe_scan, assess_freshness, source_key
-from src.job_identity import canonical_job_url
-from src.public_feeds import collect_feeds, confirm_lead, build_official_index
-from src.catalogue_cli import add_catalogue_parser, cmd_catalogue
-from src.catalogue_shadow import ShadowBridge
-from src.catalogue_operations import add_shadow_parser, cmd_shadow
 from contextlib import ExitStack, nullcontext
+
+_LAZY_IMPORTS = {
+    "add_catalogue_parser": ("src.catalogue_cli", "add_catalogue_parser"),
+    "cmd_catalogue": ("src.catalogue_cli", "cmd_catalogue"),
+    "add_shadow_parser": ("src.catalogue_operations", "add_shadow_parser"),
+    "cmd_shadow": ("src.catalogue_operations", "cmd_shadow"),
+    "canonical_job_url": ("src.job_identity", "canonical_job_url"),
+    "load_dotenv": ("dotenv", "load_dotenv"),
+    "ADAPTER_REGISTRY": ("src.adapters", "ADAPTER_REGISTRY"),
+    "browser_required": ("src.adapters", "browser_required"),
+    "HTTPClient": ("src.http", "HTTPClient"),
+    "recover_workday_probe_deadlines": ("src.http", "recover_workday_probe_deadlines"),
+    "BrowserClient": ("src.browser", "BrowserClient"),
+    "AlertRefreshUnavailable": ("src.notifier", "AlertRefreshUnavailable"),
+    "Notifier": ("src.notifier", "Notifier"),
+    "apply_filter_pipeline": ("src.filtering", "apply_filter_pipeline"),
+    "apply_screening_prefilter": ("src.filtering", "apply_screening_prefilter"),
+    "source_review_reason": ("src.eligibility", "source_review_reason"),
+    "run_loop": ("src.scheduler", "run_loop"),
+    "apply_source_baseline": ("src.source_migration", "apply_source_baseline"),
+    "validate_source_revision": ("src.source_migration", "validate_source_revision"),
+    "observe_scan": ("src.freshness", "observe_scan"),
+    "assess_freshness": ("src.freshness", "assess_freshness"),
+    "source_key": ("src.freshness", "source_key"),
+    "collect_feeds": ("src.public_feeds", "collect_feeds"),
+    "confirm_lead": ("src.public_feeds", "confirm_lead"),
+    "build_official_index": ("src.public_feeds", "build_official_index"),
+    "ShadowBridge": ("src.catalogue_shadow", "ShadowBridge"),
+}
+
+
+def __getattr__(name: str):
+    target = _LAZY_IMPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(importlib.import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
+
+def _resolve(name: str):
+    if name in globals():
+        return globals()[name]
+    return __getattr__(name)
 
 _SOURCE_REVIEW_PREFIX = "source eligibility: needs_review: "
 
@@ -116,7 +146,7 @@ def _fetch_company_source(company_cfg: dict, adapter_cls, http, *, browser=None,
     try:
         for job in adapter.fetch():
             fetched.append(job)
-            url = canonical_job_url(job.url)
+            url = _resolve("canonical_job_url")(job.url)
             if url:
                 observation_times.setdefault(url, datetime.now(timezone.utc))
         adapter_succeeded = True
@@ -144,6 +174,14 @@ def _fetch_company_source(company_cfg: dict, adapter_cls, http, *, browser=None,
         "fetch_duration": fetch_duration,
         "scan_started_at": scan_started_at,
     }
+
+
+def _parse_workers(args) -> int:
+    raw_workers = getattr(args, "workers", 1)
+    requested_workers = 1 if raw_workers is None or hasattr(raw_workers, "_mock_name") else raw_workers
+    if isinstance(requested_workers, bool) or not isinstance(requested_workers, int) or requested_workers < 1:
+        raise ValueError("workers must be a positive integer")
+    return requested_workers
 
 
 class _ScanResources(ExitStack):
@@ -248,14 +286,14 @@ def setup_logging(verbose: bool = False) -> None:
 
 
 def cmd_validate_config(args) -> int:
-    load_dotenv()
+    _resolve("load_dotenv")()
     try:
         config = load_config(args.config)
     except Exception as e:
         print(f"ERROR: Failed to load config: {e}")
         return 1
 
-    errors = validate_config(config, ADAPTER_REGISTRY, dry_run=True)
+    errors = validate_config(config, _resolve("ADAPTER_REGISTRY"), dry_run=True)
     if errors:
         for err in errors:
             print(f"ERROR: {err}")
@@ -272,14 +310,14 @@ def cmd_needs_browser(args) -> int:
     loaded exits non-zero rather than printing a guess, and the workflow treats
     that as `true` so a broken probe never silently guts a scrape.
     """
-    load_dotenv()
+    _resolve("load_dotenv")()
     try:
         config = load_config(args.config)
     except Exception as e:
         print(f"ERROR: Failed to load config: {e}", file=sys.stderr)
         return 1
 
-    print("true" if browser_required(config.companies, ADAPTER_REGISTRY) else "false")
+    print("true" if _resolve("browser_required")(config.companies, _resolve("ADAPTER_REGISTRY")) else "false")
     return 0
 
 
@@ -297,7 +335,7 @@ def cmd_test_discord(args) -> int:
 
 
 def _cmd_test_discord(args, resources) -> int:
-    load_dotenv()
+    _resolve("load_dotenv")()
     webhook_url = os.getenv("DISCORD_WEBHOOK_URL", "")
     if not webhook_url:
         print("ERROR: DISCORD_WEBHOOK_URL is not set.")
@@ -320,7 +358,7 @@ def _cmd_test_discord(args, resources) -> int:
     except Exception as error:
         print(f"ERROR: Cannot safely load delivery state ({type(error).__name__}).")
         return 1
-    notifier = Notifier(webhook_url)
+    notifier = _resolve("Notifier")(webhook_url)
     notifier.configure_rate_limit(state, persist)
     ok = notifier.send_summary(
         title="🧪 Job Alert Bot — Test",
@@ -343,7 +381,7 @@ def do_run(args, *, database=None, screening=None) -> int:
 
 
 def _run_with_resources(args, *, database=None, screening=None) -> int:
-    load_dotenv()
+    _resolve("load_dotenv")()
     with _ScanResources(getattr(args, 'defer_termination', nullcontext)) as resources:
         if database is None:
             try:
@@ -385,7 +423,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
 
     try:
         for company in config.companies:
-            validate_source_revision(company)
+            _resolve("validate_source_revision")(company)
     except ValueError as error:
         logger.error("Invalid source revision: %s", error)
         return 1
@@ -436,7 +474,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
         logger.error("Failed to load state (%s); aborting run", type(e).__name__)
         return 1
 
-    shadow = ShadowBridge(config, state, run_start, dry_run=getattr(args, "dry_run", False))
+    shadow = _resolve("ShadowBridge")(config, state, run_start, dry_run=getattr(args, "dry_run", False))
     resources.callback(shadow.close)
 
     first_run = is_first_run(state)
@@ -468,7 +506,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
         if feedback is not None:
             discord_preferences_loaded = len(feedback.directions)
         feedback = (feedback or AlertPreferences({})).with_target_roles(state.get("owner_actions"))
-    notifier = Notifier(webhook_url) if webhook_url or feedback_config is not None else None
+    notifier = _resolve("Notifier")(webhook_url) if webhook_url or feedback_config is not None else None
     if notifier is not None:
         notifier.configure_rate_limit(state, write_safety)
         if feedback_config is not None:
@@ -484,11 +522,11 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
         if not ops_target or (job_target and job_target[1] == ops_target[1]):
             logger.error("Configure a distinct Discord webhook for operations notices")
         else:
-            ops_notifier = Notifier(ops_url)
+            ops_notifier = _resolve("Notifier")(ops_url)
             ops_state = state.setdefault("discord_operations", {})
             ops_notifier.configure_rate_limit(ops_state, lambda: write_state(state))
 
-    http = HTTPClient(
+    http = _resolve("HTTPClient")(
         user_agent=config.user_agent,
         timeout=15,
         max_retries=3,
@@ -510,7 +548,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             else:
                 persisted.pop(key, None)
         write_state(persisted)
-    recovered = recover_workday_probe_deadlines(state, config.companies, datetime.now(timezone.utc))
+    recovered = _resolve("recover_workday_probe_deadlines")(state, config.companies, datetime.now(timezone.utc))
     if recovered:
         persist_provider_limits()
         logger.info('Scheduled conservative Workday recovery probes for %d hosts', recovered)
@@ -527,7 +565,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     feed_manifest = config.defaults.get("public_feeds_manifest")
     if feed_manifest:
         feed_state = state.get("feed_health", {})
-        feed_leads, feed_reports = collect_feeds(feed_manifest, feed_state, http=http)
+        feed_leads, feed_reports = _resolve("collect_feeds")(feed_manifest, feed_state, http=http)
         if database is not None and database.unknown:
             logger.error('Database outcome unknown after feed collection; stopping run')
             return 1
@@ -537,7 +575,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
 
     alerted_urls: set[str] = {
         canonical for key in state.get("alerted_urls", {})
-        if (canonical := canonical_job_url(key)) is not None
+        if (canonical := _resolve("canonical_job_url")(key)) is not None
     }
 
     # Add previously verified sources and consider one new feed candidate.
@@ -641,11 +679,10 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     min_delay = float(delay_range[0]) if isinstance(delay_range, list) else 2.0
     max_delay = float(delay_range[1]) if isinstance(delay_range, (list, tuple)) and len(delay_range) > 1 else 4.0
 
-    raw_workers = getattr(args, "workers", 4)
-    requested_workers = 4 if raw_workers is None or hasattr(raw_workers, "_mock_name") else raw_workers
-    if isinstance(requested_workers, bool) or not isinstance(requested_workers, int) or requested_workers < 1:
-        raise ValueError("workers must be a positive integer")
-    browser = BrowserClient() if browser_required(companies, ADAPTER_REGISTRY) else None
+    requested_workers = _parse_workers(args)
+    browser_needed = _resolve("browser_required")
+    adapter_registry = _resolve("ADAPTER_REGISTRY")
+    browser = _resolve("BrowserClient")() if browser_needed(companies, adapter_registry) else None
     prefetched: dict[int, dict] = {}
     eligible_groups: dict[str, list[tuple[int, dict]]] = {}
 
@@ -654,7 +691,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             if not company_cfg.get("enabled", True):
                 continue
             adapter_key = company_cfg.get("adapter")
-            if adapter_key not in ADAPTER_REGISTRY or browser_required([company_cfg], ADAPTER_REGISTRY):
+            if adapter_key not in adapter_registry or browser_needed([company_cfg], adapter_registry):
                 continue
             eligible_groups.setdefault(_company_host_key(company_cfg), []).append((index, company_cfg))
         eligible_count = sum(len(items) for items in eligible_groups.values())
@@ -666,12 +703,12 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             and hasattr(http, "_state_lock")
             and hasattr(http, "polite_delay_for_host")
         ):
-            from concurrent.futures import ThreadPoolExecutor
+            from concurrent.futures import ThreadPoolExecutor, as_completed
 
             def run_host_group(host_key: str, group: list[tuple[int, dict]]):
                 group_results: dict[int, dict] = {}
                 for pos, (idx, cfg) in enumerate(group):
-                    adapter_cls = ADAPTER_REGISTRY[cfg["adapter"]]
+                    adapter_cls = adapter_registry[cfg["adapter"]]
                     before = getattr(http, "thread_requests_started", 0)
                     group_results[idx] = _fetch_company_source(
                         cfg, adapter_cls, http, browser=None, screening=screening
@@ -688,7 +725,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     executor.submit(run_host_group, host_key, group)
                     for host_key, group in eligible_groups.items()
                 ]
-                for future in futures:
+                for future in as_completed(futures):
                     prefetched.update(future.result())
             except BaseException:
                 failed = True
@@ -706,7 +743,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             cname = company_cfg["name"]
             adapter_key = company_cfg.get("adapter")
 
-            if adapter_key not in ADAPTER_REGISTRY:
+            if adapter_key not in adapter_registry:
                 logger.debug(f"Skipping {cname}: adapter '{adapter_key}' not registered")
                 continue
 
@@ -724,7 +761,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 scan_started_at = result["scan_started_at"]
                 companies_attempted += 1
             else:
-                adapter_cls = ADAPTER_REGISTRY[adapter_key]
+                adapter_cls = adapter_registry[adapter_key]
                 adapter = adapter_cls(cname, company_cfg.get("config", {}), http, browser=browser)
                 if screening is not None and getattr(adapter, 'defer_screening_details', None) is False:
                     adapter.defer_screening_details = True
@@ -743,7 +780,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                             logger.error('Database outcome unknown during source fetch; stopping run')
                             return 1
                         fetched.append(job)
-                        url = canonical_job_url(job.url)
+                        url = _resolve("canonical_job_url")(job.url)
                         if url:
                             observation_times.setdefault(url, datetime.now(timezone.utc))
                     adapter_succeeded = True
@@ -759,7 +796,6 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                         match = re.fullmatch(r'public board (?:returned )?HTTP (401|403)', fetch_error)
                         fetch_status = int(match.group(1)) if match else None
                     logger.error(f"{cname}: fetch failed: {e}", exc_info=True)
-
                 if database is not None and database.unknown:
                     logger.error('Database outcome unknown after source fetch; stopping run')
                     return 1
@@ -782,15 +818,15 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             if not was_prefetched:
                 fetch_duration = round(time.monotonic() - fetch_start, 2)
             freshness_scan_complete = adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True
-            source_snapshot = source_key(company_cfg)
-            observe_scan(state, source_snapshot, fetched, scan_started_at,
+            source_snapshot = _resolve("source_key")(company_cfg)
+            _resolve("observe_scan")(state, source_snapshot, fetched, scan_started_at,
                          datetime.now(timezone.utc), complete=freshness_scan_complete,
                          observation_times=observation_times, successful=adapter_succeeded)
             shadow.observe(company_cfg, fetched, adapter_succeeded)
             if feed_leads:
-                official_index = build_official_index(fetched, company_cfg)
+                official_index = _resolve("build_official_index")(fetched, company_cfg)
                 for lead in feed_leads:
-                    confirmation = confirm_lead(lead, official_index, company_cfg)
+                    confirmation = _resolve("confirm_lead")(lead, official_index, company_cfg)
                     if confirmation is not None:
                         feed_confirmations.add((confirmation.source_id, confirmation.lead_id))
                         shadow.confirm(lead, company_cfg, confirmation)
@@ -835,7 +871,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             # discovered sources must first establish a complete snapshot.
             baseline_complete = (adapter_succeeded if company_cfg.get('cohort') == 'original_2026_11_04'
                                  else freshness_scan_complete)
-            source_baseline_pending = apply_source_baseline(
+            source_baseline_pending = _resolve("apply_source_baseline")(
                 fetched, cname, company_cfg, state, datetime.now(timezone.utc),
                 fetch_succeeded=baseline_complete,
             )
@@ -857,13 +893,13 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
             reason_counts = Counter()
             loop_now = datetime.now(timezone.utc)
             for job in fetched:
-                source_reason = source_review_reason(job)
+                source_reason = _resolve("source_review_reason")(job)
                 if source_reason:
                     filtered_job, reasons = None, [_SOURCE_REVIEW_PREFIX + source_reason]
                 elif screening is not None:
-                    filtered_job, reasons = apply_screening_prefilter(job, discovery_filters)
+                    filtered_job, reasons = _resolve("apply_screening_prefilter")(job, discovery_filters)
                 else:
-                    filtered_job, reasons = apply_filter_pipeline(job, discovery_filters, source_config)
+                    filtered_job, reasons = _resolve("apply_filter_pipeline")(job, discovery_filters, source_config)
                 if filtered_job is not None:
                     filtered_job = replace(
                         filtered_job,
@@ -954,7 +990,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     continue
                 if not adapter_succeeded:
                     record_review_job(state, job, ["source: partial scan; retained for manual discovery"], loop_now)
-                elif not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
+                elif not _resolve("assess_freshness")(state, job, datetime.now(timezone.utc)).fresh:
                     record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
 
             actually_alerted: list = []
@@ -962,9 +998,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
 
             for job in alert_candidates:
                 delivery_outcome = "skipped"
-                evidence = assess_freshness(state, job, datetime.now(timezone.utc))
+                evidence = _resolve("assess_freshness")(state, job, datetime.now(timezone.utc))
                 if notify and adapter_succeeded and not getattr(args, "dry_run", False) and evidence.fresh:
-                    url_key = canonical_job_url(job.url)
+                    url_key = _resolve("canonical_job_url")(job.url)
                     indexed_alert = database.identity(normalize_url(job.url)) if database and url_key else None
                     if url_key and (indexed_alert is not None or url_key in alerted_urls or is_url_alerted(job.url, state)):
                         actually_alerted.append(job)
@@ -993,7 +1029,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                     shadow.delivery(company_cfg, job, "skipped", now)
                                     continue
                                 job = detailed_job
-                                source_reason = source_review_reason(job)
+                                source_reason = _resolve("source_review_reason")(job)
                                 if source_reason:
                                     record_review_job(state, job, [_SOURCE_REVIEW_PREFIX + source_reason], loop_now)
                                     review_count += 1
@@ -1004,13 +1040,13 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                     shadow.delivery(company_cfg, job, "skipped", now)
                                     continue
                                 remove_review_job(state, job.id)
-                            if callable(enrich) and not assess_freshness(state, job, datetime.now(timezone.utc)).fresh:
+                            if callable(enrich) and not _resolve("assess_freshness")(state, job, datetime.now(timezone.utc)).fresh:
                                 record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
                                 shadow.delivery(company_cfg, job, "skipped", now)
                                 continue
                             decision = screening.evaluate(job, state, lambda: write_state(state))
                             # Model latency must never extend the freshness window.
-                            evidence = assess_freshness(state, job, datetime.now(timezone.utc))
+                            evidence = _resolve("assess_freshness")(state, job, datetime.now(timezone.utc))
                             if not evidence.fresh:
                                 record_review_job(state, job, ["freshness: retained for manual discovery"], loop_now)
                                 shadow.delivery(company_cfg, job, "skipped", now)
@@ -1051,7 +1087,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                                 logger.error("Cannot persist delivery intent (%s); refusing to send", type(exc).__name__)
                                 return 1
                             try:
-                                guard = lambda: adapter_succeeded and assess_freshness(state, job, datetime.now(timezone.utc)).fresh
+                                guard = lambda: adapter_succeeded and _resolve("assess_freshness")(state, job, datetime.now(timezone.utc)).fresh
                                 from src.company_intelligence import cached_research
                                 notes = cached_research(state, job.company, job.id)
                                 options = {"research": notes} if notes else {}
@@ -1120,7 +1156,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                         f"candidates={len(alert_candidates)} alerted={alerted}"
                     )
 
-            if not was_prefetched and (http.requests_started != requests_before or browser_required([company_cfg], ADAPTER_REGISTRY)):
+            if not was_prefetched and (http.requests_started != requests_before or browser_needed([company_cfg], adapter_registry)):
                 http.polite_delay(min_delay, max_delay)
 
     finally:
@@ -1346,7 +1382,7 @@ def cmd_company_proposal(args) -> int:
 def cmd_feed_check(args) -> int:
     """Explicit read-only feed inspection; configured OFF/rights gates still apply."""
     from dataclasses import asdict
-    leads, reports = collect_feeds(args.manifest, {}, allow_network=args.allow_network)
+    leads, reports = _resolve("collect_feeds")(args.manifest, {}, allow_network=args.allow_network)
     print(json.dumps({"sources": reports, "leads": [asdict(lead) for lead in leads]},
                      indent=2, default=lambda value: value.isoformat()))
     return 0
@@ -1435,14 +1471,14 @@ def cmd_owner_action(args, *, database=None) -> int:
                             nonlocal revision
                             revision = database.save_safety(state, revision)
 
-                        sender = Notifier(webhook)
+                        sender = _resolve("Notifier")(webhook)
                         sender.configure_rate_limit(state, persist_safety)
                         if app_config is not None:
                             sender.configure_feedback(app_config)
                         before = receipt["research_fields"]
                         try:
                             updated = sender.refresh_alert(receipt, args.id, notes)
-                        except AlertRefreshUnavailable:
+                        except _resolve("AlertRefreshUnavailable"):
                             updated = False
                         if not updated:
                             print("Research is saved; the original alert update was not confirmed.", file=sys.stderr)
@@ -1456,7 +1492,7 @@ def cmd_owner_action(args, *, database=None) -> int:
                 return 0
             if args.command == "apply" and not args.confirm_submitted:
                 config = load_config(args.config)
-                http = HTTPClient(config.user_agent, timeout=15, max_retries=0)
+                http = _resolve("HTTPClient")(config.user_agent, timeout=15, max_retries=0)
                 resources.callback(http.session.close)
 
                 def persist_safety():
@@ -1466,7 +1502,7 @@ def cmd_owner_action(args, *, database=None) -> int:
                 http.configure_rate_limit(state, persist_safety)
                 fill_review = getattr(args, "fill_review", False)
                 try:
-                    prepared = prepare_application(state, args.id, config, http, ADAPTER_REGISTRY,
+                    prepared = prepare_application(state, args.id, config, http, _resolve("ADAPTER_REGISTRY"),
                                                    questions=fill_review or getattr(args, "questions", False),
                                                    retained=item)
                 except ApplicationUnavailable as error:
@@ -1597,7 +1633,7 @@ def cmd_review_search(args, *, database=None) -> int:
                                       for key in ('company', 'title', 'location'))
                 if args.text.casefold().strip() not in searchable.casefold():
                     continue
-                freshness = assess_freshness(state, SimpleNamespace(url=item.get('url')), now)
+                freshness = _resolve("assess_freshness")(state, SimpleNamespace(url=item.get('url')), now)
                 if getattr(args, 'fresh_only', False) and not freshness.fresh:
                     continue
                 rows.append({'id': identity, **{key: item.get(key) for key in fields},
@@ -1623,7 +1659,8 @@ def cmd_review_search(args, *, database=None) -> int:
 
 
 def cmd_daemon(args) -> int:
-    load_dotenv()
+    _parse_workers(args)
+    _resolve("load_dotenv")()
     try:
         config = load_config(args.config)
     except Exception as e:
@@ -1642,7 +1679,7 @@ def cmd_daemon(args) -> int:
     def run_fn():
         do_run(args)
 
-    run_loop(run_fn, interval_minutes=interval)
+    _resolve("run_loop")(run_fn, interval_minutes=interval)
     return 0  # unreachable
 
 
@@ -1735,8 +1772,8 @@ def main():
                                    ("clear", "Remove an earlier preference")):
         preferences.add_argument("--" + direction, choices=PREFERENCE_FIELDS,
                                  help=description + " in search for this job's selected attribute")
-    add_catalogue_parser(subparsers)
-    add_shadow_parser(subparsers)
+    _resolve("add_catalogue_parser")(subparsers)
+    _resolve("add_shadow_parser")(subparsers)
 
     # needs-browser
     subparsers.add_parser(
@@ -1751,7 +1788,7 @@ def main():
     run_parser = subparsers.add_parser("run", help="Run one scrape cycle")
     run_parser.add_argument("--company", help="Only process this company by name")
     run_parser.add_argument("--dry-run", action="store_true", help="Don't send alerts or save observations; provider safety state is saved")
-    run_parser.add_argument("--workers", type=int, default=4, help="Maximum concurrent host workers for HTTP fetches (1 for sequential)")
+    run_parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent host workers for HTTP fetches (1 for sequential)")
     run_parser.add_argument("--verbose", action="store_true", help="Verbose output")
     run_parser.add_argument(
         "--firehose-first-run",
@@ -1773,7 +1810,7 @@ def main():
     daemon_parser = subparsers.add_parser("daemon", help="Run continuously on schedule")
     daemon_parser.add_argument("--company", help="Only process this company by name")
     daemon_parser.add_argument("--dry-run", action="store_true")
-    daemon_parser.add_argument("--workers", type=int, default=4, help="Maximum concurrent host workers for HTTP fetches (1 for sequential)")
+    daemon_parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent host workers for HTTP fetches (1 for sequential)")
     daemon_parser.add_argument("--verbose", action="store_true")
     # These flags only take effect on the first run cycle; subsequent cycles ignore them.
     daemon_parser.add_argument(
@@ -1859,9 +1896,9 @@ def main():
     elif args.command in ('search', 'review-search'):
         sys.exit(cmd_review_search(args))
     elif args.command == "catalogue":
-        sys.exit(cmd_catalogue(args))
+        sys.exit(_resolve("cmd_catalogue")(args))
     elif args.command == "catalogue-shadow":
-        sys.exit(cmd_shadow(args))
+        sys.exit(_resolve("cmd_shadow")(args))
     elif args.command == "run":
         sys.exit(cmd_run(args))
     elif args.command == "daemon":

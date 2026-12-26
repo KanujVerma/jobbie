@@ -1,7 +1,7 @@
 """Conservative public posting URLs; titles/locations never establish identity."""
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import re
-from src.adapters.public_board import public_https_url
+from src.public_url import public_https_url
 
 _TRACKING = {'gh_src', 'lever-source', 'lever-origin', 'fbclid', 'gclid', 'trk', 'referrer', 'trackingid'}
 
