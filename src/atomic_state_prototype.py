@@ -298,6 +298,40 @@ class AtomicState:
                 raise
             raise StateOutcomeUnknown('statement outcome unknown; reopen and reconcile') from None
 
+    def _read_owner(self):
+        self._usable()
+        row = self.db.execute(
+            'SELECT owner,revision FROM atomic_state WHERE id=1'
+        ).fetchone()
+        if row is None or type(row[1]) is not int or row[1] < 0:
+            raise StateConflict('invalid state row')
+        return row[0], row[1]
+
+    def _read_without_history(self):
+        self._usable()
+        row = self.db.execute(
+            'SELECT owner,revision,snapshot,snapshot_digest,safety,safety_digest,'
+            'delivery_digest,identity_digest,history_digest,'
+            '(SELECT json_group_array(json_array(url,value)) FROM atomic_delivery),'
+            '(SELECT json_group_array(json_array(url,value)) FROM atomic_identity) '
+            'FROM atomic_state WHERE id=1'
+        ).fetchone()
+        if row is None or type(row[1]) is not int or row[1] < 0:
+            raise StateConflict('invalid state row')
+        (owner, revision, snapshot, snapshot_digest, safety, safety_digest,
+         delivery_digest, identity_digest, history_digest, deliveries, identities) = row
+        if not isinstance(history_digest, str) or len(history_digest) != 64:
+            raise StateConflict('invalid history digest')
+        try:
+            deliveries, identities = map(json.loads, (deliveries, identities))
+        except (TypeError, ValueError):
+            raise StateConflict('invalid ledger indexes') from None
+        _decode_state(snapshot, snapshot_digest, safety, safety_digest,
+                      _decode_index(deliveries, delivery_digest, 'delivery records'),
+                      _decode_index(identities, identity_digest, 'identity index'),
+                      [])
+        return owner, revision
+
     def _read(self):
         self._usable()
         # Each subquery sees the same transaction snapshot. Preserve the raw JSON
@@ -353,7 +387,7 @@ class AtomicState:
         self._usable()
         if self.token is not None:
             raise StateConflict('writer already acquired')
-        owner, _, _, _, _ = self._read()
+        owner, _ = self._read_owner()
         if owner is not None:
             raise StateBusy('writer already active or requires recovery')
         token = uuid.uuid4().hex
@@ -372,6 +406,7 @@ class AtomicState:
         old = self._owned(revision)
         state = _copy_state(state)
         snapshot, safety = _split(state)
+        old_snapshot, _ = _split(old)
         previous_delivery = old.get('delivery_attempts', {})
         next_delivery = state.get('delivery_attempts', {})
         delivery_delta = {key: None for key in previous_delivery.keys() - next_delivery.keys()}
@@ -379,36 +414,40 @@ class AtomicState:
                                if key not in previous_delivery or _wire(previous_delivery[key]) != _wire(value)})
         delivery_wire = _wire(next_delivery)
         before, after = _identities(old), _identities(state)
+        after_wire = _wire(after)
         delta = {key: None for key in before.keys() - after.keys()}
         delta.update({key: value for key, value in after.items()
                       if key not in before or _wire(before[key]) != _wire(value)})
         before_history = {(k, c, j): v for k, c, j, v in _history(old)}
-        after_history = {(k, c, j): v for k, c, j, v in _history(state)}
+        next_history = _history(state)
+        after_history = {(k, c, j): v for k, c, j, v in next_history}
         history_delta = [[k, c, j, None] for k, c, j in sorted(before_history.keys() - after_history.keys())]
         history_delta += [[k, c, j, value] for (k, c, j), value in sorted(after_history.items())
                           if (k, c, j) not in before_history or _wire(before_history[k, c, j]) != _wire(value)]
-        history_digest = _digest(_wire(_history(state)))
-        if snapshot == _split(old)[0] and not delivery_delta and not delta and not history_delta:
+        history_digest = _digest(_wire(next_history))
+        if snapshot == old_snapshot and not delivery_delta and not delta and not history_delta:
             return self._save_safety_value(safety, revision)
-        if snapshot == _split(old)[0]:
+        if snapshot == old_snapshot:
             sql = ('UPDATE atomic_state SET revision=revision+1,safety=?,safety_digest=?,'
                    'identity_digest=?,identity_delta=?,delivery_digest=?,delivery_delta=?,history_digest=?,history_delta=? '
                    'WHERE id=1 AND owner=? AND revision=? RETURNING revision')
-            params = (safety, _digest(safety), _digest(_wire(after)), _wire(delta),
+            params = (safety, _digest(safety), _digest(after_wire), _wire(delta),
                       _digest(delivery_wire), _wire(delivery_delta), history_digest, _wire(history_delta), self.token, revision)
         else:
             sql = ('UPDATE atomic_state SET revision=revision+1,snapshot=?,snapshot_digest=?,'
                    'safety=?,safety_digest=?,identity_delta=?,identity_digest=?,delivery_digest=?,delivery_delta=?,history_digest=?,history_delta=? '
                    'WHERE id=1 AND owner=? AND revision=? RETURNING revision')
             params = (snapshot, _digest(snapshot), safety, _digest(safety), _wire(delta),
-                      _digest(_wire(after)), _digest(delivery_wire), _wire(delivery_delta), history_digest, _wire(history_delta), self.token, revision)
+                      _digest(after_wire), _digest(delivery_wire), _wire(delivery_delta), history_digest, _wire(history_delta), self.token, revision)
         rows = self._change(sql, params)
         if not rows:
             raise StateConflict('writer or revision changed')
         return rows[0][0]
 
     def save_safety(self, state, revision):
-        self._owned(revision)
+        owner, current = self._read_without_history()
+        if self.token is None or owner != self.token or type(revision) is not int or revision != current:
+            raise StateConflict('writer or revision changed')
         state = _copy_state(state)
         _, safety = _split(state)
         return self._save_safety_value(safety, revision)
@@ -441,8 +480,7 @@ class AtomicState:
             raise StateConflict('recovery checkpoint changed')
 
     def release(self):
-        self._usable()
-        owner, _, _, _, _ = self._read()
+        owner, _ = self._read_owner()
         if self.token is None or owner != self.token:
             raise StateConflict('writer changed')
         rows = self._change('UPDATE atomic_state SET owner=NULL WHERE id=1 AND owner=? RETURNING id', (self.token,))
