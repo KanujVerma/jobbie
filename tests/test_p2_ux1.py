@@ -192,3 +192,13 @@ def test_card_does_not_replace_unknown_pipeline_career_level():
     assert result.role_type == 'new-grad'
     assert 'Career level: Unknown' in build_job_embed(result)['description']
     assert 'New grad' not in build_job_embed(result)['description']
+
+
+def test_safe_text_preserves_exact_limit_strings():
+    from src.notifier import _safe_text
+    assert _safe_text('1234567890', 10) == '1234567890'
+    assert _safe_text('a', 1) == 'a'
+    assert _safe_text('😀' * 5, 10) == '😀' * 5
+    truncated = _safe_text('a*b*c*d*e', 10)
+    assert len(truncated.encode('utf-16-le', 'surrogatepass')) // 2 <= 10
+    assert truncated.endswith('…')

@@ -1,13 +1,10 @@
 from __future__ import annotations
 import os
-import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import yaml
 from dotenv import load_dotenv
 from src.source_migration import validate_source_revision
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -64,21 +61,12 @@ def validate_config(
         seen_names.add(name)
 
     # 2. Adapter registry check
-    if not adapter_registry:
-        if config.companies:
-            # Phase 1: registry empty — adapter check skipped. Will validate once adapters are registered.
-            logger.warning(
-                "ADAPTER_REGISTRY is empty — adapter validation skipped for %d defined "
-                "company/companies. This is expected in Phase 1; adapters will be "
-                "validated once they are registered.", len(config.companies)
+    for company in config.companies:
+        adapter = company.get("adapter")
+        if adapter and adapter not in adapter_registry:
+            errors.append(
+                f"Company '{company.get('name')}': unknown adapter '{adapter}'"
             )
-    else:
-        for company in config.companies:
-            adapter = company.get("adapter")
-            if adapter and adapter not in adapter_registry:
-                errors.append(
-                    f"Company '{company.get('name')}': unknown adapter '{adapter}'"
-                )
 
     # 3. Required fields per company
     for company in config.companies:

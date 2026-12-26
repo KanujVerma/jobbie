@@ -21,20 +21,6 @@ class AlertRefreshUnavailable(Exception):
     """The original Discord message is no longer available via its receipt."""
 
 
-ROLE_TYPE_EMOJI = {
-    "internship": "🎓",
-    "new-grad": "🆕",
-    "entry-level": "📌",
-    "unknown": "❓",
-}
-
-# Discord's hard limit on an embed title; a longer one is rejected with 400.
-_DISCORD_TITLE_MAX = 256
-
-_PT_FORMAT = "PT"
-_UTC_FORMAT = "UTC"
-
-
 def _fmt_ts(dt, zone_label: str) -> str:
     """"2026-05-06 1:05 PM PT" — 12-hour clock, no leading zero on the hour.
 
@@ -95,19 +81,13 @@ def sanitize_discord_text(text: str, max_len: int = 1024) -> str:
     return clean
 
 
-def sanitize_url(url: str) -> str:
-    """Ensure URL uses http or https, otherwise return placeholder."""
-    clean = (url or "").strip()
-    if clean.startswith("http://") or clean.startswith("https://"):
-        return clean
-    return "https://invalid-url"
-
-
 def _safe_text(value: object, limit: int) -> str:
     """Escape untrusted Discord markdown and keep within a UTF-16 budget."""
     value = "".join(c for c in str(value or "") if not 0xD800 <= ord(c) <= 0xDFFF)
     value = sanitize_discord_text(value, limit)
     value = re.sub(r"([\\`*_{}\[\]()<>|~])", r"\\\1", value)
+    if len(value.encode("utf-16-le", "surrogatepass")) // 2 <= limit:
+        return value
     out = ""
     for char in value:
         if len((out + char).encode("utf-16-le", "surrogatepass")) // 2 > limit - 1:
@@ -148,7 +128,6 @@ def _base_compensation(job: Job) -> str:
 
 
 def _display_url(value: object, limit: int) -> str | None:
-    from src.adapters.public_board import public_https_url
     is_http = isinstance(value, str) and value.startswith("http://")
     candidate = "https://" + value[7:] if is_http else value
     url = public_https_url(candidate)

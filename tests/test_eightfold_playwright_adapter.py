@@ -5,11 +5,8 @@ Playwright is always mocked — no live chromium required.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
-
-import pytest
 
 from src.adapters.eightfold_playwright import EightfoldPlaywrightAdapter
 from src.browser import BrowserClient, BrowserSessionContext
@@ -38,11 +35,11 @@ _SESSION = BrowserSessionContext(
 )
 
 
-def _make_adapter(config=None, browser_available=True):
+def _make_adapter(config=None, browser_available=True, session=None):
     http = MagicMock(spec=HTTPClient)
     browser = MagicMock(spec=BrowserClient)
     browser.available = browser_available
-    browser.bootstrap_session.return_value = _SESSION
+    browser.bootstrap_session.return_value = session or _SESSION
     return EightfoldPlaywrightAdapter(
         company="Snowflake",
         config=config or _CONFIG,
@@ -88,8 +85,7 @@ def test_cookies_forwarded_to_http():
     list(adapter.fetch())
 
     call_kwargs = adapter.http.get.call_args
-    assert call_kwargs.kwargs.get("cookies") == _SESSION.cookies or \
-           (call_kwargs.args and "cookies" not in call_kwargs.kwargs)
+    assert call_kwargs.kwargs.get("cookies") == _SESSION.cookies
 
 
 def test_bootstrap_called_with_correct_url_and_company():
@@ -146,6 +142,7 @@ def test_returns_empty_if_no_cookies_and_no_headers():
     adapter.http.get.return_value = _mock_response({"count": 0, "positions": []})
     result = list(adapter.fetch())
     assert result == []
+    adapter.http.get.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +171,7 @@ def test_http_error_after_bootstrap_returns_empty(caplog):
         result = list(adapter.fetch())
 
     assert result == []
+    assert adapter.fetch_errors == ["RequestException"]
 
 
 def test_api_failure_status_falls_back_and_returns_empty(caplog):
@@ -255,7 +253,6 @@ from src.adapters import ADAPTER_REGISTRY
 
 
 def test_adapter_registered():
-    from src.adapters.eightfold_playwright import EightfoldPlaywrightAdapter
     assert "eightfold_playwright" in ADAPTER_REGISTRY
     assert ADAPTER_REGISTRY["eightfold_playwright"] is EightfoldPlaywrightAdapter
 
@@ -263,10 +260,6 @@ def test_adapter_registered():
 # ---------------------------------------------------------------------------
 # Two-tier auth tests
 # ---------------------------------------------------------------------------
-
-import json as _json_mod
-
-_FIXTURE = FIXTURE_PATH  # reuse existing fixture path alias
 
 _SESSION_V3 = BrowserSessionContext(
     cookies={"PHPSESSID": "test-session"},
@@ -286,23 +279,14 @@ _SESSION_V3 = BrowserSessionContext(
 
 
 def _make_adapter_v3(session=None, browser_available=True):
-    http = MagicMock(spec=HTTPClient)
-    browser = MagicMock(spec=BrowserClient)
-    browser.available = browser_available
-    browser.bootstrap_session.return_value = session or _SESSION_V3
-    return EightfoldPlaywrightAdapter(
-        company="Snowflake",
-        config=_CONFIG,
-        http=http,
-        browser=browser,
-    )
+    return _make_adapter(browser_available=browser_available, session=session or _SESSION_V3)
 
 
 class TestTwoTierAuth:
     def test_httpClient_relay_success_uses_captured_headers(self):
         """If intercepted headers work, HTTPClient is used for all pages."""
         adapter = _make_adapter_v3()
-        payload = _json_mod.loads(_FIXTURE.read_text())
+        payload = json.loads(FIXTURE_PATH.read_text())
         adapter.http.get.return_value = _mock_response(payload)
 
         jobs = list(adapter.fetch())
@@ -315,7 +299,7 @@ class TestTwoTierAuth:
     def test_httpClient_401_switches_to_evaluate_fetch(self):
         """HTTP 401 triggers fallback to page.evaluate_fetch."""
         adapter = _make_adapter_v3()
-        payload = _json_mod.loads(_FIXTURE.read_text())
+        payload = json.loads(FIXTURE_PATH.read_text())
 
         # First call returns 401, evaluate_fetch returns good data
         adapter.http.get.return_value = _mock_response({}, status=401)
@@ -328,7 +312,7 @@ class TestTwoTierAuth:
 
     def test_httpClient_403_switches_to_evaluate_fetch(self):
         adapter = _make_adapter_v3()
-        payload = _json_mod.loads(_FIXTURE.read_text())
+        payload = json.loads(FIXTURE_PATH.read_text())
 
         adapter.http.get.return_value = _mock_response({}, status=403)
         adapter.browser.evaluate_fetch.return_value = payload
@@ -341,7 +325,7 @@ class TestTwoTierAuth:
     def test_errormsg_in_response_switches_to_evaluate_fetch(self):
         """JSON errorMsg triggers fallback."""
         adapter = _make_adapter_v3()
-        payload = _json_mod.loads(_FIXTURE.read_text())
+        payload = json.loads(FIXTURE_PATH.read_text())
 
         auth_error = {"status": "failure", "errorMsg": "Tenant not identified"}
         adapter.http.get.return_value = _mock_response(auth_error)
@@ -354,9 +338,8 @@ class TestTwoTierAuth:
 
     def test_captured_first_response_skips_first_httpClient_call(self):
         """Page-1 from captured_first_response — HTTPClient is not called."""
-        from src.adapters.eightfold import _LIMIT
-        fixture_data = _json_mod.loads(_FIXTURE.read_text())
-        first_resp_json = _json_mod.dumps(fixture_data)
+        fixture_data = json.loads(FIXTURE_PATH.read_text())
+        first_resp_json = json.dumps(fixture_data)
 
         session_with_capture = BrowserSessionContext(
             cookies=_SESSION_V3.cookies,
@@ -382,7 +365,27 @@ class TestTwoTierAuth:
         jobs = list(adapter.fetch())
 
         assert jobs == []
+        assert adapter.fetch_errors == ["RuntimeError"]
         adapter.browser.capture_debug_artifacts.assert_called_once()
+
+    def test_fetch_failure_branches_record_fetch_errors(self):
+        auth_fail = _make_adapter_v3()
+        auth_fail.http.get.return_value = _mock_response({}, status=401)
+        auth_fail.browser.evaluate_fetch.return_value = {"status": "failure", "errorMsg": "bad session"}
+        assert list(auth_fail.fetch()) == []
+        assert auth_fail.fetch_errors == ["AUTH_FAILURE"]
+
+        http_fail = _make_adapter_v3()
+        http_fail.http.get.return_value = _mock_response({}, status=500)
+        assert list(http_fail.fetch()) == []
+        assert http_fail.fetch_errors == ["HTTP 500"]
+
+        json_fail = _make_adapter_v3()
+        bad_resp = _mock_response({}, status=200)
+        bad_resp.json.side_effect = ValueError("invalid json")
+        json_fail.http.get.return_value = bad_resp
+        assert list(json_fail.fetch()) == []
+        assert json_fail.fetch_errors == ["ValueError"]
 
     def test_no_captured_headers_falls_through_to_session_headers(self):
         """If captured_request_headers is empty, fall back to session.headers."""
@@ -395,7 +398,7 @@ class TestTwoTierAuth:
             captured_first_response=None,
         )
         adapter = _make_adapter_v3(session=session_no_capture)
-        payload = _json_mod.loads(_FIXTURE.read_text())
+        payload = json.loads(FIXTURE_PATH.read_text())
         adapter.http.get.return_value = _mock_response(payload)
 
         jobs = list(adapter.fetch())
@@ -404,3 +407,120 @@ class TestTwoTierAuth:
         call_kwargs = adapter.http.get.call_args[1]
         # Should use session.headers when captured_request_headers is empty
         assert call_kwargs.get("headers") == _SESSION_V3.headers
+
+    def test_auth_failure_in_captured_first_response_falls_through(self):
+        fixture_data = json.loads(FIXTURE_PATH.read_text())
+        session_auth_fail = BrowserSessionContext(
+            cookies=_SESSION_V3.cookies,
+            headers=_SESSION_V3.headers,
+            final_url=_SESSION_V3.final_url,
+            captured_urls=_SESSION_V3.captured_urls,
+            captured_request_headers=_SESSION_V3.captured_request_headers,
+            captured_first_response=json.dumps({"status": "failure", "errorMsg": "Tenant not identified", "data": None}),
+        )
+        adapter = _make_adapter_v3(session=session_auth_fail)
+        adapter.http.get.return_value = _mock_response(fixture_data)
+
+        jobs = list(adapter.fetch())
+
+        adapter.http.get.assert_called_once()
+        assert len(jobs) == 2
+
+    def test_missing_count_on_full_page_continues_pagination(self):
+        from src.adapters.eightfold import _LIMIT
+        page1 = {
+            "status": "success",
+            "data": {
+                "positions": [
+                    {"id": str(i), "name": f"Role {i}", "location": "Austin, TX", "canonicalPositionUrl": f"https://x.com/{i}"}
+                    for i in range(_LIMIT)
+                ],
+            },
+        }
+        page2 = {
+            "status": "success",
+            "data": {
+                "positions": [
+                    {"id": "last", "name": "Last Role", "location": "Austin, TX", "canonicalPositionUrl": "https://x.com/last"},
+                ],
+            },
+        }
+        session_with_capture = BrowserSessionContext(
+            cookies=_SESSION_V3.cookies,
+            headers=_SESSION_V3.headers,
+            final_url=_SESSION_V3.final_url,
+            captured_urls=_SESSION_V3.captured_urls,
+            captured_request_headers=_SESSION_V3.captured_request_headers,
+            captured_first_response=json.dumps(page1),
+        )
+        adapter = _make_adapter_v3(session=session_with_capture)
+        adapter.http.get.return_value = _mock_response(page2)
+
+        jobs = list(adapter.fetch())
+
+        assert adapter.http.get.call_count == 1
+        assert len(jobs) == _LIMIT + 1
+
+    def test_step3_missing_count_on_full_page_continues_pagination(self):
+        from src.adapters.eightfold import _LIMIT
+        page1 = {
+            "status": "success",
+            "data": {
+                "positions": [
+                    {"id": str(i), "name": f"Role {i}", "location": "Austin, TX", "canonicalPositionUrl": f"https://x.com/{i}"}
+                    for i in range(_LIMIT)
+                ],
+            },
+        }
+        page2 = {
+            "status": "success",
+            "data": {
+                "positions": [
+                    {"id": "last", "name": "Last Role", "location": "Austin, TX", "canonicalPositionUrl": "https://x.com/last"},
+                ],
+            },
+        }
+        adapter = _make_adapter_v3()
+        adapter.http.get.side_effect = [_mock_response(page1), _mock_response(page2)]
+
+        jobs = list(adapter.fetch())
+
+        assert adapter.http.get.call_count == 2
+        assert len(jobs) == _LIMIT + 1
+
+    def test_missing_browser_and_bootstrap_failure_record_fetch_errors(self):
+        http = MagicMock(spec=HTTPClient)
+        no_browser = EightfoldPlaywrightAdapter("Snowflake", _CONFIG, http, browser=None)
+        assert list(no_browser.fetch()) == []
+        assert no_browser.fetch_errors
+
+        adapter = _make_adapter()
+        adapter.browser.bootstrap_session.side_effect = RuntimeError("timeout")
+        assert list(adapter.fetch()) == []
+        assert adapter.fetch_errors
+
+    def test_non_dict_positions_skipped_in_step2_and_step3(self):
+        bad_and_good = {
+            "status": "success",
+            "data": {
+                "count": 2,
+                "positions": [
+                    "bad",
+                    {"id": "ok", "name": "Valid Role", "location": "Austin, TX", "canonicalPositionUrl": "https://x.com/ok"},
+                ],
+            },
+        }
+        session_with_capture = BrowserSessionContext(
+            cookies=_SESSION_V3.cookies,
+            headers=_SESSION_V3.headers,
+            final_url=_SESSION_V3.final_url,
+            captured_urls=_SESSION_V3.captured_urls,
+            captured_request_headers=_SESSION_V3.captured_request_headers,
+            captured_first_response=json.dumps(bad_and_good),
+        )
+        adapter_step2 = _make_adapter_v3(session=session_with_capture)
+        assert len(list(adapter_step2.fetch())) == 1
+
+        adapter_step3 = _make_adapter_v3()
+        adapter_step3.http.get.return_value = _mock_response(bad_and_good)
+        assert len(list(adapter_step3.fetch())) == 1

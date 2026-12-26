@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -23,7 +23,7 @@ from src.adapters import ADAPTER_REGISTRY, browser_required
 from src.adapters.ashby import AshbyAdapter
 from src.adapters.greenhouse import GreenhouseAdapter
 from src.adapters.public_board import (
-    PublicBoardError, description, format_pay, listing_rows, pay_range,
+    PublicBoardError, description, pay_range,
     public_https_url, timestamp, validate_public_board_config,
 )
 from src.config import Config, load_config, validate_config
@@ -503,7 +503,7 @@ def test_scanner_only_paces_boards_that_dispatched_requests(tmp_path):
 
 @responses.activate
 def test_source_facts_survive_review_queue_reclassification():
-    from src.storage import _empty_state, record_review_job, clean_review_queue
+    from src.storage import _empty_state, record_review_job
     d=payload('ashby');d['jobs'][0].pop('descriptionPlain');d['jobs'][0]['employmentType']='PartTime'
     j=first_job('ashby',d)
     state=_empty_state();record_review_job(state,j,['needs_review'],datetime.now(timezone.utc))
@@ -513,7 +513,7 @@ def test_source_facts_survive_review_queue_reclassification():
 
 
 @responses.activate
-def test_verify_cli_receipt_no_state_or_webhook_side_effects(tmp_path,monkeypatch):
+def test_verify_cli_receipt_no_state_or_webhook_side_effects(tmp_path):
     from scripts.verify_public_boards import main
     manifest=tmp_path/'manifest.yaml'
     manifest.write_text(yaml.safe_dump({'companies':[

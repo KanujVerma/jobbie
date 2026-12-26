@@ -138,7 +138,7 @@ def main() -> None:
         # Validate evaluate_fetch (must run inside the 'with' block)
         # ------------------------------------------------------------------
         print("\n[2/3] Testing evaluate_fetch (page 2 / next offset) ...")
-        api_url, eval_fetch_ok = _test_evaluate_fetch(browser, session)
+        _, eval_fetch_ok = _test_evaluate_fetch(browser, session)
 
     # Context closed
     print("\n[3/3] Fixtures ready. Reading for inspection ...")

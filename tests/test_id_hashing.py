@@ -1,6 +1,4 @@
 """Tests for make_job_id and normalize_for_hash in src/filtering.py."""
-import pytest
-
 from src.filtering import make_job_id, normalize_for_hash
 
 
@@ -51,11 +49,6 @@ class TestMakeJobId:
         b = make_job_id("Acme", "workday", "Software Engineer", "San Francisco")
         assert a == b
 
-    def test_same_title_location_company_platform_same_hash(self):
-        a = make_job_id("Acme", "workday", "Software Engineer", "San Francisco")
-        b = make_job_id("Acme", "workday", "Software Engineer", "San Francisco")
-        assert a == b
-
     def test_different_titles_different_hash(self):
         a = make_job_id("Acme", "workday", "Software Engineer", "San Francisco")
         b = make_job_id("Acme", "workday", "Data Scientist", "San Francisco")
@@ -78,5 +71,4 @@ class TestMakeJobId:
     def test_official_id_empty_string_uses_hash(self):
         """Empty string is falsy — should use hash path."""
         result = make_job_id("X", "y", "Title", "Loc", official_id="")
-        # Empty string is falsy, so hash path is used
         assert len(result) == 16

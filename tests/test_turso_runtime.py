@@ -116,7 +116,7 @@ def test_remote_selection_never_falls_back_when_credential_or_stop_attestation_m
 
 def test_scanner_uses_selected_turso_store_and_preserves_delivery_history(tmp_path, monkeypatch):
     from tests.test_database_screening_integration import prepare
-    main, source, original, item, sender, args, _, old_store, session, gate = prepare(tmp_path, monkeypatch)
+    main, source, original, _, sender, args, _, old_store, session, gate = prepare(tmp_path, monkeypatch)
     old_store.db.close()
     path = tmp_path / 'runtime.db'
     db = sqlite3.connect(path, isolation_level=None)
@@ -193,8 +193,26 @@ def test_remote_entry_loads_environment_before_selecting_database(tmp_path, monk
     assert main.do_run(args) == 0
 
 
-def test_real_remote_entry_constructs_screening_and_reuses_cache(tmp_path, monkeypatch):
+def _set_screening_env(monkeypatch, *, profile_file=None, profile_json=None, profile_version='v1'):
     from cryptography.fernet import Fernet
+    if profile_file is not None:
+        monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_FILE', str(profile_file))
+    else:
+        monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_FILE', raising=False)
+    if profile_json is not None:
+        monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_JSON', profile_json)
+    else:
+        monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_JSON', raising=False)
+    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', profile_version)
+    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
+    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
+    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
+    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+
+
+def test_real_remote_entry_constructs_screening_and_reuses_cache(tmp_path, monkeypatch):
     from tests.test_delivery_uncertainty import setup_run
     from tests.test_screening_providers import Response, jev_payload
     from unittest.mock import MagicMock
@@ -208,15 +226,7 @@ def test_real_remote_entry_constructs_screening_and_reuses_cache(tmp_path, monke
     monkeypatch.setattr(libsql, 'connect', lambda **_: native_connect(str(path), isolation_level=None))
     token = tmp_path / 'token'; token.write_text('synthetic-secret'); token.chmod(0o600)
     profile = tmp_path / 'profile.json'; profile.write_text(json.dumps({'skills': ['synthetic']})); profile.chmod(0o600)
-    monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_JSON', raising=False)
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_FILE', str(profile))
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
-    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
-    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
-    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
-    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    _set_screening_env(monkeypatch, profile_file=profile)
     session = MagicMock(); session.post.return_value = Response(200, jev_payload())
     monkeypatch.setattr(providers.requests, 'Session', lambda: session)
     args.command = 'run'; args.database_turso_url = 'libsql://example.turso.io'
@@ -236,7 +246,6 @@ def test_real_remote_entry_constructs_screening_and_reuses_cache(tmp_path, monke
 @pytest.mark.parametrize('authorization', ['compatible', 'incompatible', 'unknown'])
 def test_configured_profile_routes_authorization_through_scanner(tmp_path, monkeypatch, authorization):
     """Fictional inputs and mocked provider; this does not validate model quality."""
-    from cryptography.fernet import Fernet
     from unittest.mock import MagicMock
     from tests.test_delivery_uncertainty import setup_run
     from tests.test_screening_providers import Response, jev_payload
@@ -255,15 +264,7 @@ def test_configured_profile_routes_authorization_through_scanner(tmp_path, monke
     profile = tmp_path / 'profile.json'
     profile.write_text(json.dumps({'work_authorization_summary': marker, 'skills': ['fictional']}))
     profile.chmod(0o600)
-    monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_JSON', raising=False)
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_FILE', str(profile))
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'test-v1')
-    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
-    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
-    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
-    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    _set_screening_env(monkeypatch, profile_file=profile, profile_version='test-v1')
     for name in ('OPENAI_API_KEY', 'JOBBIE_OPENAI_REASONING_VALIDATED'):
         monkeypatch.delenv(name, raising=False)
     body = jev_payload()
@@ -299,22 +300,12 @@ def test_configured_profile_routes_authorization_through_scanner(tmp_path, monke
     assert marker not in json.dumps(saved)
 
 
-@pytest.mark.parametrize('setting', ['JOBBIE_JEV_VALIDATED'])
-def test_screening_configuration_requires_explicit_provider_checks(tmp_path, monkeypatch, setting):
-    from cryptography.fernet import Fernet
+def test_screening_configuration_requires_explicit_provider_checks(tmp_path, monkeypatch):
     from src.screening_runtime import configured_screening
     profile = tmp_path / 'profile.json'; profile.write_text(json.dumps({'skills': ['synthetic']})); profile.chmod(0o600)
-    monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_JSON', raising=False)
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_FILE', str(profile))
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
-    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
-    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
-    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
-    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    _set_screening_env(monkeypatch, profile_file=profile)
     monkeypatch.delenv('JOBBIE_OPENAI_BUDGET_VERIFIED', raising=False)
-    monkeypatch.setenv(setting, 'false')
+    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'false')
     with pytest.raises(ValueError, match='no verified screening provider'): configured_screening()
 
 
@@ -324,52 +315,25 @@ def test_screening_configuration_requires_explicit_provider_checks(tmp_path, mon
     ('{"unapproved_private_field":"synthetic"}', 0o600, 'invalid screening profile'),
 ])
 def test_screening_rejects_unsafe_or_invalid_profile_before_provider_use(tmp_path, monkeypatch, contents, mode, error):
-    from cryptography.fernet import Fernet
     from src.screening_runtime import configured_screening
     import src.screening_providers as providers
     profile = tmp_path / 'profile.json'; profile.write_text(contents); profile.chmod(mode)
-    monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_JSON', raising=False)
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_FILE', str(profile))
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
-    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
-    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
-    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
-    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    _set_screening_env(monkeypatch, profile_file=profile)
     monkeypatch.setattr(providers.requests, 'Session', lambda: pytest.fail('provider session must not be created'))
     with pytest.raises(ValueError, match=error): configured_screening()
 
 
 def test_screening_accepts_private_hosted_profile_from_environment(monkeypatch):
-    from cryptography.fernet import Fernet
     from src.screening_runtime import configured_screening
-    monkeypatch.delenv('JOBBIE_SCREENING_PROFILE_FILE', raising=False)
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_JSON', json.dumps({'skills': ['synthetic']}))
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
-    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
-    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
-    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
-    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    _set_screening_env(monkeypatch, profile_json=json.dumps({'skills': ['synthetic']}))
     gate = configured_screening()
     assert gate.profile == {'skills': ['synthetic']}
 
 
 def test_screening_rejects_ambiguous_profile_sources(tmp_path, monkeypatch):
-    from cryptography.fernet import Fernet
     from src.screening_runtime import configured_screening
     profile = tmp_path / 'profile.json'; profile.write_text(json.dumps({'skills': ['synthetic']})); profile.chmod(0o600)
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_FILE', str(profile))
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_JSON', json.dumps({'skills': ['other']}))
-    monkeypatch.setenv('JOBBIE_SCREENING_PROFILE_VERSION', 'v1')
-    monkeypatch.setenv('JOBBIE_SCREENING_CACHE_KEY', Fernet.generate_key().decode())
-    monkeypatch.setenv('JEV_API_KEY', 'synthetic-jev')
-    monkeypatch.setenv('JOBBIE_JEV_BUDGET_VERIFIED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED', 'true')
-    monkeypatch.setenv('JOBBIE_JEV_VALIDATED_POLICY', 'screening-v4')
-    monkeypatch.setenv('JOBBIE_JEV_MIN_CONFIDENCE', '0.5')
+    _set_screening_env(monkeypatch, profile_file=profile, profile_json=json.dumps({'skills': ['other']}))
     with pytest.raises(ValueError, match='private screening configuration missing'): configured_screening()
 
 
@@ -461,7 +425,7 @@ def test_import_command_migrates_frozen_history_and_keeps_lock(tmp_path, monkeyp
     store.acquire(); store.release(); db.close()
 
 
-def test_import_recovery_refuses_changed_history_and_retains_lock(tmp_path, monkeypatch, capsys):
+def test_import_recovery_refuses_changed_history_and_retains_lock(tmp_path, monkeypatch):
     import main
     source = tmp_path / 'legacy.json'; source.write_text(json.dumps({'version': 2, 'companies': {}}))
     path = tmp_path / 'empty.db'; sqlite3.connect(path).close()

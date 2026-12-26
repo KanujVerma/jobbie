@@ -2,7 +2,6 @@
 import json
 import shutil
 from datetime import datetime,timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 from cryptography.fernet import Fernet
@@ -70,7 +69,6 @@ def test_synthetic_transport_cycle_proves_stage_gates_and_keeps_legacy(tmp_path,
 
 
 def test_audit_recent_window_is_independent_of_more_than_1000_retained_runs(tmp_path,monkeypatch):
-    import base64
     from datetime import timedelta
     import src.catalogue_operations as operations
     from src.catalogue_checkpoint import seal

@@ -1,5 +1,4 @@
 """Durability and bounded writes for individual job-history changes."""
-import json
 import sqlite3
 
 import pytest

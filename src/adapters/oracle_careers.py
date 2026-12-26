@@ -141,12 +141,6 @@ class OracleAdapter(BaseAdapter):
 
             try:
                 resp = self.http.get(url, params=params)
-            except requests.HTTPError as exc:
-                logger.error(
-                    "Oracle HCM API HTTP error at offset %d: %s", offset, exc
-                )
-                self.record_fetch_error(exc)
-                return
             except requests.RequestException as exc:
                 logger.error(
                     "Oracle HCM API request failed at offset %d: %s", offset, exc

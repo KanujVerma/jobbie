@@ -216,10 +216,9 @@ def test_rollback_failure_poisons_writer_and_keeps_lock(tmp_path):
         DatabaseState(sqlite3.connect(path)).acquire()
 
 
-def test_scanner_database_dry_run_saves_only_provider_safety_state(tmp_path, monkeypatch):
+def _setup_database_dry_run(tmp_path, monkeypatch, *, response=None, side_effect=None):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
-    import requests
     import main
     from src.config import Config
     from src.http import HTTPClient
@@ -229,29 +228,37 @@ def test_scanner_database_dry_run_saves_only_provider_safety_state(tmp_path, mon
     before = _empty_state()
     source.write_text(json.dumps(before))
     original = source.read_bytes()
-    path = tmp_path / 'dry.sqlite'
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(tmp_path / 'dry.sqlite')
     migrate(db, source)
     DatabaseState.initialize(db)
     store = DatabaseState(db)
     cfg = Config(defaults={'state_path': str(source), 'request_delay_seconds': [0, 0]},
                  filters={}, companies=[{'name': 'Acme', 'adapter': 'stub', 'config': {}}])
-    response = requests.Response()
-    response.status_code = 429
-    response.url = 'https://example.test/jobs'
-    response.headers['Retry-After'] = '3600'
     client = HTTPClient('test', max_retries=0)
-    client.session.request = MagicMock(return_value=response)
+    client.session.request = MagicMock(return_value=response, side_effect=side_effect)
+
     class Adapter:
         def __init__(self, name, config, http, **kwargs): self.http = http
         def fetch(self):
             self.http.get('https://example.test/jobs')
             return []
+
     monkeypatch.setattr(main, 'load_config', lambda _: cfg)
     monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
     monkeypatch.setattr(main, 'HTTPClient', lambda **_: client)
     monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
-    args = SimpleNamespace(config='unused', dry_run=True)
+    return main, store, client, source, before, original, SimpleNamespace(config='unused', dry_run=True)
+
+
+def test_scanner_database_dry_run_saves_only_provider_safety_state(tmp_path, monkeypatch):
+    import requests
+    response = requests.Response()
+    response.status_code = 429
+    response.url = 'https://example.test/jobs'
+    response.headers['Retry-After'] = '3600'
+    main, store, client, source, before, original, args = _setup_database_dry_run(
+        tmp_path, monkeypatch, response=response
+    )
     main.do_run(args, database=store)
     after, _ = store.load()
     assert after.pop('provider_rate_limit_until')['example.test'] > 0
@@ -305,33 +312,9 @@ def test_scanner_ambiguous_database_commit_stops_delivery_and_retains_lock(
 
 
 def test_scanner_database_dry_run_interruption_keeps_provider_blocker(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-    import main
-    from src.config import Config
-    from src.http import HTTPClient
-    from src.storage import _empty_state
-    source = tmp_path / 'legacy.json'
-    source.write_text(json.dumps(_empty_state()))
-    path = tmp_path / 'dry.sqlite'
-    db = sqlite3.connect(path)
-    migrate(db, source)
-    DatabaseState.initialize(db)
-    store = DatabaseState(db)
-    cfg = Config(defaults={'state_path': str(source), 'request_delay_seconds': [0, 0]},
-                 filters={}, companies=[{'name': 'Acme', 'adapter': 'stub', 'config': {}}])
-    client = HTTPClient('test', max_retries=0)
-    client.session.request = MagicMock(side_effect=SystemExit('simulated interruption'))
-    class Adapter:
-        def __init__(self, name, config, http, **kwargs): self.http = http
-        def fetch(self):
-            self.http.get('https://example.test/jobs')
-            return []
-    monkeypatch.setattr(main, 'load_config', lambda _: cfg)
-    monkeypatch.setattr(main, 'ADAPTER_REGISTRY', {'stub': Adapter})
-    monkeypatch.setattr(main, 'HTTPClient', lambda **_: client)
-    monkeypatch.delenv('DISCORD_WEBHOOK_URL', raising=False)
-    args = SimpleNamespace(config='unused', dry_run=True)
+    main, store, client, _, _, _, args = _setup_database_dry_run(
+        tmp_path, monkeypatch, side_effect=SystemExit('simulated interruption')
+    )
     with pytest.raises(SystemExit):
         main.do_run(args, database=store)
     assert store.load()[0]['provider_requests_pending'] == {'example.test': True}

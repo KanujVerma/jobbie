@@ -148,11 +148,6 @@ def _word_in_text(word: str, text: str) -> bool:
     return bool(re.search(pattern, text))
 
 
-def _phrase_in_text(phrase: str, text: str) -> bool:
-    """Case-insensitive substring check for phrases (multi-word ok)."""
-    return phrase in text
-
-
 # ---------------------------------------------------------------------------
 # Filter functions
 # ---------------------------------------------------------------------------
@@ -169,6 +164,17 @@ def filter_freshness(job: Job, filters: dict) -> FilterResult:
     if age_hours >= float(freshness_hours):
         return FilterResult(False, f"stale: {age_hours:.0f}h old (limit {freshness_hours}h)")
     return FilterResult(True, f"fresh: {age_hours:.0f}h old")
+
+
+_US_COUNTRY_SIGNALS = ("united states", "u.s.a.", "u.s.a", "usa", "u.s.")
+
+
+def _match_us_country_signal(text: str) -> str | None:
+    """Return the matched US country marker using alphabetic word boundaries."""
+    for us_signal in _US_COUNTRY_SIGNALS:
+        if re.search(r"(?<![a-z])" + re.escape(us_signal) + r"(?![a-z])", text):
+            return us_signal
+    return None
 
 
 def _check_single_location(loc_str: str) -> tuple[bool | None, str]:
@@ -202,9 +208,9 @@ def _check_single_location(loc_str: str) -> tuple[bool | None, str]:
             return False, f"non-US country code: {last3.upper()}"
 
     # Step 3: Explicit US country signals & US Remote (check before ambiguous foreign city names like Dublin, CA or Paris, TX)
-    for us_signal in ("united states", "usa", "u.s."):
-        if us_signal in loc_lower:
-            return True, f"US confirmed: {us_signal}"
+    us_signal = _match_us_country_signal(loc_lower)
+    if us_signal is not None:
+        return True, f"US confirmed: {us_signal}"
 
     if re.search(r"\b(?:us remote|remote - us|remote \(us\)|remote, united states|remote, us|united states remote|us only)\b", loc_lower):
         return True, "US Remote confirmed"
@@ -256,7 +262,7 @@ def _check_single_location(loc_str: str) -> tuple[bool | None, str]:
         # Ambiguous 2-letter English words ('in', 'or', 'me', 'ok')
         if code.lower() in {"in", "or", "me", "ok"}:
             if re.search(r"(?<![a-zA-Z])" + re.escape(code) + r"(?![a-zA-Z])", loc_clean) or re.search(
-                r"(?:,\s*|-\s*)" + re.escape(code.lower()) + r"(?![a-zA-Z])", loc_lower
+                r",\s*" + re.escape(code.lower()) + r"(?![a-zA-Z])", loc_lower
             ):
                 return True, f"US state code: {code}"
         else:
@@ -286,11 +292,13 @@ def filter_location(job: Job, filters: dict) -> FilterResult:
     Parses multi-location postings (joined by ';') individually so that a legitimate
     US option is never suppressed just because the same posting also lists non-US offices.
     """
-    location_lower = (job.location or "").lower()
-    raw = job.raw_text.lower() if job.raw_text else ""
+    location_raw = job.location or ""
+    location_lower = location_raw.lower()
+    raw_original = job.raw_text or ""
+    raw = raw_original.lower()
     combined = f"{location_lower} {raw}"
 
-    sub_locations = [s.strip() for s in location_lower.split(";") if s.strip()]
+    sub_locations = [s.strip() for s in location_raw.split(";") if s.strip()]
 
     if sub_locations:
         us_reason = None
@@ -309,9 +317,9 @@ def filter_location(job: Job, filters: dict) -> FilterResult:
             return FilterResult(False, non_us_reason)
         if non_us_reason and not us_reason:
             # Check if raw text provides a US signal
-            for us_signal in ("united states", "usa", "u.s."):
-                if us_signal in combined:
-                    return FilterResult(True, f"US confirmed: {us_signal}")
+            us_signal = _match_us_country_signal(combined)
+            if us_signal is not None:
+                return FilterResult(True, f"US confirmed: {us_signal}")
             return FilterResult(False, non_us_reason)
 
     # Check non-US signals across combined text if no sublocations found
@@ -322,9 +330,9 @@ def filter_location(job: Job, filters: dict) -> FilterResult:
                 return FilterResult(False, f"non-US location: {signal}")
 
     # Explicit US signals (never treat bare 'remote' as confirmed US!)
-    for us_signal in ("united states", "usa", "u.s."):
-        if us_signal in combined:
-            return FilterResult(True, f"US confirmed: {us_signal}")
+    us_signal = _match_us_country_signal(combined)
+    if us_signal is not None:
+        return FilterResult(True, f"US confirmed: {us_signal}")
 
     if re.search(r"\b(?:us remote|remote - us|remote \(us\)|remote, united states|remote, us|united states remote|us only)\b", combined):
         return FilterResult(True, "US Remote confirmed")
@@ -348,9 +356,17 @@ def filter_location(job: Job, filters: dict) -> FilterResult:
 
     # US state codes
     for code in US_STATE_CODES:
-        pattern = r"(?<![a-zA-Z])" + re.escape(code) + r"(?![a-zA-Z])"
-        if re.search(pattern, location_lower, re.IGNORECASE) or re.search(pattern, raw, re.IGNORECASE):
-            return FilterResult(True, f"US state code: {code}")
+        if code.lower() in {"in", "or", "me", "ok"}:
+            if (
+                re.search(r"(?<![a-zA-Z])" + re.escape(code) + r"(?![a-zA-Z])", location_raw)
+                or re.search(r",\s*" + re.escape(code.lower()) + r"(?![a-zA-Z])", location_lower)
+                or re.search(r"(?:,\s*|\s+-\s*)" + re.escape(code) + r"(?![a-zA-Z])", raw_original)
+            ):
+                return FilterResult(True, f"US state code: {code}")
+        else:
+            pattern = r"(?<![a-zA-Z])" + re.escape(code) + r"(?![a-zA-Z])"
+            if re.search(pattern, location_lower, re.IGNORECASE) or re.search(pattern, raw, re.IGNORECASE):
+                return FilterResult(True, f"US state code: {code}")
 
     # US tech cities
     for city in US_TECH_CITIES:
@@ -384,7 +400,7 @@ def filter_exclude(job: Job, filters: dict) -> FilterResult:
 
     for kw in filters.get("exclude_unless_intern", []):
         if _word_in_text(kw.lower(), raw):
-            has_early = any(_phrase_in_text(ek, raw) for ek in early_career_kws)
+            has_early = any(ek in raw for ek in early_career_kws)
             has_tech = (
                 any(_word_in_text(tk, raw) for tk in strong_kws)
                 or any(_word_in_text(tk, title_corpus) for tk in title_kws)
@@ -440,7 +456,7 @@ def filter_per_company_override(
     if source_config.get("require_early_career"):
         raw = job.raw_text.lower() if job.raw_text else ""
         early_career_kws = [k.lower() for k in filters.get("early_career_keywords", [])]
-        has_early = any(_phrase_in_text(ek, raw) for ek in early_career_kws)
+        has_early = any(ek in raw for ek in early_career_kws)
         if not has_early and job.role_type != "internship":
             return FilterResult(False, "per-source early-career required")
 
@@ -485,7 +501,7 @@ def label_job(job: Job, filters: dict, location_ambiguous: bool) -> Job:
     technical_kws = [k.lower() for k in filters.get("technical_role_keywords", [])]
     matched = []
     for kw in early_career_kws + technical_kws:
-        if _phrase_in_text(kw, raw) and kw not in matched:
+        if kw in raw and kw not in matched:
             matched.append(kw)
 
     # Return new frozen Job with updated fields
@@ -554,7 +570,7 @@ def _apply_new_grad_filter_pipeline(
         role_type = "new-grad"
     elif verdict.career_level in ("entry_level", "junior"):
         role_type = "entry-level"
-    elif role_type == "unknown":
+    elif role_type in ("unknown", "internship"):
         role_type = "new-grad"
 
     labelled = dataclasses.replace(labelled, role_type=role_type, verdict=verdict)
@@ -632,12 +648,6 @@ def apply_filter_pipeline(
     if filters.get("mode") == "new_grad_full_time":
         return _apply_new_grad_filter_pipeline(job, filters, source_config)
     return _apply_legacy_filter_pipeline(job, filters, source_config)
-
-
-def classify_job_eligibility(job: Job, filters: dict | None = None):
-    """Helper to classify eligibility directly."""
-    from src.eligibility import classify_eligibility
-    return classify_eligibility(job, filters)
 
 
 # ---------------------------------------------------------------------------

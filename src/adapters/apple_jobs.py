@@ -120,7 +120,7 @@ class AppleJobsAdapter(BaseAdapter):
         max_pages: int,
     ) -> Iterator[Job]:
         try:
-            from bs4 import BeautifulSoup  # type: ignore
+            from bs4 import BeautifulSoup
         except ImportError:
             logger.error(
                 "Apple Jobs adapter requires beautifulsoup4. "
@@ -129,45 +129,44 @@ class AppleJobsAdapter(BaseAdapter):
             self.record_fetch_error("Apple Jobs parser unavailable")
             return
 
-        location_param = locations[0] if locations else "united-states-USA"
+        for location_param in (locations or ["united-states-USA"]):
+            for page in range(1, max_pages + 1):
+                params: dict[str, Any] = {
+                    "location": location_param,
+                    "page": page,
+                }
+                if team:
+                    params["team"] = team
 
-        for page in range(1, max_pages + 1):
-            params: dict[str, Any] = {
-                "location": location_param,
-                "page": page,
-            }
-            if team:
-                params["team"] = team
+                try:
+                    resp = self.http.get(search_url, params=params)
+                except requests.RequestException as exc:
+                    logger.warning(
+                        "Apple Jobs '%s' request failed on page %d (%s): %s",
+                        source_kind, page, location_param, exc,
+                    )
+                    self.record_fetch_error(exc)
+                    break
 
-            try:
-                resp = self.http.get(search_url, params=params)
-            except requests.RequestException as exc:
-                logger.warning(
-                    "Apple Jobs '%s' request failed on page %d: %s",
-                    source_kind, page, exc,
+                soup = BeautifulSoup(resp.text, "html.parser")
+                rows = soup.find_all(
+                    "div",
+                    class_=lambda c: c and "job-list-item" in c,
                 )
-                self.record_fetch_error(exc)
-                return
 
-            soup = BeautifulSoup(resp.text, "html.parser")
-            rows = soup.find_all(
-                "div",
-                class_=lambda c: c and "job-list-item" in c,
-            )
+                if not rows:
+                    break
 
-            if not rows:
-                break
+                for row in rows:
+                    job = self._parse_row(row, role_type, seen_ids)
+                    if job is not None:
+                        yield job
 
-            for row in rows:
-                job = self._parse_row(row, role_type, seen_ids)
-                if job is not None:
-                    yield job
-
-            if page < max_pages:
-                self.http.polite_delay(0.3, 0.7)
-        else:
-            # A nonempty final page, or no page budget, cannot prove exhaustion.
-            self.record_fetch_error(f"Apple Jobs {source_kind} page cap reached; scan incomplete")
+                if page < max_pages:
+                    self.http.polite_delay(0.3, 0.7)
+            else:
+                # INVARIANT: nonempty final page or zero budget cannot prove exhaustion (tests/test_apple_adapter.py)
+                self.record_fetch_error(f"Apple Jobs {source_kind} page cap reached; scan incomplete")
 
     def _parse_row(
         self,

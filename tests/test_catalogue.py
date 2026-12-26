@@ -304,7 +304,7 @@ def test_changed_lead_facts_clear_prior_confirmation(cat):
     assert cat.leads()[0]['official_job_id'] is None
 
 
-def test_provider_id_missing_never_merges_identical_titles_with_distinct_urls(cat):
+def test_provider_id_missing_never_merges_identical_titles_with_distinct_urls():
     from hypothesis import given,settings,strategies as st
     # Separate DB per example avoids leaking committed examples into this fixture.
     import tempfile

@@ -9,8 +9,6 @@ import types
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 import main as m
 from src.config import Config
 from src.models import Job
@@ -205,8 +203,6 @@ class TestCrossCompanyDuplicateAlerts:
     SHARED_URL = "https://apply.careers.microsoft.com/careers/job/1970393556867858"
 
     def _adapter_yielding(self, company_label: str, platform: str, url: str):
-        outer = self
-
         class _Adapter:
             def __init__(self, name, cfg, http, browser=None):
                 self.name = name

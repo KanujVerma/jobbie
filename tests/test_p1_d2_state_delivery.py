@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
@@ -8,19 +9,93 @@ import requests
 
 from src.models import Job
 from src.filtering import apply_filter_pipeline
+from src.freshness import assess_freshness, observe_scan, source_key
 from src.adapters.lever import LeverAdapter
 from src.http import HTTPClient
 from src.storage import (
     _empty_state,
-    migrate_state,
     is_backfill_pending,
     mark_backfill_completed,
     get_backfill_candidates,
     is_url_alerted,
-    record_alerted_url,
     POLICY_VERSION,
 )
 from main import do_run
+
+
+def _write_salesforce_harness(
+    tmp_path,
+    *,
+    state: dict | None = None,
+    first_run_days_ago: float = 1.0,
+    dry_run: bool = False,
+    company_filter: str | None = "Salesforce",
+    rerun_backfill: bool = False,
+    include_apple: bool = False,
+    stale_after_hours: int | None = None,
+    seed_baseline: bool = False,
+):
+    state_file = tmp_path / "seen_jobs.json"
+    config_file = tmp_path / "companies.yaml"
+    defaults = [
+        "defaults:",
+        "  schedule_minutes: 15",
+        f"  state_path: {state_file}",
+        "  max_alerts_per_run: 25",
+    ]
+    if stale_after_hours is not None:
+        defaults.append(f"  adapter_stale_after_hours: {stale_after_hours}")
+    companies = []
+    if include_apple:
+        companies.append(
+            "  - name: Apple\n"
+            "    adapter: workday\n"
+            "    enabled: true\n"
+            "    config:\n"
+            "      domain: apple.wd12.myworkdayjobs.com\n"
+            "      path: External_Career_Site"
+        )
+    sf_cfg = {
+        "name": "Salesforce",
+        "adapter": "workday",
+        "enabled": True,
+        "config": {
+            "domain": "salesforce.wd12.myworkdayjobs.com",
+            "path": "External_Career_Site",
+        },
+    }
+    companies.append(
+        "  - name: Salesforce\n"
+        "    adapter: workday\n"
+        "    enabled: true\n"
+        "    config:\n"
+        "      domain: salesforce.wd12.myworkdayjobs.com\n"
+        "      path: External_Career_Site"
+    )
+    config_file.write_text(
+        "\n".join(defaults)
+        + "\nfilters:\n  mode: new_grad_full_time\n  freshness_hours: 48\ncompanies:\n"
+        + "\n".join(companies)
+        + "\n"
+    )
+    now = datetime.now(timezone.utc)
+    if state is None:
+        state = _empty_state()
+        state["first_run_completed_at"] = (now - timedelta(days=first_run_days_ago)).isoformat()
+    if seed_baseline:
+        before = now - timedelta(minutes=15)
+        observe_scan(state, source_key(sf_cfg), [], before, before, complete=True)
+    state_file.write_text(json.dumps(state))
+    args = MagicMock(
+        config=str(config_file),
+        dry_run=dry_run,
+        verbose=False,
+        company=company_filter,
+        firehose_first_run=False,
+        summary_first_run=False,
+        rerun_backfill=rerun_backfill,
+    )
+    return now, state_file, args
 
 def _make_dummy_job(jid: str, posted_days_ago: float, company: str = "Apple", now: datetime | None = None) -> Job:
     ref = now or datetime.now(timezone.utc)
@@ -72,197 +147,43 @@ class TestConfirmedDeliveryInvariant:
     """Requirement: Never mark jobs alerted unless delivery is confirmed."""
 
     def test_missing_credentials_does_not_mark_alerted(self, tmp_path):
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-
-        # Config with one company
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
-        )
-
-        now = datetime.now(timezone.utc)
-        state = _empty_state()
-        # Mark first run complete so alerts would normally trigger
-        state["first_run_completed_at"] = (now - timedelta(days=1)).isoformat()
-        import json
-        state_file.write_text(json.dumps(state))
-
+        now, state_file, args = _write_salesforce_harness(tmp_path, seed_baseline=True)
         mock_job = _make_dummy_job("job_fresh", posted_days_ago=0.5, company="Salesforce", now=now)
 
-        # Mock adapter to return mock_job, but NO webhook url in environment
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=False,
-            verbose=False,
-            company="Salesforce",
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=False,
-        )
-
         with patch.dict(os.environ, {}, clear=True), \
+             patch("src.adapters.workday.WorkdayAdapter.complete_scan_evidence", True), \
              patch("src.adapters.workday.WorkdayAdapter.fetch", return_value=[mock_job]):
             rc = do_run(args)
             assert rc == 0
 
-        # Read back saved state
         reloaded = json.loads(state_file.read_text())
+        assert assess_freshness(reloaded, mock_job, datetime.now(timezone.utc)).fresh is True
         seen_entry = reloaded["companies"]["Salesforce"]["seen_jobs"][mock_job.id]
-        # Crucial invariant: alerted MUST be False because notifier was None (no credentials)
         assert seen_entry["alerted"] is False
         assert not is_url_alerted(mock_job.url, reloaded)
 
     def test_failed_send_does_not_mark_alerted(self, tmp_path):
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
-        )
-        now = datetime.now(timezone.utc)
-        state = _empty_state()
-        state["first_run_completed_at"] = (now - timedelta(days=1)).isoformat()
-        import json
-        state_file.write_text(json.dumps(state))
-
+        now, state_file, args = _write_salesforce_harness(tmp_path, seed_baseline=True)
         mock_job = _make_dummy_job("job_fresh_fail", posted_days_ago=0.5, company="Salesforce", now=now)
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=False,
-            verbose=False,
-            company="Salesforce",
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=False,
-        )
 
-        # Mock notifier to fail (return False)
         with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/mock"}), \
+             patch("src.adapters.workday.WorkdayAdapter.complete_scan_evidence", True), \
              patch("src.adapters.workday.WorkdayAdapter.fetch", return_value=[mock_job]), \
-             patch("src.notifier.Notifier.send_job_alert", return_value=False):
+             patch("src.notifier.Notifier.send_job_alert", return_value=False) as mock_send_alert:
             rc = do_run(args)
             assert rc == 0
+            mock_send_alert.assert_called_once()
 
         reloaded = json.loads(state_file.read_text())
         seen_entry = reloaded["companies"]["Salesforce"]["seen_jobs"][mock_job.id]
-        # Alert was unconfirmed -> must stay False
         assert seen_entry["alerted"] is False
         assert not is_url_alerted(mock_job.url, reloaded)
 
 
 class TestBackfillDeliveryAndRerun:
-    """Requirement: Backfill summary delivery confirmation and safe rerunnability."""
-
-    def test_backfill_delivery_failure_leaves_backfill_pending(self, tmp_path):
-        import json
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
-        )
-        now = datetime.now(timezone.utc)
-        state = _empty_state()
-        state["first_run_completed_at"] = (now - timedelta(days=2)).isoformat()
-        # Backfill pending
-        state["migrations"] = {
-            POLICY_VERSION: {
-                "started_at": (now - timedelta(days=1)).isoformat(),
-                "completed_at": None,
-                "backfill_completed": False,
-            }
-        }
-        state["policy_version"] = POLICY_VERSION
-        state_file.write_text(json.dumps(state))
-
-        mock_job = _make_dummy_job("job_bf_fail", posted_days_ago=4.0, company="Salesforce", now=now)
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=False,
-            verbose=False,
-            company="Salesforce",
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=False,
-        )
-
-        # Webhook set, but send_summary fails
-        with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/mock"}), \
-             patch("src.adapters.workday.WorkdayAdapter.fetch", return_value=[mock_job]), \
-             patch("src.notifier.Notifier.send_summary", return_value=False):
-            rc = do_run(args)
-            assert rc == 0
-
-        reloaded = json.loads(state_file.read_text())
-        # Backfill must still be pending!
-        assert is_backfill_pending(reloaded, POLICY_VERSION) is True
-        assert not is_url_alerted(mock_job.url, reloaded)
+    """Requirement: Historical backfill is never sent or acknowledged by do_run."""
 
     def test_historical_backfill_remains_unsent_and_unacknowledged(self, tmp_path):
-        import json
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
-        )
         now = datetime.now(timezone.utc)
         state = _empty_state()
         state["first_run_completed_at"] = (now - timedelta(days=2)).isoformat()
@@ -274,24 +195,16 @@ companies:
             }
         }
         state["policy_version"] = POLICY_VERSION
-        state_file.write_text(json.dumps(state))
+        now, state_file, args = _write_salesforce_harness(tmp_path, state=state)
 
         mock_job = _make_dummy_job("job_bf_success", posted_days_ago=4.0, company="Salesforce", now=now)
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=False,
-            verbose=False,
-            company="Salesforce",
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=False,
-        )
 
         with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/mock"}), \
              patch("src.adapters.workday.WorkdayAdapter.fetch", return_value=[mock_job]), \
-             patch("src.notifier.Notifier.send_summary", return_value=True):
+             patch("src.notifier.Notifier.send_summary", return_value=True) as mock_send_summary:
             rc = do_run(args)
             assert rc == 0
+            mock_send_summary.assert_not_called()
 
         reloaded = json.loads(state_file.read_text())
         assert is_backfill_pending(reloaded, POLICY_VERSION) is True
@@ -299,45 +212,14 @@ companies:
         assert mock_job.id in reloaded['review_queue']
 
     def test_rerun_flag_does_not_send_historical_backfill(self, tmp_path):
-        import json
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
-        )
         now = datetime.now(timezone.utc)
         state = _empty_state()
         state["first_run_completed_at"] = (now - timedelta(days=2)).isoformat()
-        # Backfill was previously marked completed
         mark_backfill_completed(state, POLICY_VERSION)
         assert is_backfill_pending(state, POLICY_VERSION) is False
-        state_file.write_text(json.dumps(state))
+        now, _, args = _write_salesforce_harness(tmp_path, state=state, rerun_backfill=True)
 
         mock_job = _make_dummy_job("job_rerun", posted_days_ago=3.0, company="Salesforce", now=now)
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=False,
-            verbose=False,
-            company="Salesforce",
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=True,  # Forced rerun
-        )
 
         with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/mock"}), \
              patch("src.adapters.workday.WorkdayAdapter.fetch", return_value=[mock_job]), \
@@ -360,34 +242,6 @@ class TestPlaidLeverErrorClassification:
         assert "404" in str(exc_info.value)
 
     def test_failing_adapter_triggers_stale_source_notification(self, tmp_path):
-        import json
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-  adapter_stale_after_hours: 48
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Apple
-    adapter: workday
-    enabled: true
-    config:
-      domain: apple.wd12.myworkdayjobs.com
-      path: External_Career_Site
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
-        )
         now = datetime.now(timezone.utc)
         state = _empty_state()
         state["first_run_completed_at"] = (now - timedelta(days=5)).isoformat()
@@ -401,16 +255,12 @@ companies:
                 "alerted": False,
             },
         }
-        state_file.write_text(json.dumps(state))
-
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=False,
-            verbose=False,
-            company=None,
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=False,
+        _, state_file, args = _write_salesforce_harness(
+            tmp_path,
+            state=state,
+            company_filter=None,
+            include_apple=True,
+            stale_after_hours=48,
         )
 
         def mock_fetch(self):
@@ -443,27 +293,6 @@ class TestBackfillSeparationFromIndividualAlerts:
     """Requirement: Historical postings (48-168h) must NOT trigger individual alerts or exhaust the per-run alert cap."""
 
     def test_historical_postings_kept_out_of_individual_alerts(self, tmp_path):
-        import json
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
-        )
         now = datetime.now(timezone.utc)
         state = _empty_state()
         state["first_run_completed_at"] = (now - timedelta(days=2)).isoformat()
@@ -475,20 +304,10 @@ companies:
             }
         }
         state["policy_version"] = POLICY_VERSION
-        state_file.write_text(json.dumps(state))
+        now, state_file, args = _write_salesforce_harness(tmp_path, state=state)
 
         job_fresh = _make_dummy_job("fresh_role", posted_days_ago=0.5, company="Salesforce", now=now)
         job_historical = _make_dummy_job("hist_role", posted_days_ago=4.5, company="Salesforce", now=now)
-
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=False,
-            verbose=False,
-            company="Salesforce",
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=False,
-        )
 
         with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/mock"}), \
              patch("src.adapters.workday.WorkdayAdapter.fetch", return_value=[job_fresh, job_historical]), \
@@ -590,31 +409,9 @@ class TestReviewQueuePreservation:
         assert len(state["review_queue"]) == 0
 
     def test_stale_review_job_preserved_on_refetch(self, tmp_path):
-        import json
-        state_file = tmp_path / "seen_jobs.json"
-        config_file = tmp_path / "companies.yaml"
-        config_file.write_text(
-            """
-defaults:
-  schedule_minutes: 15
-  state_path: """ + str(state_file) + """
-  max_alerts_per_run: 25
-filters:
-  mode: new_grad_full_time
-  freshness_hours: 48
-companies:
-  - name: Salesforce
-    adapter: workday
-    enabled: true
-    config:
-      domain: salesforce.wd12.myworkdayjobs.com
-      path: External_Career_Site
-"""
-        )
         now = datetime.now(timezone.utc)
         state = _empty_state()
         state["first_run_completed_at"] = (now - timedelta(days=5)).isoformat()
-        # Pre-seed a review job that is already in review_queue
         jid = "salesforce::swe_ambig"
         state["review_queue"][jid] = {
             "company": "Salesforce",
@@ -624,7 +421,7 @@ companies:
             "first_seen": (now - timedelta(days=3)).isoformat(),
             "last_seen": (now - timedelta(days=3)).isoformat(),
         }
-        state_file.write_text(json.dumps(state))
+        now, state_file, args = _write_salesforce_harness(tmp_path, state=state)
 
         # Re-fetch the same job, now 3 days old (> 48 hours freshness threshold)
         mock_job = Job(
@@ -642,16 +439,6 @@ companies:
             role_type="unknown",
             priority="normal",
             matched_keywords=(),
-        )
-
-        args = MagicMock(
-            config=str(config_file),
-            dry_run=False,
-            verbose=False,
-            company="Salesforce",
-            firehose_first_run=False,
-            summary_first_run=False,
-            rerun_backfill=False,
         )
 
         with patch.dict(os.environ, {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/mock"}), \

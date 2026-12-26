@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock
 
 import pytest
 import requests
@@ -83,26 +83,19 @@ def test_screening_detail_rejects_wrong_inactive_or_missing_posting(payload):
     assert adapter.enrich_for_screening(job) is None
 
 
-# ---------------------------------------------------------------------------
-# Fixture
-# ---------------------------------------------------------------------------
-
 def test_fixture_file_exists():
     assert FIXTURE_PATH.exists(), f"Fixture missing: {FIXTURE_PATH}"
 
 
-# ---------------------------------------------------------------------------
-# Field mapping
-# ---------------------------------------------------------------------------
-
-def test_field_mapping():
+def _fetch_fixture_single_page() -> list[Job]:
     adapter = _make_adapter()
     fixture = json.loads(FIXTURE_PATH.read_text())
-    # Fixture has totalFound=150 but only 2 items in content; make it self-contained.
-    fixture_single_page = dict(fixture, totalFound=2)
-    adapter.http.get.return_value = _mock_response(fixture_single_page)
+    adapter.http.get.return_value = _mock_response(dict(fixture, totalFound=2))
+    return list(adapter.fetch())
 
-    jobs = list(adapter.fetch())
+
+def test_field_mapping():
+    jobs = _fetch_fixture_single_page()
 
     assert len(jobs) == 2
     first: Job = jobs[0]
@@ -113,48 +106,13 @@ def test_field_mapping():
     assert first.url == "https://jobs.smartrecruiters.com/WesternDigital/744000125027538"
 
 
-def test_url_is_job_posting_not_api():
-    """URL must point to the apply page, not the internal API endpoint."""
-    adapter = _make_adapter()
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    fixture_single_page = dict(fixture, totalFound=2)
-    adapter.http.get.return_value = _mock_response(fixture_single_page)
-
-    jobs = list(adapter.fetch())
-    assert jobs[0].url == "https://jobs.smartrecruiters.com/WesternDigital/744000125027538"
-
-
-def test_source_platform_is_smartrecruiters():
-    adapter = _make_adapter()
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    fixture_single_page = dict(fixture, totalFound=2)
-    adapter.http.get.return_value = _mock_response(fixture_single_page)
-
-    for job in adapter.fetch():
-        assert job.source_platform == "smartrecruiters"
-
-
 def test_official_id_in_job_id():
-    adapter = _make_adapter()
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    fixture_single_page = dict(fixture, totalFound=2)
-    adapter.http.get.return_value = _mock_response(fixture_single_page)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_fixture_single_page()
     assert jobs[0].id == "western_digital::smartrecruiters::744000125027538"
 
 
-# ---------------------------------------------------------------------------
-# Location assembly
-# ---------------------------------------------------------------------------
-
 def test_location_assembled_from_city_region_country():
-    adapter = _make_adapter()
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    fixture_single_page = dict(fixture, totalFound=2)
-    adapter.http.get.return_value = _mock_response(fixture_single_page)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_fixture_single_page()
     assert jobs[0].location == "San Jose, California, US"
 
 
@@ -178,27 +136,12 @@ def test_location_skips_none_parts():
 
 def test_empty_department_returns_none():
     """department: {} (empty dict) should map to None."""
-    adapter = _make_adapter()
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    fixture_single_page = dict(fixture, totalFound=2)
-    adapter.http.get.return_value = _mock_response(fixture_single_page)
-
-    jobs = list(adapter.fetch())
-    # Second item has department: {}
+    jobs = _fetch_fixture_single_page()
     assert jobs[1].department is None
 
 
-# ---------------------------------------------------------------------------
-# posted_at from releasedDate
-# ---------------------------------------------------------------------------
-
 def test_released_date_parsed():
-    adapter = _make_adapter()
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    fixture_single_page = dict(fixture, totalFound=2)
-    adapter.http.get.return_value = _mock_response(fixture_single_page)
-
-    jobs = list(adapter.fetch())
+    jobs = _fetch_fixture_single_page()
     expected = datetime(2025, 1, 15, 0, 0, 0, tzinfo=timezone.utc)
     assert jobs[0].posted_at == expected
     assert jobs[0].posted_at_kind == 'last_published'
@@ -217,17 +160,8 @@ def test_date_without_explicit_timezone_is_not_an_instant(value):
         assert item.source_posted_date == value
 
 
-# ---------------------------------------------------------------------------
-# raw_text lowercased
-# ---------------------------------------------------------------------------
-
 def test_raw_text_lowercased():
-    adapter = _make_adapter()
-    fixture = json.loads(FIXTURE_PATH.read_text())
-    fixture_single_page = dict(fixture, totalFound=2)
-    adapter.http.get.return_value = _mock_response(fixture_single_page)
-
-    for job in adapter.fetch():
+    for job in _fetch_fixture_single_page():
         assert job.raw_text == job.raw_text.lower()
 
 
@@ -319,10 +253,6 @@ def test_pagination_page1_params():
     )
 
 
-# ---------------------------------------------------------------------------
-# HTTP error on page 2 → yields first 100, stops cleanly
-# ---------------------------------------------------------------------------
-
 def test_http_error_page2_yields_first_page():
     adapter = _make_adapter()
 
@@ -335,10 +265,6 @@ def test_http_error_page2_yields_first_page():
     jobs = list(adapter.fetch())  # must not raise
     assert len(jobs) == 100
 
-
-# ---------------------------------------------------------------------------
-# HTTP error on page 1 → yields nothing
-# ---------------------------------------------------------------------------
 
 def test_http_error_page1_yields_nothing():
     adapter = _make_adapter()

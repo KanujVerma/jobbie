@@ -169,15 +169,25 @@ def test_changing_jev_threshold_reconsiders_a_previously_deferred_result():
     assert session.post.call_count == 2
 
 
-def test_deferred_jev_result_can_be_reconsidered_when_its_validation_is_withdrawn():
-    from src.screening_providers import Screeners
-    from tests.test_screening_providers import Response, jev_payload, openai_payload
+def _ambiguous_work_auth_jev():
+    from tests.test_screening_providers import jev_payload
     body = jev_payload()
     body['answers']['work_authorization'].update(
         choice='unknown', confidence=0.7,
         probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
+    return body
+
+
+def _reasoned_response():
+    return {'status': 'completed', 'model': 'gpt-6.2-sol', 'output': [
+        {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(choices())}]}]}
+
+
+def test_deferred_jev_result_can_be_reconsidered_when_its_validation_is_withdrawn():
+    from src.screening_providers import Screeners
+    from tests.test_screening_providers import Response, openai_payload
     session = MagicMock()
-    session.post.side_effect = [Response(200, body), Response(200, openai_payload())]
+    session.post.side_effect = [Response(200, _ambiguous_work_auth_jev()), Response(200, openai_payload())]
     first = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5)
     later = ScreeningConfig(jev_token='j', jev_validated=False,
                             openai_token='o', openai_budget_verified=True, decisions_validated=True,
@@ -190,14 +200,8 @@ def test_deferred_jev_result_can_be_reconsidered_when_its_validation_is_withdraw
 
 def test_reasoning_can_be_enabled_later_without_repeating_jev():
     from src.screening_providers import Screeners
-    from tests.test_screening_providers import Response, jev_payload
-    body = jev_payload()
-    body['answers']['work_authorization'].update(
-        choice='unknown', confidence=0.7,
-        probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
-    reasoned = {'status': 'completed', 'model': 'gpt-6.2-sol', 'output': [
-        {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(choices())}]}]}
-    session = MagicMock(); session.post.side_effect = [Response(200, body), Response(200, reasoned)]
+    from tests.test_screening_providers import Response
+    session = MagicMock(); session.post.side_effect = [Response(200, _ambiguous_work_auth_jev()), Response(200, _reasoned_response())]
     first = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5)
     later = ScreeningConfig(jev_token='j', jev_validated=True, jev_min_confidence=0.5,
                             openai_token='o', openai_budget_verified=True, reasoning_validated=True, reasoning_credential_version='verified-v1')
@@ -211,13 +215,8 @@ def test_reasoning_can_be_enabled_later_without_repeating_jev():
 @pytest.mark.parametrize('status', [401, 403])
 def test_corrected_reasoning_credential_retries_without_repeating_jev(status):
     from src.screening_providers import Screeners
-    from tests.test_screening_providers import Response, jev_payload
-    body = jev_payload()
-    body['answers']['work_authorization'].update(choice='unknown', confidence=0.7,
-        probabilities={'compatible': 0.2, 'incompatible': 0.1, 'unknown': 0.7})
-    reasoned = {'status': 'completed', 'model': 'gpt-6.2-sol', 'output': [
-        {'type': 'message', 'content': [{'type': 'output_text', 'text': json.dumps(choices())}]}]}
-    session = MagicMock(); session.post.side_effect = [Response(200, body), Response(status), Response(200, reasoned)]
+    from tests.test_screening_providers import Response
+    session = MagicMock(); session.post.side_effect = [Response(200, _ambiguous_work_auth_jev()), Response(status), Response(200, _reasoned_response())]
     def config(token, version):
         return ScreeningConfig(jev_token='jev-private', jev_validated=True,
                                jev_min_confidence=0.5, openai_token=token,

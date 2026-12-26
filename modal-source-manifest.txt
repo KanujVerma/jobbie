@@ -20,7 +20,6 @@ adapters/workday.py
 atomic_state_prototype.py
 auto_discovery.py
 automatic_research.py
-backfill.py
 browser.py
 catalogue.py
 catalogue_checkpoint.py

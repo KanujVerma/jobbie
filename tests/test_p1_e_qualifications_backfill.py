@@ -1,20 +1,13 @@
-"""Phase 1E: bachelor's-path eligibility and lossless bounded backfill."""
+"""Phase 1E: bachelor's-path eligibility and experience requirements."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from src.backfill import deliver_backfill_batch
 from src.eligibility import classify_eligibility
 from src.experience import assess_experience_requirements
 from src.models import Job
-from src.storage import (
-    POLICY_VERSION,
-    _empty_state,
-    is_backfill_pending,
-    is_url_alerted,
-)
 
 
 NOW = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
@@ -150,131 +143,6 @@ def test_job_eligibility_does_not_take_shortest_experience_clause(title, require
     assert verdict.status == expected, f"{verdict.reasons}: {verdict.evidence_spans}"
 
 
-class FakeSender:
-    def __init__(self, outcomes: list[bool | Exception] | None = None):
-        self.outcomes = list(outcomes or [])
-        self.payloads: list[tuple[str, str]] = []
-
-    def send_summary(self, title: str, description: str) -> bool:
-        self.payloads.append((title, description))
-        outcome = self.outcomes.pop(0) if self.outcomes else True
-        if isinstance(outcome, Exception):
-            raise outcome
-        return bool(outcome)
-
-
-def make_state(jobs: list[Job]) -> dict:
-    state = _empty_state()
-    state["migrations"][POLICY_VERSION] = {"backfill_completed": False}
-    state["companies"]["Intel"] = {
-        "seen_jobs": {
-            job.id: {
-                "first_seen": NOW.isoformat(),
-                "last_seen": NOW.isoformat(),
-                "alerted": False,
-            }
-            for job in jobs
-        }
-    }
-    return state
-
-
-def test_25_backfill_opportunities_are_all_displayed_in_three_bounded_batches():
-    jobs = [make_job(i) for i in range(25)]
-    state = make_state(jobs)
-    sender = FakeSender()
-    for expected_sent, expected_pending, expected_done in [
-        (10, 15, False), (10, 5, False), (5, 0, True)
-    ]:
-        before = len(state["alerted_urls"])
-        result = deliver_backfill_batch(jobs, state, sender, now=NOW)
-        assert (result.delivered, result.remaining, result.completed) == (
-            expected_sent, expected_pending, expected_done
-        )
-        assert len(state["alerted_urls"]) - before == expected_sent
-        assert is_backfill_pending(state) is not expected_done
-
-    assert len(sender.payloads) == 3
-    all_delivered_urls = " ".join(body for _, body in sender.payloads)
-    for job in jobs:
-        assert sum(1 for line in all_delivered_urls.splitlines() if line.strip() == job.url) == 1
-        assert is_url_alerted(job.url, state)
-        assert state["companies"]["Intel"]["seen_jobs"][job.id]["alerted"] is True
-    assert len(sender.payloads[0][1]) < 4096
-
-
-def test_failed_first_batch_acks_nothing_and_retry_is_idempotent():
-    jobs = [make_job(i) for i in range(12)]
-    state = make_state(jobs)
-    sender = FakeSender([False, True, True])
-    failure = deliver_backfill_batch(jobs, state, sender, now=NOW)
-    assert failure.delivered == 0
-    assert failure.remaining == 12
-    assert is_backfill_pending(state)
-    assert len(state["alerted_urls"]) == 0
-
-    first_success = deliver_backfill_batch(jobs, state, sender, now=NOW)
-    assert first_success.delivered == 10
-    assert first_success.remaining == 2
-    assert len(state["alerted_urls"]) == 10
-    last = deliver_backfill_batch(jobs, state, sender, now=NOW)
-    assert last.delivered == 2 and last.completed
-    assert len(state["alerted_urls"]) == 12
-
-
-def test_missing_notifier_and_exception_do_not_ack_any_jobs():
-    jobs = [make_job(1)]
-    state = make_state(jobs)
-    assert not deliver_backfill_batch(jobs, state, None, now=NOW).attempted
-    assert not state["alerted_urls"]
-    sender = FakeSender([TimeoutError("transport uncertain")])
-    res = deliver_backfill_batch(jobs, state, sender, now=NOW)
-    assert res.attempted and not res.completed and res.delivered == 0
-    assert not state["alerted_urls"]
-
-
-def test_non_url_or_unrenderable_first_job_is_not_acknowledged():
-    jobs = [make_job(1, url="https://example.com/" + "a" * 4000)]
-    state = make_state(jobs)
-    sender = FakeSender()
-    res = deliver_backfill_batch(jobs, state, sender, now=NOW)
-    assert not res.attempted
-    assert not state["alerted_urls"] and not sender.payloads
-    assert is_backfill_pending(state)
-
-
-def test_no_candidates_completes_backfill_without_sending():
-    state = make_state([])
-    sender = FakeSender()
-    res = deliver_backfill_batch([], state, sender, now=NOW)
-    assert res.completed and res.delivered == 0 and res.remaining == 0
-    assert not sender.payloads
-
-
-def test_repeated_job_urls_cannot_generate_duplicate_backfill_items():
-    original = make_job(1)
-    duplicate = make_job(2, url=original.url + "?utm_source=test")
-    state = make_state([original, duplicate])
-    sender = FakeSender()
-    result = deliver_backfill_batch([original, duplicate], state, sender, now=NOW)
-    assert result.delivered == 1 and result.completed
-    assert sender.payloads[0][1].count(original.url) == 1
-
-
-def test_malformed_url_is_skipped_without_blocking_valid_candidates():
-    invalid = make_job(1, url="javascript:alert(1)")
-    valid = make_job(2)
-    state = make_state([invalid, valid])
-    sender = FakeSender()
-    outcome = deliver_backfill_batch([invalid, valid], state, sender, now=NOW)
-    assert outcome.delivered == 1 and outcome.remaining == 1
-    assert not outcome.completed
-    assert is_url_alerted(valid.url, state)
-    assert not is_url_alerted(invalid.url, state)
-    assert valid.url in sender.payloads[0][1]
-    assert "javascript:" not in sender.payloads[0][1]
-
-
 @pytest.mark.parametrize(
     "description, years, ambiguous",
     [
@@ -353,20 +221,6 @@ def test_fractional_three_point_five_years_is_review_not_eligible():
     )
     assert verdict.status == "needs_review"
     assert "EXPERIENCE_EXCEEDS_RANGE" in verdict.reasons
-
-
-def test_bad_bracketed_url_does_not_abort_or_block_valid_job():
-    broken = make_job(85, url="https://[invalid/jobs")
-    good = make_job(86)
-    jobs = [broken, good]
-    state = make_state(jobs)
-    sender = FakeSender()
-    result = deliver_backfill_batch(jobs, state, sender, now=NOW)
-    assert result.delivered == 1 and result.remaining == 1
-    assert not result.completed
-    assert not is_url_alerted(broken.url, state)
-    assert is_url_alerted(good.url, state)
-    assert good.url in sender.payloads[0][1]
 
 
 def test_two_point_five_year_required_minimum_is_review_not_eligible():
@@ -507,3 +361,14 @@ def test_only_preferred_header_does_not_pick_up_company_history_preamble():
     assessment = assess_experience_requirements(raw)
     assert assessment.minimum_years is None
     assert not assessment.ambiguous
+
+
+@pytest.mark.parametrize("months, expected_years", [(48, 4.0), (60, 5.0)])
+def test_months_over_40_converted_before_sanity_cap(months, expected_years):
+    raw = f"Minimum Qualifications: {months} months of software engineering experience."
+    assessment = assess_experience_requirements(raw)
+    assert assessment.minimum_years == expected_years
+    assert not assessment.ambiguous
+    assert classify_eligibility(
+        make_job(97, title="Software Engineer, New Grad", description=raw)
+    ).status == "excluded"

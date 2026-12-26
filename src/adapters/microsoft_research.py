@@ -48,7 +48,8 @@ from datetime import datetime, timezone
 
 import requests
 
-from src.adapters.base import BaseAdapter
+from src.adapters.base import BaseAdapter, parse_timestamp_utc
+from src.adapters.eightfold import _strip_html
 from src.filtering import make_job_id
 from src.models import Job
 
@@ -69,30 +70,9 @@ _INTERNSHIP_SLUG = "internship"
 _MAX_PAGES = 10
 
 
-def _strip_html(html: str) -> str:
-    """Strip tags and decode entities. Excerpts end in a literal '[&hellip;]'."""
-    from bs4 import BeautifulSoup
-    return BeautifulSoup(html, "html.parser").get_text(separator=" ").strip()
-
-
 def _parse_iso(ts: str | None) -> datetime | None:
-    """Parse an ISO-8601 timestamp. datePublished carries an offset, not a Z.
-
-    Always returns an aware datetime. A naive one would reach filter_freshness,
-    which subtracts it from an aware now() — TypeError — and main.py runs the
-    filter pipeline outside any try/except, so a single naive timestamp would
-    abort the run for every remaining company and state would never be saved.
-    smartrecruiters.py guards the same way.
-    """
-    if not ts:
-        return None
-    try:
-        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
+    """Parse an ISO-8601 timestamp into a UTC-aware datetime."""
+    return parse_timestamp_utc(ts, numeric_divisor=None)
 
 
 def _names(terms: object) -> list[str]:

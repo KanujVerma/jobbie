@@ -60,7 +60,7 @@ from datetime import datetime, timezone
 
 import requests
 
-from src.adapters.base import BaseAdapter
+from src.adapters.base import BaseAdapter, parse_timestamp_utc
 from src.filtering import make_job_id
 from src.models import Job
 
@@ -77,13 +77,8 @@ def _strip_html(html: str) -> str:
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
-    """Parse ISO8601 timestamp to UTC datetime."""
-    if not ts:
-        return None
-    try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
-        return None
+    """Parse ISO8601 timestamp to UTC-aware datetime."""
+    return parse_timestamp_utc(ts, numeric_divisor=None)
 
 
 class EightfoldAdapter(BaseAdapter):
@@ -120,6 +115,7 @@ class EightfoldAdapter(BaseAdapter):
                     "EightfoldAdapter[%s]: request failed at offset=%d url=%s: %s",
                     self.company, offset, url, exc,
                 )
+                self.record_fetch_error(exc)
                 return
 
             if not resp.ok:
@@ -127,6 +123,7 @@ class EightfoldAdapter(BaseAdapter):
                     "EightfoldAdapter[%s]: HTTP %d at offset=%d url=%s",
                     self.company, resp.status_code, offset, url,
                 )
+                self.record_fetch_error(f"HTTP {resp.status_code}")
                 return
 
             try:
@@ -136,6 +133,7 @@ class EightfoldAdapter(BaseAdapter):
                     "EightfoldAdapter[%s]: JSON parse error at offset=%d: %s",
                     self.company, offset, exc,
                 )
+                self.record_fetch_error(exc)
                 return
 
             # Handle Eightfold failure status
@@ -148,15 +146,15 @@ class EightfoldAdapter(BaseAdapter):
                     payload.get("errorMsg", "unknown"),
                     url,
                 )
+                self.record_fetch_error("API_FAILURE")
                 return
 
             # Positions may be at top level or nested under "data"
             data = payload.get("data") or payload
             positions = data.get("positions", [])
-            count = data.get("count", len(positions))
-
-            if total is None:
-                total = count
+            raw_count = data.get("count")
+            if total is None and isinstance(raw_count, int) and not isinstance(raw_count, bool):
+                total = raw_count
 
             if not positions:
                 break
@@ -169,54 +167,59 @@ class EightfoldAdapter(BaseAdapter):
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "EightfoldAdapter[%s]: skipping position %s: %s",
-                        self.company, pos.get("id"), exc,
+                        self.company, pos.get("id") if isinstance(pos, dict) else "?", exc,
                     )
 
             offset += _LIMIT
-            if total is not None and offset >= total:
+            if (total is not None and offset >= total) or (total is None and len(positions) < _LIMIT):
                 break
 
             self.http.polite_delay(1.0, 2.0)
 
     def _parse(self, pos: dict, detected_at: datetime) -> Job | None:
-        official_id = str(pos.get("id") or "").strip()
-        title = (pos.get("name") or "").strip()
-        if not title:
-            return None
+        return parse_eightfold_position(pos, self.company, self.source_platform, detected_at)
 
-        location = (pos.get("location") or "Not specified").strip()
-        department = (pos.get("department") or "").strip() or None
-        job_url = (pos.get("canonicalPositionUrl") or "").strip()
 
-        posted_at = _parse_iso(pos.get("t_create"))
+def parse_eightfold_position(
+    pos: dict,
+    company: str,
+    source_platform: str,
+    detected_at: datetime,
+) -> Job | None:
+    """Parse one Eightfold position dict into a Job. Returns None if title is missing."""
+    official_id = str(pos.get("id") or "").strip()
+    title = (pos.get("name") or "").strip()
+    if not title:
+        return None
 
-        raw_desc = _strip_html(pos.get("description") or "")[:_DESCRIPTION_MAX]
+    location = (pos.get("location") or "Not specified").strip()
+    department = (pos.get("department") or "").strip() or None
+    job_url = (pos.get("canonicalPositionUrl") or "").strip()
+    posted_at = _parse_iso(pos.get("t_create"))
+    raw_desc = _strip_html(pos.get("description") or "")[:_DESCRIPTION_MAX]
+    raw_text = " ".join(filter(None, [title, location, department, raw_desc])).lower()
 
-        raw_text = " ".join(
-            filter(None, [title, location, department, raw_desc])
-        ).lower()
+    job_id = make_job_id(
+        company=company,
+        source_platform=source_platform,
+        title=title,
+        location=location,
+        official_id=official_id if official_id else None,
+    )
 
-        job_id = make_job_id(
-            company=self.company,
-            source_platform=self.source_platform,
-            title=title,
-            location=location,
-            official_id=official_id if official_id else None,
-        )
-
-        return Job(
-            id=job_id,
-            company=self.company,
-            title=title,
-            location=location,
-            department=department,
-            category=None,
-            url=job_url,
-            source_platform=self.source_platform,
-            posted_at=posted_at,
-            detected_at=detected_at,
-            raw_text=raw_text,
-            role_type="unknown",
-            priority="normal",
-            matched_keywords=(),
-        )
+    return Job(
+        id=job_id,
+        company=company,
+        title=title,
+        location=location,
+        department=department,
+        category=None,
+        url=job_url,
+        source_platform=source_platform,
+        posted_at=posted_at,
+        detected_at=detected_at,
+        raw_text=raw_text,
+        role_type="unknown",
+        priority="normal",
+        matched_keywords=(),
+    )

@@ -1,5 +1,4 @@
 """Retain every logical observation without copying unchanged row metadata each poll."""
-from dataclasses import replace
 from datetime import datetime,timedelta,timezone
 import pytest
 from src.catalogue import Catalogue

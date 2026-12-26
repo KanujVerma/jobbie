@@ -2,8 +2,6 @@ from collections.abc import Iterable, Mapping
 
 from src.adapters.base import BaseAdapter
 
-# Registry populated by each adapter module when imported.
-# Phase 1: empty. Phase 2+ adds entries.
 ADAPTER_REGISTRY: dict[str, type[BaseAdapter]] = {}
 
 from src.adapters.workday import WorkdayAdapter  # noqa: E402

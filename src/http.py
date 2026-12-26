@@ -297,8 +297,6 @@ class HTTPClient:
                 and not any(header.lower() in {"authorization", "cookie"}
                             for header in (kwargs.get("headers") or {}))):
             return self._get_listing(url, host, allow_not_modified, kwargs)
-        last_exc: Exception | None = None
-        last_resp: requests.Response | None = None
 
         for attempt in range(self.max_retries + 1):
             try:
@@ -318,7 +316,6 @@ class HTTPClient:
                     self._finish_provider_request(host.lower())
                     raise requests.HTTPError("Provider redirect requires explicit configuration", response=resp)
                 if resp.status_code >= 500 or resp.status_code == 429:
-                    last_resp = resp
                     delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
                     if resp.status_code == 429:
                         if workday:
@@ -358,15 +355,12 @@ class HTTPClient:
                     return resp
             except requests.HTTPError:
                 raise
-            except requests.RequestException as e:
-                last_exc = e
+            except requests.RequestException:
                 # The remote response may have been lost, including a 429.
                 # Leave the pre-request marker intact until reconciliation.
                 raise
 
-        if last_resp is not None:
-            last_resp.raise_for_status()
-        raise last_exc or requests.RequestException(f"All retries failed for {url}")
+        raise requests.RequestException(f"All retries failed for {url}")
 
     def _send(self, method, url, kwargs):
         with self._state_lock:

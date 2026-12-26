@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
 
 from src.models import Job
 from src.experience import assess_experience_requirements
@@ -170,9 +169,6 @@ _NEW_GRAD_BODY_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Retain backward-compatible alias
-_NEW_GRAD_PATTERN = _NEW_GRAD_TITLE_PATTERN
-
 _INTERN_TITLE_PATTERN = re.compile(
     r"\b(?:intern(?:ship)?|co-?op|student (?:intern|placement|trainee))\b",
     re.IGNORECASE,
@@ -241,11 +237,6 @@ _MASTERS_PREFERRED_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-_YEARS_EXP_PATTERN = re.compile(
-    r"(?:(?:minimum|at least|require[ds]?)\s+)?(\d+)(?:\+|-(\d+))?\s*(?:to\s*(\d+)\s*)?years?(?:\s+of)?(?:\s+(?:professional|relevant|industry|software|engineering|programming|coding|work|hands-on|\w+)){0,3}\s+experience",
-    re.IGNORECASE,
-)
-
 
 def _extract_sentences(text: str) -> list[str]:
     """Split text into sentences/lines for evidence extraction."""
@@ -305,7 +296,7 @@ def _is_us_location(location: str, raw_text: str) -> tuple[bool, bool, bool, str
     Check US vs non-US locations.
     Returns: (has_us, non_us_only, is_generic_remote, evidence)
     """
-    from src.filtering import NON_US_SIGNALS, _check_single_location
+    from src.filtering import NON_US_SIGNALS, _check_single_location, _match_us_country_signal
 
     loc_str = location or ""
     sub_locations = [s.strip() for s in re.split(r"[;\n|]", loc_str) if s.strip()]
@@ -342,14 +333,14 @@ def _is_us_location(location: str, raw_text: str) -> tuple[bool, bool, bool, str
         # Check if US is specified in raw_text or remote text
         if re.search(r"\b(?:us remote|remote - us|remote \(us\)|remote, united states|remote, us|united states remote|us only)\b", raw_lower) or re.search(r"\b(?:us remote|remote - us|remote \(us\)|remote, united states|remote, us|united states remote|us only)\b", loc_lower):
             return True, False, False, "US Remote in description/location"
-        if any(marker in raw_lower for marker in ["united states", "usa", "u.s."]):
+        if _match_us_country_signal(raw_lower) is not None:
             return True, False, False, "US confirmed in text"
         return False, False, True, "Generic Remote with no US scope"
 
     # Check non-US signals in raw text if location is missing/unclear
     for signal in NON_US_SIGNALS:
-        if re.search(r"(?<![a-z])" + re.escape(signal) + r"(?![a-z])", loc_lower):
-            return False, True, False, f"Non-US signal in location: {signal}"
+        if re.search(r"(?<![a-z])" + re.escape(signal) + r"(?![a-z])", raw_lower):
+            return False, True, False, f"Non-US signal in text: {signal}"
 
     return False, False, False, "Location unconfirmed"
 
@@ -386,28 +377,19 @@ def classify_eligibility(job: Job, filters: dict | None = None) -> EligibilityVe
 
     # 1. Employment Type Classification
     # Priority: Title / structured field > incidental raw text
-    is_internship = False
-    is_co_op = False
-    is_contract = False
-    is_part_time = False
-
     if _INTERN_TITLE_PATTERN.search(title_lower) or job.role_type == "internship":
         if re.search(r"\bco-?op\b", title_lower):
-            is_co_op = True
             employment_type = "co_op"
             reasons.append(REASON_CO_OP_ROLE)
         else:
-            is_internship = True
             employment_type = "internship"
             reasons.append(REASON_INTERNSHIP_ROLE)
         evidence_spans.append(f"Title intern/co-op: {title}")
     elif re.search(r"\b(?:contract(?:or)?|temp(?:orary)?)\b", title_lower):
-        is_contract = True
         employment_type = "contract"
         reasons.append(REASON_CONTRACT_ROLE)
         evidence_spans.append(f"Contract role: {title}")
     elif re.search(r"\bpart[\s-]?time\b", title_lower):
-        is_part_time = True
         employment_type = "part_time"
         reasons.append(REASON_PART_TIME_ROLE)
         evidence_spans.append(f"Part-time role: {title}")
@@ -419,7 +401,6 @@ def classify_eligibility(job: Job, filters: dict | None = None) -> EligibilityVe
             raw_lower,
         )
         if intern_desc_match:
-            is_internship = True
             employment_type = "internship"
             reasons.append(REASON_INTERNSHIP_ROLE)
             evidence_spans.append(f"Internship description: {intern_desc_match.group(0)}")
@@ -431,7 +412,7 @@ def classify_eligibility(job: Job, filters: dict | None = None) -> EligibilityVe
                 # Default to full-time if title/text indicates early career engineering role
                 is_early_ind = (
                     _ENTRY_TITLE_PATTERN.search(title_lower)
-                    or _NEW_GRAD_PATTERN.search(title_lower)
+                    or _NEW_GRAD_TITLE_PATTERN.search(title_lower)
                     or bool(re.search(r"\b0[-–]2\s*years?\b", raw_lower))
                 )
                 employment_type = "full_time" if is_early_ind else "unknown"
@@ -546,19 +527,15 @@ def classify_eligibility(job: Job, filters: dict | None = None) -> EligibilityVe
 
     # 6. Career Level & Experience Check
     career_level = "unknown"
-    is_senior = False
-    is_ambiguous_mid = False
     is_new_grad = False
     is_entry = False
 
     # Check title first
     if _SENIOR_TITLE_PATTERN.search(title_lower):
-        is_senior = True
         career_level = "senior"
         reasons.append(REASON_SENIOR_LEVEL)
         evidence_spans.append(f"Senior title: {title}")
     elif _MID_AMBIGUOUS_TITLE_PATTERN.search(title_lower):
-        is_ambiguous_mid = True
         career_level = "mid"
         reasons.append(REASON_AMBIGUOUS_LEVEL)
         evidence_spans.append(f"Mid/Ambiguous level title: {title}")

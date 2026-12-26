@@ -11,8 +11,8 @@ from pathlib import Path
 
 from src.catalogue import Catalogue,CatalogueError,compact
 from src.catalogue_checkpoint import (EPOCH,_read,_write,read_checkpoint,seal,unseal,publish_checkpoint,
-    rollback_check,cache_budget,code_sha,MAX_METADATA_BYTES,MAX_CIPHER_BYTES,redundant_transport_ids,validate_checkpoint)
-from src.catalogue_shadow import evidence_gate,digest,config_fingerprint
+    rollback_check,cache_budget,code_sha,MAX_METADATA_BYTES,redundant_transport_ids,validate_checkpoint)
+from src.catalogue_shadow import evidence_gate,config_fingerprint
 
 
 def add_shadow_parser(subparsers):

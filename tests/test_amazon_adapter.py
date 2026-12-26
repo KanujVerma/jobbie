@@ -10,7 +10,6 @@ import requests
 
 from src.adapters.amazon_jobs import AmazonJobsAdapter, _parse_amazon_date
 from src.http import HTTPClient
-from src.models import Job
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -292,7 +291,6 @@ class TestAmazonDeduplication:
         adapter = AmazonJobsAdapter(company="Amazon", config=config, http=http)
         jobs = list(adapter.fetch())
 
-        ids = [j.id for j in jobs]
         assert len(jobs) == 2  # SHARED123 only once + DIFF456
         # SHARED123 job id appears exactly once
         shared_count = sum(1 for j in jobs if "SHARED123" in j.id)
@@ -460,3 +458,37 @@ class TestAmazonPagination:
 
         assert len(jobs) == 2
         assert http.get.call_count == 2
+
+    def test_multiple_country_codes_preserved_in_params(self):
+        http = _make_http()
+        http.get.return_value = _mock_response({"jobs": [], "hits": 0})
+        config = {
+            "include_internship_search": True,
+            "base_categories": [],
+            "gated_categories": [],
+            "country_codes": ["USA", "CAN"],
+            "result_limit": 25,
+        }
+        list(AmazonJobsAdapter(company="Amazon", config=config, http=http).fetch())
+        assert http.get.call_args.kwargs["params"]["normalized_country_code[]"] == ["USA", "CAN"]
+
+    def test_null_id_icims_not_treated_as_literal_none(self):
+        jobs_payload = {
+            "hits": 2,
+            "jobs": [
+                {"id_icims": None, "title": "Role One", "location": "Seattle, WA", "job_path": "/en/jobs/1"},
+                {"id_icims": None, "title": "Role Two", "location": "Austin, TX", "job_path": "/en/jobs/2"},
+            ],
+        }
+        http = _make_http()
+        http.get.return_value = _mock_response(jobs_payload)
+        config = {
+            "include_internship_search": True,
+            "base_categories": [],
+            "gated_categories": [],
+            "country_codes": ["USA"],
+            "result_limit": 25,
+        }
+        jobs = list(AmazonJobsAdapter(company="Amazon", config=config, http=http).fetch())
+        assert len(jobs) == 2
+        assert all("::None" not in j.id for j in jobs)
