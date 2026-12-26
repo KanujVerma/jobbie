@@ -10,7 +10,9 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
+from contextlib import ExitStack, nullcontext
 
+from src.atomic_state_prototype import AtomicState
 from src.config import load_config, validate_config
 from src.adapters import ADAPTER_REGISTRY, browser_required
 from src.storage import (
@@ -284,6 +286,45 @@ def _run_with_resources(args, *, database=None, screening=None) -> int:
         return result
 
 
+def _company_request_host(company_cfg: dict) -> str | None:
+    from urllib.parse import urlsplit
+
+    cfg = company_cfg.get("config") or {}
+    adapter = company_cfg.get("adapter")
+    if adapter == "ashby":
+        return "api.ashbyhq.com"
+    if adapter == "greenhouse":
+        return "boards-api.greenhouse.io"
+    if adapter == "lever":
+        return "api.lever.co"
+    if adapter == "smartrecruiters":
+        return "api.smartrecruiters.com"
+    if adapter == "amazon_jobs":
+        return "www.amazon.jobs"
+    if adapter == "apple_jobs":
+        return "jobs.apple.com"
+    if adapter == "microsoft_research":
+        return "www.microsoft.com"
+    if adapter == "recruitee":
+        slug = str(cfg.get("board_slug") or "").strip().lower()
+        return f"{slug}.recruitee.com" if slug else None
+    raw_url = cfg.get("base_url") or cfg.get("url") or cfg.get("careers_url") or ""
+    if isinstance(raw_url, str) and raw_url:
+        host = urlsplit(raw_url).hostname
+        return host.lower() if host else None
+    return None
+
+
+def _next_enabled_host(companies: list[dict], index: int) -> str | None:
+    for candidate in companies[index + 1:]:
+        if not candidate.get("enabled", True):
+            continue
+        if candidate.get("adapter") not in ADAPTER_REGISTRY:
+            continue
+        return _company_request_host(candidate)
+    return None
+
+
 def _do_run(args, resources, *, database=None, screening=None) -> int:
     logger = logging.getLogger(__name__)
     run_start = datetime.now(timezone.utc)
@@ -555,7 +596,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     browser = BrowserClient() if browser_required(companies, ADAPTER_REGISTRY) else None
 
     try:
-        for company_cfg in companies:
+        for company_index, company_cfg in enumerate(companies):
             if database is not None and database.unknown:
                 logger.error('Database outcome unknown; stopping run')
                 return 1
@@ -810,8 +851,15 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 evidence = assess_freshness(state, job, datetime.now(timezone.utc))
                 if notify and adapter_succeeded and not getattr(args, "dry_run", False) and evidence.fresh:
                     url_key = canonical_job_url(job.url)
-                    indexed_alert = database.identity(normalize_url(job.url)) if database and url_key else None
-                    if url_key and (indexed_alert is not None or url_key in alerted_urls or is_url_alerted(job.url, state)):
+                    already_alerted = bool(
+                        url_key and (url_key in alerted_urls or is_url_alerted(job.url, state))
+                    )
+                    indexed_alert = (
+                        database.identity(normalize_url(job.url))
+                        if database and url_key and not (already_alerted and isinstance(database, AtomicState))
+                        else None
+                    )
+                    if url_key and (indexed_alert is not None or already_alerted):
                         actually_alerted.append(job)
                         delivery_outcome = "dedup"
                     elif url_key in state.get("delivery_attempts", {}):
@@ -965,8 +1013,18 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                         f"candidates={len(alert_candidates)} alerted={alerted}"
                     )
 
+            touched_hosts = http.drain_request_hosts() if hasattr(http, "drain_request_hosts") else set()
             if http.requests_started != requests_before or browser_required([company_cfg], ADAPTER_REGISTRY):
-                http.polite_delay(min_delay, max_delay)
+                next_host = _next_enabled_host(companies, company_index)
+                if next_host is not None and (
+                    browser_required([company_cfg], ADAPTER_REGISTRY)
+                    or next_host in touched_hosts
+                    or (
+                        not touched_hosts
+                        and _company_request_host(company_cfg) == next_host
+                    )
+                ):
+                    http.polite_delay(min_delay, max_delay)
 
     finally:
         if browser is not None:

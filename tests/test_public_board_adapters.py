@@ -497,7 +497,7 @@ def test_scanner_only_paces_boards_that_dispatched_requests(tmp_path):
             patch.dict(ADAPTER_REGISTRY, {'phenom_people': BrowserAdapter}):
         assert do_run(args) == 0
     assert len(responses.calls) == 1
-    assert delay.call_count == 2
+    assert delay.call_count == 0
     assert json.loads(state_path.read_text()) == state
 
 

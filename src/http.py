@@ -111,6 +111,8 @@ class HTTPClient:
         self._public_listing_reads = False
         self._listing_stopped = set()
         self.requests_started = 0
+        self._request_hosts: set[str] = set()
+        self._host_last_request: dict[str, float] = {}
 
     def configure_rate_limit(self, state: dict, persist, *, public_listing_reads=False) -> None:
         self._rate_state = state
@@ -291,7 +293,25 @@ class HTTPClient:
 
     def _send(self, method, url, kwargs):
         self.requests_started += 1
+        host = (urlsplit(url).hostname or "").lower()
+        if host:
+            self._request_hosts.add(host)
+            self._host_last_request[host] = time.monotonic()
         return self.session.request(method, url, **kwargs)
+
+    def drain_request_hosts(self) -> set[str]:
+        hosts = self._request_hosts
+        self._request_hosts = set()
+        return hosts
+
+    def delay_needed_for_host(self, host: str | None, min_s: float, max_s: float) -> float:
+        if not host:
+            return 0.0
+        last = self._host_last_request.get(host.lower())
+        if last is None:
+            return 0.0
+        target = random.uniform(min_s, max_s)
+        return max(0.0, target - (time.monotonic() - last))
 
     def _stop_listing_host(self, host, delay):
         self._listing_stopped.add(host)
