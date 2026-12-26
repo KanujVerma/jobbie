@@ -616,3 +616,42 @@ def test_corrupt_requested_identity_stops_scanner_before_external_calls(tmp_path
     sender.send_job_alert.assert_not_called()
     assert source.read_bytes() == original
     db.close()
+
+
+def test_acquire_release_and_save_safety_skip_atomic_history_scans(tmp_path):
+    state = {
+        'version': 2,
+        'companies': {
+            'Acme': {
+                'seen_jobs': {
+                    f'job-{i}': {'alerted': False, 'first_seen': '2026-01-01T00:00:00+00:00'}
+                    for i in range(1200)
+                }
+            }
+        },
+        'alerted_urls': {'https://example.test/x': {'company': 'Acme', 'job_id': 'job-0'}},
+        'delivery_attempts': {'https://example.test/y': {'status': 'uncertain', 'created_at': '2026-01-01T00:00:00+00:00'}},
+        'provider_rate_limit_until': {'example.test': 123},
+    }
+    db = connection(tmp_path / 'db')
+    AtomicState.initialize(db, state)
+    store = AtomicState(db)
+    loaded, rev = store.load()
+    statements = []
+    db.set_trace_callback(statements.append)
+    store.acquire()
+    loaded['provider_requests_pending'] = {'example.test': True}
+    rev = store.save_safety(loaded, rev)
+    store.release()
+    db.set_trace_callback(None)
+    assert statements
+    assert not any('atomic_history' in sql for sql in statements)
+    assert rev == 1
+    assert store.load() == (loaded, 1)
+
+    store.acquire()
+    db.execute('DELETE FROM atomic_delivery')
+    with pytest.raises(StateConflict):
+        store.save_safety(loaded, rev)
+    store.release()
+    db.close()

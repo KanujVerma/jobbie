@@ -165,7 +165,7 @@ def test_workday_real_transport_verbose_logging_omits_url(caplog, monkeypatch):
             pass
 
     server = HTTPServer(('127.0.0.1', 0), Handler)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
     worker.start()
     pool_logger = logging.getLogger('urllib3.connectionpool')
     monkeypatch.setattr(pool_logger, 'level', logging.DEBUG)

@@ -3,8 +3,6 @@ import json
 import sys
 from datetime import datetime,timezone
 
-from src.catalogue import Catalogue,CatalogueError,SCHEMA_VERSION
-
 
 def add_catalogue_parser(subparsers):
     parser=subparsers.add_parser('catalogue',help='Local source catalogue; no delivery/cutover authority')
@@ -24,6 +22,7 @@ def add_catalogue_parser(subparsers):
 
 def cmd_catalogue(args):
     try:
+        from src.catalogue import Catalogue,SCHEMA_VERSION
         write=args.catalogue_command in {'init','migrate','reclassify'}
         with Catalogue(args.db,create=args.catalogue_command=='init',readonly=not write,migrate=args.catalogue_command=='migrate') as db:
             action=args.catalogue_command

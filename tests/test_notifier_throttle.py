@@ -47,29 +47,49 @@ class TestTokenBucket:
         elapsed = time.monotonic() - start
         assert elapsed < 1.0, f"Consuming 8 tokens from full bucket took too long: {elapsed:.2f}s"
 
-    def test_consuming_faster_than_rate_blocks(self):
+    def test_consuming_faster_than_rate_blocks(self, monkeypatch):
         """Consuming 12 tokens at 4/sec should take ~1 second (4 immediate, 8 after refill)."""
+        clock = [0.0]
+
+        def fake_monotonic():
+            return clock[0]
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        monkeypatch.setattr("src.notifier.time.monotonic", fake_monotonic)
+        monkeypatch.setattr("src.notifier.time.sleep", fake_sleep)
         bucket = TokenBucket(rate=4.0, capacity=8.0)
-        start = time.monotonic()
+        start = clock[0]
         for _ in range(12):  # 8 from full capacity + 4 more = ~1s wait
             bucket.consume(1.0)
-        elapsed = time.monotonic() - start
+        elapsed = clock[0] - start
         # Should have blocked for at least ~0.8s (some slack for CI)
-        assert elapsed >= 0.5, f"Expected blocking but elapsed only {elapsed:.2f}s"
+        assert elapsed >= 0.8, f"Expected blocking but elapsed only {elapsed:.2f}s"
 
-    def test_tokens_refill_over_time(self):
+    def test_tokens_refill_over_time(self, monkeypatch):
+        clock = [0.0]
+
+        def fake_monotonic():
+            return clock[0]
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        monkeypatch.setattr("src.notifier.time.monotonic", fake_monotonic)
+        monkeypatch.setattr("src.notifier.time.sleep", fake_sleep)
         bucket = TokenBucket(rate=4.0, capacity=8.0)
         # Drain the bucket
         for _ in range(8):
             bucket.consume(1.0)
         # Wait enough for 2 tokens to refill
-        time.sleep(0.6)
+        clock[0] += 0.6
         # Should be able to consume 2 quickly
-        start = time.monotonic()
+        start = clock[0]
         bucket.consume(1.0)
         bucket.consume(1.0)
-        elapsed = time.monotonic() - start
-        assert elapsed < 0.5
+        elapsed = clock[0] - start
+        assert elapsed == 0.0
 
     def test_custom_capacity(self):
         bucket = TokenBucket(rate=10.0, capacity=3.0)
@@ -104,7 +124,7 @@ class TestNotifierSendJobAlert:
                 pass
 
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        thread = Thread(target=server.serve_forever, daemon=True)
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
         thread.start()
         try:
             notifier = Notifier(f'http://127.0.0.1:{server.server_port}/webhook')

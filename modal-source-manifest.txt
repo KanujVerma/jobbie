@@ -44,6 +44,7 @@ job_identity.py
 models.py
 notifier.py
 public_feeds.py
+public_url.py
 rate_limit_reconciliation.py
 remote_atomic_import.py
 scheduler.py
