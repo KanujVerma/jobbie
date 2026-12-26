@@ -6,6 +6,7 @@ import random
 import logging
 import math
 import re
+import threading
 from urllib.parse import urlsplit
 
 import requests
@@ -100,8 +101,16 @@ class HTTPClient:
         # sanitized source diagnostics even when the application is verbose.
         pool_logger = logging.getLogger('urllib3.connectionpool')
         pool_logger.setLevel(max(pool_logger.getEffectiveLevel(), logging.INFO))
-        self.session = requests.Session()
-        self.session.headers["User-Agent"] = user_agent
+        self._state_lock = threading.RLock()
+        self._host_locks_guard = threading.Lock()
+        self._host_locks: dict[str, threading.Lock] = {}
+        self._host_last_request: dict[str, float] = {}
+        self._session_local = threading.local()
+        self._worker_sessions: list[requests.Session] = []
+        self._main_thread_id = threading.get_ident()
+        self._main_session = requests.Session()
+        self._main_session.headers["User-Agent"] = user_agent
+        self._user_agent = user_agent
         self.timeout = timeout
         self.max_retries = max_retries
         self._rate_state = {}
@@ -112,13 +121,73 @@ class HTTPClient:
         self._listing_stopped = set()
         self.requests_started = 0
 
+    @property
+    def session(self) -> requests.Session:
+        if threading.get_ident() == self._main_thread_id:
+            return self._main_session
+        local_session = getattr(self._session_local, "session", None)
+        if local_session is None:
+            local_session = requests.Session()
+            local_session.headers.update(self._main_session.headers)
+            local_session.auth = self._main_session.auth
+            local_session.trust_env = self._main_session.trust_env
+            local_session.proxies = dict(self._main_session.proxies)
+            local_session.verify = self._main_session.verify
+            local_session.cert = self._main_session.cert
+            local_session.params = dict(self._main_session.params)
+            local_session.max_redirects = self._main_session.max_redirects
+            local_session.cookies.update(self._main_session.cookies)
+            self._session_local.session = local_session
+            with self._state_lock:
+                self._worker_sessions.append(local_session)
+        return local_session
+
+    @session.setter
+    def session(self, value: requests.Session) -> None:
+        if threading.get_ident() == self._main_thread_id:
+            self._main_session = value
+        else:
+            self._session_local.session = value
+            if hasattr(value, "close"):
+                with self._state_lock:
+                    if not any(existing is value for existing in self._worker_sessions):
+                        self._worker_sessions.append(value)
+
+    @property
+    def thread_requests_started(self) -> int:
+        return getattr(self._session_local, "requests_started", 0)
+
+    def close_worker_sessions(self) -> None:
+        with self._state_lock:
+            sessions = self._worker_sessions
+            self._worker_sessions = []
+        for session in sessions:
+            try:
+                session.close()
+            except Exception:
+                logger.warning("Failed closing worker HTTP session", exc_info=True)
+
+    def close(self) -> None:
+        self.close_worker_sessions()
+        self._main_session.close()
+
+    def _host_lock(self, host: str) -> threading.Lock:
+        with self._host_locks_guard:
+            lock = self._host_locks.get(host)
+            if lock is None:
+                lock = threading.Lock()
+                self._host_locks[host] = lock
+            return lock
+
     def configure_rate_limit(self, state: dict, persist, *, public_listing_reads=False) -> None:
-        self._rate_state = state
-        self._persist_rate_state = persist
-        self._public_listing_reads = public_listing_reads
+        with self._state_lock:
+            self._rate_state = state
+            self._persist_rate_state = persist
+            self._public_listing_reads = public_listing_reads
 
     def _check_provider_cooldown(self, host: str) -> None:
-        reason = provider_hold_reason(self._rate_state, host, time.time())
+        with self._state_lock:
+            reason = provider_hold_reason(self._rate_state, host, time.time())
         if reason is not None:
             raise ProviderHold(reason)
 
@@ -127,48 +196,52 @@ class HTTPClient:
         # provider deadline; a new 429 starts another cooldown.
         if delay is None and _WORKDAY_HOST.fullmatch(host):
             delay = _WORKDAY_PROBE_INTERVAL
-        self._set_cooldown(host, delay)
-        self._finish_provider_request(host)
+        with self._state_lock:
+            self._set_cooldown(host, delay)
+            self._finish_provider_request(host)
 
     def _set_cooldown(self, key, delay):
-        limits = self._rate_state.setdefault("provider_rate_limit_until", {})
-        if not isinstance(limits, dict):
-            raise requests.RequestException("Invalid provider cooldown state")
-        deadline = time.time() + delay if delay is not None else None
-        if deadline is None or not math.isfinite(deadline):
-            limits[key] = "unknown"
-        else:
-            prior = limits.get(key)
-            if isinstance(prior, (int, float)) and not isinstance(prior, bool) and math.isfinite(prior):
-                deadline = max(prior, deadline)
-            limits[key] = deadline
+        with self._state_lock:
+            limits = self._rate_state.setdefault("provider_rate_limit_until", {})
+            if not isinstance(limits, dict):
+                raise requests.RequestException("Invalid provider cooldown state")
+            deadline = time.time() + delay if delay is not None else None
+            if deadline is None or not math.isfinite(deadline):
+                limits[key] = "unknown"
+            else:
+                prior = limits.get(key)
+                if isinstance(prior, (int, float)) and not isinstance(prior, bool) and math.isfinite(prior):
+                    deadline = max(prior, deadline)
+                limits[key] = deadline
 
     def _begin_provider_request(self, host: str) -> None:
         key = "provider_requests_pending"
-        pending = self._rate_state.get(key, {})
-        if not isinstance(pending, dict):
-            raise requests.RequestException("Invalid provider request state")
-        had_pending = key in self._rate_state
-        try:
-            self._rate_state[key] = {**pending, host: True}
-            self._persist_rate_state()
-        except BaseException:
-            if had_pending:
-                self._rate_state[key] = pending
-            else:
-                self._rate_state.pop(key, None)
-            raise
+        with self._state_lock:
+            pending = self._rate_state.get(key, {})
+            if not isinstance(pending, dict):
+                raise requests.RequestException("Invalid provider request state")
+            had_pending = key in self._rate_state
+            try:
+                self._rate_state[key] = {**pending, host: True}
+                self._persist_rate_state()
+            except BaseException:
+                if had_pending:
+                    self._rate_state[key] = pending
+                else:
+                    self._rate_state.pop(key, None)
+                raise
 
     def _finish_provider_request(self, host: str) -> None:
-        pending = self._rate_state.get("provider_requests_pending", {})
-        pending.pop(host, None)
-        if not pending:
-            self._rate_state.pop("provider_requests_pending", None)
-        try:
-            self._persist_rate_state()
-        except Exception:
-            self._rate_state.setdefault("provider_requests_pending", {})[host] = True
-            raise
+        with self._state_lock:
+            pending = self._rate_state.get("provider_requests_pending", {})
+            pending.pop(host, None)
+            if not pending:
+                self._rate_state.pop("provider_requests_pending", None)
+            try:
+                self._persist_rate_state()
+            except Exception:
+                self._rate_state.setdefault("provider_requests_pending", {})[host] = True
+                raise
 
     def get(self, url: str, **kwargs) -> requests.Response:
         """GET with exponential backoff on 5xx and 429."""
@@ -204,19 +277,22 @@ class HTTPClient:
             raise requests.RequestException("Provider URL has no host")
         host = host.lower()
         workday = bool(_WORKDAY_HOST.fullmatch(host))
-        if workday and host in self._workday_stopped:
-            raise requests.RequestException("Workday host stopped after a rate limit")
-        if host in self._listing_stopped:
-            raise ProviderHold("Public listing host paused for this scan")
+        with self._state_lock:
+            if workday and host in self._workday_stopped:
+                raise requests.RequestException("Workday host stopped after a rate limit")
+            if host in self._listing_stopped:
+                raise ProviderHold("Public listing host paused for this scan")
         self._check_provider_cooldown(host.lower())
         kwargs.setdefault("timeout", self.timeout)
         # Automatic redirects bypass the destination host's persisted blocker.
         # Fail closed instead of issuing an unchecked follow-up request.
         kwargs["allow_redirects"] = False
         listing = method == "GET" and _is_public_listing(parsed, host)
-        if listing and provider_hold_reason(self._rate_state, url, time.time()) is not None:
-            raise ProviderHold("Public listing endpoint refused access")
-        if (self._public_listing_reads and listing
+        with self._state_lock:
+            if listing and provider_hold_reason(self._rate_state, url, time.time()) is not None:
+                raise ProviderHold("Public listing endpoint refused access")
+            public_listing_reads = self._public_listing_reads
+        if (public_listing_reads and listing
                 and not kwargs.get("auth") and not self.session.auth
                 and not any(header.lower() in {"authorization", "cookie"}
                             for header in (kwargs.get("headers") or {}))):
@@ -229,10 +305,12 @@ class HTTPClient:
                 self._begin_provider_request(host.lower())
                 resp = self._send(method, url, kwargs)
                 if workday:
-                    self._workday_responses[host] = self._workday_responses.get(host, 0) + 1
+                    with self._state_lock:
+                        self._workday_responses[host] = self._workday_responses.get(host, 0) + 1
+                        response_count = self._workday_responses[host]
                     if resp.status_code != 429:
                         logger.info('Workday response host=%s method=%s request=%d status=%d',
-                                    host, method, self._workday_responses[host], resp.status_code)
+                                    host, method, response_count, resp.status_code)
                 if resp.status_code == 304 and method == 'GET' and allow_not_modified:
                     self._finish_provider_request(host.lower())
                     return resp
@@ -244,7 +322,8 @@ class HTTPClient:
                     delay = _RETRY_DELAYS[min(attempt, len(_RETRY_DELAYS) - 1)]
                     if resp.status_code == 429:
                         if workday:
-                            self._workday_stopped.add(host)
+                            with self._state_lock:
+                                self._workday_stopped.add(host)
                         delay = self._retry_after_delay(resp)
                         self._record_provider_cooldown(host.lower(), delay)
                         if workday:
@@ -253,7 +332,7 @@ class HTTPClient:
                             else:
                                 retry = f'seconds={delay}'
                             logger.warning('Workday response host=%s method=%s request=%d status=429 retry_after=%s',
-                                           host, method, self._workday_responses[host], retry)
+                                           host, method, response_count, retry)
                             resp.raise_for_status()
                         if delay is None or delay > _MAX_RETRY_AFTER_SECONDS:
                             logger.warning("Provider returned 429 without a usable bounded retry deadline")
@@ -290,13 +369,23 @@ class HTTPClient:
         raise last_exc or requests.RequestException(f"All retries failed for {url}")
 
     def _send(self, method, url, kwargs):
-        self.requests_started += 1
-        return self.session.request(method, url, **kwargs)
+        with self._state_lock:
+            self.requests_started += 1
+        self._session_local.requests_started = getattr(self._session_local, "requests_started", 0) + 1
+        host = (urlsplit(url).hostname or "").lower()
+        try:
+            return self.session.request(method, url, **kwargs)
+        finally:
+            if host:
+                now = time.monotonic()
+                with self._host_locks_guard:
+                    self._host_last_request[host] = now
 
     def _stop_listing_host(self, host, delay):
-        self._listing_stopped.add(host)
-        self._set_cooldown(host, PUBLIC_READ_COOLDOWN_SECONDS if delay is None else delay)
-        self._persist_rate_state()
+        with self._state_lock:
+            self._listing_stopped.add(host)
+            self._set_cooldown(host, PUBLIC_READ_COOLDOWN_SECONDS if delay is None else delay)
+            self._persist_rate_state()
 
     def _track_listing_stream(self, response, host):
         read_chunks = response.iter_content
@@ -334,8 +423,9 @@ class HTTPClient:
                 self._stop_listing_host(host, delay)
             elif status in (401, 403):
                 response.close()
-                self._set_cooldown(url, None)
-                self._persist_rate_state()
+                with self._state_lock:
+                    self._set_cooldown(url, None)
+                    self._persist_rate_state()
             elif status >= 500 and attempt < last_attempt:
                 response.close()
                 time.sleep(_RETRY_DELAYS[attempt])
@@ -351,3 +441,21 @@ class HTTPClient:
     def polite_delay(self, min_s: float = 2.0, max_s: float = 4.0) -> None:
         """Sleep random seconds between min_s and max_s."""
         time.sleep(random.uniform(min_s, max_s))
+
+    def polite_delay_for_host(self, host: str | None, min_s: float = 2.0, max_s: float = 4.0) -> None:
+        """Sleep only the remaining per-host delay since that host's last request."""
+        if not host:
+            self.polite_delay(min_s, max_s)
+            return
+        normalized = host.lower()
+        lock = self._host_lock(normalized)
+        with lock:
+            target = random.uniform(min_s, max_s)
+            with self._host_locks_guard:
+                last = self._host_last_request.get(normalized)
+            if last is None:
+                self.polite_delay(min_s, max_s)
+                return
+            remaining = target - (time.monotonic() - last)
+            if remaining > 0:
+                time.sleep(remaining)
