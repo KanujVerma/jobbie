@@ -1031,7 +1031,7 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     remaining = delay_fn(next_host, min_delay, max_delay) if callable(delay_fn) else None
                     if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
                         if remaining > 0:
-                            http.polite_delay(min(min_delay, remaining), remaining)
+                            http.polite_delay(remaining, remaining)
                         elif (
                             http.requests_started != requests_before
                             and next_host in touched_hosts

@@ -647,9 +647,10 @@ def test_inter_company_pacing_skips_distinct_hosts_and_last_company(tmp_path, mo
 
 
 def test_known_alerted_url_short_circuits_database_identity_lookup(tmp_path, monkeypatch):
+    from dataclasses import replace
     from tests.test_database_screening_integration import prepare
 
-    main, source, item, _, sender, args, _, legacy_store, _, gate = prepare(tmp_path, monkeypatch)
+    main, source, _, item, sender, args, _, legacy_store, _, gate = prepare(tmp_path, monkeypatch)
     legacy_store.db.close()
     from src.atomic_state_prototype import AtomicState
     import sqlite3
@@ -659,7 +660,29 @@ def test_known_alerted_url_short_circuits_database_identity_lookup(tmp_path, mon
     store = AtomicState(db)
     sender.send_job_alert.return_value = True
     assert main.do_run(args, database=store, screening=gate()) == 0
+    assert sender.send_job_alert.call_count == 1
 
+    duplicate_id_item = replace(item, id="b")
+
+    class DuplicateUrlAdapter:
+        complete_scan_evidence = True
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def fetch(self):
+            return iter([duplicate_id_item])
+
+    monkeypatch.setitem(main.ADAPTER_REGISTRY, "stub", DuplicateUrlAdapter)
+    candidate_counts = []
+    real_classify = main.classify_jobs
+
+    def spy_classify(*a, **kw):
+        result = real_classify(*a, **kw)
+        candidate_counts.append(len(result))
+        return result
+
+    monkeypatch.setattr(main, "classify_jobs", spy_classify)
     calls = []
     real_identity = store.identity
 
@@ -669,7 +692,9 @@ def test_known_alerted_url_short_circuits_database_identity_lookup(tmp_path, mon
 
     monkeypatch.setattr(store, "identity", spy)
     assert main.do_run(args, database=store, screening=gate()) == 0
+    assert candidate_counts == [1]
     assert calls == []
+    assert sender.send_job_alert.call_count == 1
     db.close()
 
 
