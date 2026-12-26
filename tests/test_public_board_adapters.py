@@ -485,19 +485,50 @@ def test_scanner_only_paces_boards_that_dispatched_requests(tmp_path):
     config, state_path = _temp_run_config(tmp_path, [
         {'name': 'Held', 'adapter': 'greenhouse', 'enabled': True, 'config': GH_CONFIG},
         {'name': 'Read', 'adapter': 'ashby', 'enabled': True, 'config': AS_CONFIG},
+        {'name': 'Read2', 'adapter': 'ashby', 'enabled': True, 'config': AS_CONFIG},
         {'name': 'Browser', 'adapter': 'phenom_people', 'enabled': True, 'config': {}},
     ])
+    raw_cfg = yaml.safe_load(config.read_text())
+    raw_cfg['defaults']['request_delay_seconds'] = [2, 4]
+    config.write_text(yaml.safe_dump(raw_cfg))
     state = json.loads(state_path.read_text())
     state['provider_requests_pending'] = {'boards-api.greenhouse.io': True}
     state_path.write_text(json.dumps(state))
+    responses.add(responses.GET, AS_URL, json=payload('ashby'))
     responses.add(responses.GET, AS_URL, json=payload('ashby'))
     args = SimpleNamespace(config=str(config), dry_run=True, verbose=False, company=None)
 
     with patch.object(HTTPClient, 'polite_delay') as delay, patch('main.BrowserClient'), \
             patch.dict(ADAPTER_REGISTRY, {'phenom_people': BrowserAdapter}):
         assert do_run(args) == 0
-    assert len(responses.calls) == 1
-    assert delay.call_count == 0
+    assert len(responses.calls) == 2
+    assert delay.call_count == 1
+    assert json.loads(state_path.read_text()) == state
+
+
+@responses.activate
+def test_scanner_paces_non_consecutive_same_host_and_skips_distinct_host(tmp_path):
+    from main import do_run
+
+    config, state_path = _temp_run_config(tmp_path, [
+        {'name': 'Ashby1', 'adapter': 'ashby', 'enabled': True, 'config': AS_CONFIG},
+        {'name': 'HeldGH', 'adapter': 'greenhouse', 'enabled': True, 'config': GH_CONFIG},
+        {'name': 'Ashby2', 'adapter': 'ashby', 'enabled': True, 'config': AS_CONFIG},
+    ])
+    raw_cfg = yaml.safe_load(config.read_text())
+    raw_cfg['defaults']['request_delay_seconds'] = [2, 4]
+    config.write_text(yaml.safe_dump(raw_cfg))
+    state = json.loads(state_path.read_text())
+    state['provider_requests_pending'] = {'boards-api.greenhouse.io': True}
+    state_path.write_text(json.dumps(state))
+    responses.add(responses.GET, AS_URL, json=payload('ashby'))
+    responses.add(responses.GET, AS_URL, json=payload('ashby'))
+    args = SimpleNamespace(config=str(config), dry_run=True, verbose=False, company=None)
+
+    with patch.object(HTTPClient, 'polite_delay') as delay:
+        assert do_run(args) == 0
+    assert len(responses.calls) == 2
+    assert delay.call_count == 1
     assert json.loads(state_path.read_text()) == state
 
 

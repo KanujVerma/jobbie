@@ -671,3 +671,16 @@ def test_known_alerted_url_short_circuits_database_identity_lookup(tmp_path, mon
     assert main.do_run(args, database=store, screening=gate()) == 0
     assert calls == []
     db.close()
+
+
+def test_host_pacing_tracks_elapsed_time_and_resets():
+    client, _ = make_client([make_resp(200)])
+    with patch("src.http.time.monotonic", return_value=10.0):
+        client.get("https://api.ashbyhq.com/posting-api/job-board/acme")
+    assert client.drain_request_hosts() == {"api.ashbyhq.com"}
+    assert client.drain_request_hosts() == set()
+    with patch("src.http.time.monotonic", return_value=11.0), patch("src.http.random.uniform", return_value=3.0):
+        assert client.delay_needed_for_host("api.ashbyhq.com", 2.0, 4.0) == pytest.approx(2.0)
+        assert client.delay_needed_for_host("boards-api.greenhouse.io", 2.0, 4.0) == 0.0
+    client.reset_host_pacing()
+    assert client.delay_needed_for_host("api.ashbyhq.com", 2.0, 4.0) == 0.0

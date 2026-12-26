@@ -10,7 +10,6 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from contextlib import ExitStack, nullcontext
 
 from src.atomic_state_prototype import AtomicState
 from src.config import load_config, validate_config
@@ -143,7 +142,6 @@ def _local_database(args, resources):
     db = sqlite3.connect(uri, uri=True, isolation_level=None if atomic_path is not None else '')
     _register_database_close(resources, db)
     if atomic_path is not None:
-        from src.atomic_state_prototype import AtomicState
         store = AtomicState(db)
     else:
         from src.database_state import DatabaseState
@@ -308,20 +306,26 @@ def _company_request_host(company_cfg: dict) -> str | None:
     if adapter == "recruitee":
         slug = str(cfg.get("board_slug") or "").strip().lower()
         return f"{slug}.recruitee.com" if slug else None
-    raw_url = cfg.get("base_url") or cfg.get("url") or cfg.get("careers_url") or ""
+    raw_url = (
+        cfg.get("base_url")
+        or cfg.get("api_base_url")
+        or cfg.get("url")
+        or cfg.get("careers_url")
+        or ""
+    )
     if isinstance(raw_url, str) and raw_url:
         host = urlsplit(raw_url).hostname
         return host.lower() if host else None
     return None
 
 
-def _next_enabled_host(companies: list[dict], index: int) -> str | None:
+def _next_enabled_company(companies: list[dict], index: int) -> dict | None:
     for candidate in companies[index + 1:]:
         if not candidate.get("enabled", True):
             continue
         if candidate.get("adapter") not in ADAPTER_REGISTRY:
             continue
-        return _company_request_host(candidate)
+        return candidate
     return None
 
 
@@ -594,6 +598,9 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     max_delay = float(delay_range[1]) if isinstance(delay_range, (list, tuple)) and len(delay_range) > 1 else 4.0
 
     browser = BrowserClient() if browser_required(companies, ADAPTER_REGISTRY) else None
+
+    if hasattr(http, "reset_host_pacing"):
+        http.reset_host_pacing()
 
     try:
         for company_index, company_cfg in enumerate(companies):
@@ -1014,17 +1021,25 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     )
 
             touched_hosts = http.drain_request_hosts() if hasattr(http, "drain_request_hosts") else set()
-            if http.requests_started != requests_before or browser_required([company_cfg], ADAPTER_REGISTRY):
-                next_host = _next_enabled_host(companies, company_index)
-                if next_host is not None and (
-                    browser_required([company_cfg], ADAPTER_REGISTRY)
-                    or next_host in touched_hosts
-                    or (
-                        not touched_hosts
-                        and _company_request_host(company_cfg) == next_host
-                    )
-                ):
+            next_company = _next_enabled_company(companies, company_index)
+            if next_company is not None:
+                next_host = _company_request_host(next_company)
+                if browser_required([company_cfg], ADAPTER_REGISTRY) and browser_required([next_company], ADAPTER_REGISTRY):
                     http.polite_delay(min_delay, max_delay)
+                elif next_host is not None:
+                    delay_fn = getattr(http, "delay_needed_for_host", None)
+                    remaining = delay_fn(next_host, min_delay, max_delay) if callable(delay_fn) else None
+                    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+                        if remaining > 0:
+                            http.polite_delay(min(min_delay, remaining), remaining)
+                        elif (
+                            http.requests_started != requests_before
+                            and next_host in touched_hosts
+                            and next_host not in getattr(http, "_host_last_request", {})
+                        ):
+                            http.polite_delay(min_delay, max_delay)
+                    elif http.requests_started != requests_before and next_host in touched_hosts:
+                        http.polite_delay(min_delay, max_delay)
 
     finally:
         if browser is not None:

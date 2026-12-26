@@ -304,6 +304,10 @@ class HTTPClient:
         self._request_hosts = set()
         return hosts
 
+    def reset_host_pacing(self) -> None:
+        self._request_hosts.clear()
+        self._host_last_request.clear()
+
     def delay_needed_for_host(self, host: str | None, min_s: float, max_s: float) -> float:
         if not host:
             return 0.0
