@@ -396,8 +396,9 @@ def test_sdk_generated_mount_inventory_contains_nested_runtime_files(tmp_path, m
         target = tmp_path / str(Path(remote).relative_to('/root'))
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(local, target)
-    result = subprocess.run([sys.executable, '-c', 'import modal_app; import main'], cwd=tmp_path,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+    result = subprocess.run([sys.executable, '-c',
+                             'import modal_app; import main; assert main.canonical_job_url; assert main.ADAPTER_REGISTRY'],
+                            cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
     assert result.returncode == 0, result.stderr.decode()
 
 

@@ -47,7 +47,6 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 
 import requests
-from bs4 import BeautifulSoup
 
 from src.adapters.base import BaseAdapter
 from src.filtering import make_job_id
@@ -72,6 +71,7 @@ _MAX_PAGES = 10
 
 def _strip_html(html: str) -> str:
     """Strip tags and decode entities. Excerpts end in a literal '[&hellip;]'."""
+    from bs4 import BeautifulSoup
     return BeautifulSoup(html, "html.parser").get_text(separator=" ").strip()
 
 
