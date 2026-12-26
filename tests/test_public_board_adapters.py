@@ -491,7 +491,7 @@ def test_scanner_only_paces_boards_that_dispatched_requests(tmp_path):
     state['provider_requests_pending'] = {'boards-api.greenhouse.io': True}
     state_path.write_text(json.dumps(state))
     responses.add(responses.GET, AS_URL, json=payload('ashby'))
-    args = SimpleNamespace(config=str(config), dry_run=True, verbose=False, company=None)
+    args = SimpleNamespace(config=str(config), dry_run=True, verbose=False, company=None, workers=1)
 
     with patch.object(HTTPClient, 'polite_delay') as delay, patch('main.BrowserClient'), \
             patch.dict(ADAPTER_REGISTRY, {'phenom_people': BrowserAdapter}):
