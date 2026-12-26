@@ -87,6 +87,103 @@ def _resolve(name: str):
 
 _SOURCE_REVIEW_PREFIX = "source eligibility: needs_review: "
 
+_FIXED_ADAPTER_HOSTS = {
+    "greenhouse": "boards-api.greenhouse.io",
+    "ashby": "api.ashbyhq.com",
+    "lever": "api.lever.co",
+    "smartrecruiters": "api.smartrecruiters.com",
+    "amazon_jobs": "www.amazon.jobs",
+    "apple_jobs": "jobs.apple.com",
+    "microsoft_research": "www.microsoft.com",
+}
+
+
+def _safe_url_host(raw: object) -> str | None:
+    from urllib.parse import urlsplit
+
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        host = urlsplit(raw).hostname
+    except ValueError:
+        return None
+    return host.lower() if host else None
+
+
+def _company_host_key(company_cfg: dict) -> str:
+    adapter_key = company_cfg.get("adapter") or ""
+    config = company_cfg.get("config") or {}
+    if adapter_key == "recruitee":
+        slug = config.get("board_slug")
+        if isinstance(slug, str) and slug:
+            return f"{slug.lower()}.recruitee.com"
+    if adapter_key == "oracle_careers":
+        return _safe_url_host(config.get("base_url")) or "eeho.fa.us2.oraclecloud.com"
+    if adapter_key == "amazon_jobs":
+        return _safe_url_host(config.get("base_url")) or _FIXED_ADAPTER_HOSTS["amazon_jobs"]
+    if adapter_key == "apple_jobs":
+        return _safe_url_host(config.get("search_url")) or _FIXED_ADAPTER_HOSTS["apple_jobs"]
+    if adapter_key in _FIXED_ADAPTER_HOSTS:
+        return _FIXED_ADAPTER_HOSTS[adapter_key]
+    for field in ("base_url", "url", "board_url", "feed_url", "careers_url"):
+        host = _safe_url_host(config.get(field))
+        if host:
+            return host
+    return f"{adapter_key}:{company_cfg.get('name', '')}"
+
+
+def _fetch_company_source(company_cfg: dict, adapter_cls, http, *, browser=None, screening=None):
+    cname = company_cfg["name"]
+    adapter = adapter_cls(cname, company_cfg.get("config", {}), http, browser=browser)
+    if screening is not None and getattr(adapter, 'defer_screening_details', None) is False:
+        adapter.defer_screening_details = True
+    fetched = []
+    observation_times = {}
+    fetch_error: str | None = None
+    fetch_status = None
+    adapter_succeeded = False
+    fetch_start = time.monotonic()
+    scan_started_at = datetime.now(timezone.utc)
+    try:
+        for job in adapter.fetch():
+            fetched.append(job)
+            url = _resolve("canonical_job_url")(job.url)
+            if url:
+                observation_times.setdefault(url, datetime.now(timezone.utc))
+        adapter_succeeded = True
+    except Exception as e:
+        fetch_error = str(e)
+        response = getattr(e, 'response', None)
+        fetch_status = getattr(response, 'status_code', None)
+        if fetch_status is None:
+            import re
+            match = re.fullmatch(r'public board (?:returned )?HTTP (401|403)', fetch_error)
+            fetch_status = int(match.group(1)) if match else None
+        logging.getLogger(__name__).error(f"{cname}: fetch failed: {e}", exc_info=True)
+    query_errors = getattr(adapter, "fetch_errors", [])
+    if isinstance(query_errors, list) and query_errors:
+        adapter_succeeded = False
+        fetch_error = ", ".join(query_errors)
+    fetch_duration = round(time.monotonic() - fetch_start, 2)
+    return {
+        "adapter": adapter,
+        "fetched": fetched,
+        "observation_times": observation_times,
+        "adapter_succeeded": adapter_succeeded,
+        "fetch_error": fetch_error,
+        "fetch_status": fetch_status,
+        "fetch_duration": fetch_duration,
+        "scan_started_at": scan_started_at,
+    }
+
+
+def _parse_workers(args) -> int:
+    raw_workers = getattr(args, "workers", 1)
+    requested_workers = 1 if raw_workers is None or hasattr(raw_workers, "_mock_name") else raw_workers
+    if isinstance(requested_workers, bool) or not isinstance(requested_workers, int) or requested_workers < 1:
+        raise ValueError("workers must be a positive integer")
+    return requested_workers
+
 
 class _ScanResources(ExitStack):
     def __init__(self, defer_termination):
@@ -315,37 +412,23 @@ def _run_with_resources(args, *, database=None, screening=None) -> int:
 
 
 def _company_request_host(company_cfg: dict) -> str | None:
-    from urllib.parse import urlsplit
-
     cfg = company_cfg.get("config") or {}
     adapter = company_cfg.get("adapter")
-    if adapter == "ashby":
-        return "api.ashbyhq.com"
-    if adapter == "greenhouse":
-        return "boards-api.greenhouse.io"
-    if adapter == "lever":
-        return "api.lever.co"
-    if adapter == "smartrecruiters":
-        return "api.smartrecruiters.com"
-    if adapter == "amazon_jobs":
-        return "www.amazon.jobs"
-    if adapter == "apple_jobs":
-        return "jobs.apple.com"
-    if adapter == "microsoft_research":
-        return "www.microsoft.com"
     if adapter == "recruitee":
         slug = str(cfg.get("board_slug") or "").strip().lower()
         return f"{slug}.recruitee.com" if slug else None
-    raw_url = (
-        cfg.get("base_url")
-        or cfg.get("api_base_url")
-        or cfg.get("url")
-        or cfg.get("careers_url")
-        or ""
-    )
-    if isinstance(raw_url, str) and raw_url:
-        host = urlsplit(raw_url).hostname
-        return host.lower() if host else None
+    if adapter == "oracle_careers":
+        return _safe_url_host(cfg.get("base_url")) or "eeho.fa.us2.oraclecloud.com"
+    if adapter == "amazon_jobs":
+        return _safe_url_host(cfg.get("base_url")) or _FIXED_ADAPTER_HOSTS["amazon_jobs"]
+    if adapter == "apple_jobs":
+        return _safe_url_host(cfg.get("search_url")) or _FIXED_ADAPTER_HOSTS["apple_jobs"]
+    if adapter in _FIXED_ADAPTER_HOSTS:
+        return _FIXED_ADAPTER_HOSTS[adapter]
+    for field in ("base_url", "api_base_url", "url", "board_url", "feed_url", "careers_url"):
+        host = _safe_url_host(cfg.get(field))
+        if host:
+            return host
     return None
 
 
@@ -630,15 +713,64 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
     min_delay = float(delay_range[0]) if isinstance(delay_range, list) else 2.0
     max_delay = float(delay_range[1]) if isinstance(delay_range, (list, tuple)) and len(delay_range) > 1 else 4.0
 
+    requested_workers = _parse_workers(args)
     browser_needed = _resolve("browser_required")
     adapter_registry = _resolve("ADAPTER_REGISTRY")
     browser = _resolve("BrowserClient")() if browser_needed(companies, adapter_registry) else None
+    prefetched: dict[int, dict] = {}
+    eligible_groups: dict[str, list[tuple[int, dict]]] = {}
 
     if hasattr(http, "reset_host_pacing"):
         http.reset_host_pacing()
 
     try:
-        for company_index, company_cfg in enumerate(companies):
+        for index, company_cfg in enumerate(companies):
+            if not company_cfg.get("enabled", True):
+                continue
+            adapter_key = company_cfg.get("adapter")
+            if adapter_key not in adapter_registry or browser_needed([company_cfg], adapter_registry):
+                continue
+            eligible_groups.setdefault(_company_host_key(company_cfg), []).append((index, company_cfg))
+        eligible_count = sum(len(items) for items in eligible_groups.values())
+        if (
+            requested_workers > 1
+            and eligible_count > 1
+            and len(eligible_groups) > 1
+            and database is None
+            and hasattr(http, "_state_lock")
+            and hasattr(http, "polite_delay_for_host")
+        ):
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
+            def run_host_group(host_key: str, group: list[tuple[int, dict]]):
+                group_results: dict[int, dict] = {}
+                for pos, (idx, cfg) in enumerate(group):
+                    adapter_cls = adapter_registry[cfg["adapter"]]
+                    before = getattr(http, "thread_requests_started", 0)
+                    group_results[idx] = _fetch_company_source(
+                        cfg, adapter_cls, http, browser=None, screening=screening
+                    )
+                    after = getattr(http, "thread_requests_started", 0)
+                    if pos + 1 < len(group) and after != before:
+                        http.polite_delay_for_host(host_key, min_delay, max_delay)
+                return group_results
+
+            executor = ThreadPoolExecutor(max_workers=min(requested_workers, len(eligible_groups)))
+            failed = False
+            try:
+                futures = [
+                    executor.submit(run_host_group, host_key, group)
+                    for host_key, group in eligible_groups.items()
+                ]
+                for future in as_completed(futures):
+                    prefetched.update(future.result())
+            except BaseException:
+                failed = True
+                raise
+            finally:
+                executor.shutdown(wait=True, cancel_futures=failed)
+
+        for index, company_cfg in enumerate(companies):
             if database is not None and database.unknown:
                 logger.error('Database outcome unknown; stopping run')
                 return 1
@@ -653,50 +785,62 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                 continue
 
             requests_before = http.requests_started
-            adapter_cls = adapter_registry[adapter_key]
-            adapter = adapter_cls(cname, company_cfg.get("config", {}), http, browser=browser)
-            if screening is not None and getattr(adapter, 'defer_screening_details', None) is False:
-                adapter.defer_screening_details = True
+            was_prefetched = index in prefetched
+            if was_prefetched:
+                result = prefetched[index]
+                adapter = result["adapter"]
+                fetched = result["fetched"]
+                observation_times = result["observation_times"]
+                adapter_succeeded = result["adapter_succeeded"]
+                fetch_error = result["fetch_error"]
+                fetch_status = result["fetch_status"]
+                fetch_duration = result["fetch_duration"]
+                scan_started_at = result["scan_started_at"]
+                companies_attempted += 1
+            else:
+                adapter_cls = adapter_registry[adapter_key]
+                adapter = adapter_cls(cname, company_cfg.get("config", {}), http, browser=browser)
+                if screening is not None and getattr(adapter, 'defer_screening_details', None) is False:
+                    adapter.defer_screening_details = True
 
-            fetched = []
-            observation_times = {}
-            companies_attempted += 1
-            fetch_error: str | None = None
-            fetch_status = None
-            adapter_succeeded = False
-            fetch_start = time.monotonic()
-            scan_started_at = datetime.now(timezone.utc)
-            try:
-                for job in adapter.fetch():
+                fetched = []
+                observation_times = {}
+                companies_attempted += 1
+                fetch_error = None
+                fetch_status = None
+                adapter_succeeded = False
+                fetch_start = time.monotonic()
+                scan_started_at = datetime.now(timezone.utc)
+                try:
+                    for job in adapter.fetch():
+                        if database is not None and database.unknown:
+                            logger.error('Database outcome unknown during source fetch; stopping run')
+                            return 1
+                        fetched.append(job)
+                        url = _resolve("canonical_job_url")(job.url)
+                        if url:
+                            observation_times.setdefault(url, datetime.now(timezone.utc))
+                    adapter_succeeded = True
+                except Exception as e:
                     if database is not None and database.unknown:
-                        logger.error('Database outcome unknown during source fetch; stopping run')
+                        logger.error('Database outcome unknown after source fetch; stopping run')
                         return 1
-                    fetched.append(job)
-                    url = _resolve("canonical_job_url")(job.url)
-                    if url:
-                        observation_times.setdefault(url, datetime.now(timezone.utc))
-                adapter_succeeded = True
-            except Exception as e:
+                    fetch_error = str(e)
+                    response = getattr(e, 'response', None)
+                    fetch_status = getattr(response, 'status_code', None)
+                    if fetch_status is None:
+                        import re
+                        match = re.fullmatch(r'public board (?:returned )?HTTP (401|403)', fetch_error)
+                        fetch_status = int(match.group(1)) if match else None
+                    logger.error(f"{cname}: fetch failed: {e}", exc_info=True)
                 if database is not None and database.unknown:
                     logger.error('Database outcome unknown after source fetch; stopping run')
                     return 1
-                fetch_error = str(e)
-                response = getattr(e, 'response', None)
-                fetch_status = getattr(response, 'status_code', None)
-                if fetch_status is None:
-                    import re
-                    match = re.fullmatch(r'public board (?:returned )?HTTP (401|403)', fetch_error)
-                    fetch_status = int(match.group(1)) if match else None
-                logger.error(f"{cname}: fetch failed: {e}", exc_info=True)
 
-            if database is not None and database.unknown:
-                logger.error('Database outcome unknown after source fetch; stopping run')
-                return 1
-
-            query_errors = getattr(adapter, "fetch_errors", [])
-            if isinstance(query_errors, list) and query_errors:
-                adapter_succeeded = False
-                fetch_error = ", ".join(query_errors)
+                query_errors = getattr(adapter, "fetch_errors", [])
+                if isinstance(query_errors, list) and query_errors:
+                    adapter_succeeded = False
+                    fetch_error = ", ".join(query_errors)
             if (company_cfg in verified_dynamic + pending_sources and
                     (fetch_status in (401, 403) or fetch_error in ('HTTP 401', 'HTTP 403'))):
                 key = monitor_key(company_cfg)
@@ -708,7 +852,8 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     logger.error('Cannot persist source access refusal (%s)', type(error).__name__)
                     return 1
             any_company_succeeded = any_company_succeeded or adapter_succeeded
-            fetch_duration = round(time.monotonic() - fetch_start, 2)
+            if not was_prefetched:
+                fetch_duration = round(time.monotonic() - fetch_start, 2)
             freshness_scan_complete = adapter_succeeded and getattr(adapter, 'complete_scan_evidence', False) is True
             source_snapshot = _resolve("source_key")(company_cfg)
             _resolve("observe_scan")(state, source_snapshot, fetched, scan_started_at,
@@ -1056,27 +1201,30 @@ def _do_run(args, resources, *, database=None, screening=None) -> int:
                     )
 
             touched_hosts = http.drain_request_hosts() if hasattr(http, "drain_request_hosts") else set()
-            next_company = _next_enabled_company(companies, company_index, adapter_registry)
-            if next_company is not None:
-                next_host = _company_request_host(next_company)
-                if browser_needed([company_cfg], adapter_registry) and browser_needed([next_company], adapter_registry):
-                    http.polite_delay(min_delay, max_delay)
-                elif next_host is not None:
-                    delay_fn = getattr(http, "delay_needed_for_host", None)
-                    remaining = delay_fn(next_host, min_delay, max_delay) if callable(delay_fn) else None
-                    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
-                        if remaining > 0:
-                            http.polite_delay(remaining, remaining)
-                        elif (
-                            http.requests_started != requests_before
-                            and next_host in touched_hosts
-                            and next_host not in getattr(http, "_host_last_request", {})
-                        ):
-                            http.polite_delay(min_delay, max_delay)
-                    elif http.requests_started != requests_before and next_host in touched_hosts:
+            if not was_prefetched:
+                next_company = _next_enabled_company(companies, index, adapter_registry)
+                if next_company is not None:
+                    next_host = _company_request_host(next_company)
+                    if browser_needed([company_cfg], adapter_registry) and browser_needed([next_company], adapter_registry):
                         http.polite_delay(min_delay, max_delay)
+                    elif next_host is not None:
+                        delay_fn = getattr(http, "delay_needed_for_host", None)
+                        remaining = delay_fn(next_host, min_delay, max_delay) if callable(delay_fn) else None
+                        if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+                            if remaining > 0:
+                                http.polite_delay(remaining, remaining)
+                            elif (
+                                http.requests_started != requests_before
+                                and next_host in touched_hosts
+                                and next_host not in getattr(http, "_host_last_request", {})
+                            ):
+                                http.polite_delay(min_delay, max_delay)
+                        elif http.requests_started != requests_before and next_host in touched_hosts:
+                            http.polite_delay(min_delay, max_delay)
 
     finally:
+        if hasattr(http, "close_worker_sessions"):
+            http.close_worker_sessions()
         if browser is not None:
             browser.close()
 
@@ -1574,6 +1722,7 @@ def cmd_review_search(args, *, database=None) -> int:
 
 
 def cmd_daemon(args) -> int:
+    _parse_workers(args)
     _resolve("load_dotenv")()
     try:
         config = load_config(args.config)
@@ -1702,6 +1851,7 @@ def main():
     run_parser = subparsers.add_parser("run", help="Run one scrape cycle")
     run_parser.add_argument("--company", help="Only process this company by name")
     run_parser.add_argument("--dry-run", action="store_true", help="Don't send alerts or save observations; provider safety state is saved")
+    run_parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent host workers for HTTP fetches (1 for sequential)")
     run_parser.add_argument("--verbose", action="store_true", help="Verbose output")
     run_parser.add_argument(
         "--firehose-first-run",
@@ -1723,6 +1873,7 @@ def main():
     daemon_parser = subparsers.add_parser("daemon", help="Run continuously on schedule")
     daemon_parser.add_argument("--company", help="Only process this company by name")
     daemon_parser.add_argument("--dry-run", action="store_true")
+    daemon_parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent host workers for HTTP fetches (1 for sequential)")
     daemon_parser.add_argument("--verbose", action="store_true")
     # These flags only take effect on the first run cycle; subsequent cycles ignore them.
     daemon_parser.add_argument(
