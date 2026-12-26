@@ -17,22 +17,43 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           python-version: '3.12'
-          cache: pip
+          enable-cache: true
+          cache-dependency-glob: 'requirements*.txt'
       - name: Install dependencies
         timeout-minutes: 4
         run: |
-          pip install -r requirements-dev.txt
-      - name: Check added Python comments
+          uv venv --python 3.12 .venv
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          uv pip install --python .venv/bin/python -r requirements-dev.txt
+      - name: Check comments, verify flows, and run pytest in parallel
+        shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python scripts/check_comments.py --base "$BASE_SHA"
-      - name: Verify user flows
-        run: ./scripts/verify
-      - name: Run test suite
-        run: pytest -v
+        run: |
+          set -euo pipefail
+          logs="$(mktemp -d)"
+          trap 'rm -rf -- "$logs"' EXIT
+          python scripts/check_comments.py --base "$BASE_SHA" >"$logs/comments.log" 2>&1 &
+          pid_comments=$!
+          ./scripts/verify >"$logs/verify.log" 2>&1 &
+          pid_verify=$!
+          pytest -n auto --dist=worksteal -q >"$logs/pytest.log" 2>&1 &
+          pid_pytest=$!
+          rc=0
+          for entry in "comments:$pid_comments" "verify:$pid_verify" "pytest:$pid_pytest"; do
+            name="${entry%%:*}"
+            pid="${entry##*:}"
+            if ! wait "$pid"; then
+              echo "::error::$name failed"
+              rc=1
+            fi
+            echo "=== $name ==="
+            cat "$logs/$name.log"
+          done
+          exit "$rc"
